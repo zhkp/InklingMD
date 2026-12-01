@@ -61,11 +61,14 @@ import { smartPastePlugin } from "../../src/components/Editor/smart-paste";
 import { imageUploadPlugin } from "../../src/components/Editor/image-upload";
 import {
   MAX_REMOTE_IMAGES_PER_PASTE,
+  remoteImageKey,
   remoteImagePlugin,
   type RemoteImageDeps,
 } from "../../src/components/Editor/remote-image";
+import { startDocHydration } from "../../src/components/Editor/tab-editor-cache";
 import { createHarness, type Harness } from "../fixtures/smartPasteHarness";
 import { CmdError } from "../../src/lib/cmd-error";
+import { useWorkspace } from "../../src/store/workspace";
 
 const DOC = "/docs/note.md";
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -427,5 +430,146 @@ describe("文件型图片粘贴（既有能力）不受影响", () => {
     await vi.waitFor(() => expect(imageSrcs()).toHaveLength(2));
     expect(imageSrcs()[1]).toBe(imageSrcs()[0]);
     expect(files.size).toBe(1);
+  });
+});
+
+describe("远程图片落盘：水合不算历史回放（#431 评审）", () => {
+  it("撤销过之后切回含远程图片的文档：水合不把全文远程引用当回放结果下载", async () => {
+    downloadMock.mockResolvedValue({ data: PNG, mime: "image/png" });
+    await setup();
+    // 制造一次真实历史回放：编辑 + 撤销，插件 state 的回放代数会 +1
+    h.type("改");
+    h.undo();
+    expect(remoteImageKey.getState(h.view.state)?.replaySeq ?? 0).toBeGreaterThan(0);
+
+    // 切 tab 命中缓存：整篇文档由水合事务写入，文档自带的远程图片不是「回放新引入」的
+    startDocHydration({
+      view: h.view,
+      fullDoc: h.parse("开头\n\n![图](https://example.com/diagram.png)\n"),
+      fromCache: true,
+    });
+    await settle();
+
+    expect(h.view.state.doc.textContent).toContain("开头");
+    expect(imageSrcs()).toEqual(["https://example.com/diagram.png"]);
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(showMessageMock).not.toHaveBeenCalled();
+    expect(files.size).toBe(0);
+    // 水合没有推进回放代数：回放判据仍只由真实历史事务驱动
+    expect(remoteImageKey.getState(h.view.state)?.replaySeq).toBe(1);
+  });
+
+});
+
+describe("远程图片落盘：重载身份护栏（#431 评审）", () => {
+  it("下载期间同路径重载（revision +1）：旧结果不得回写新文档", async () => {
+    let releaseDownload:
+      | ((value: { data: Uint8Array; mime: string }) => void)
+      | null = null;
+    downloadMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseDownload = resolve;
+        }),
+    );
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: DOC,
+          docId: "doc-note",
+          revision: 0,
+          content: "",
+          dirty: false,
+        },
+      ] as never,
+    });
+    await setup();
+    expect(
+      pasteHtml('<p><img src="https://cdn.example.com/a.png"></p>'),
+    ).toBe(true);
+    await vi.waitFor(() => expect(releaseDownload).not.toBeNull());
+
+    // reloadFile：路径不变、内容被替换、revision +1
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: DOC,
+          docId: "doc-note",
+          revision: 1,
+          content: "",
+          dirty: false,
+        },
+      ] as never,
+    });
+    releaseDownload!({ data: PNG, mime: "image/png" });
+    await settle();
+
+    // 旧下载属于重载前的文档：结果必须丢弃，图片保留远程地址
+    expect(imageSrcs()).toEqual(["https://cdn.example.com/a.png"]);
+  });
+
+  it("重载后又粘贴同一 URL：前一批迟到结果不得覆盖新一批（身份按批捕获）", async () => {
+    const OLD = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 1, 1]);
+    const NEW = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 2, 2, 2]);
+    let releaseOld!: (v: { data: Uint8Array; mime: string }) => void;
+    let releaseNew!: (v: { data: Uint8Array; mime: string }) => void;
+    downloadMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseOld = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releaseNew = resolve;
+          }),
+      );
+
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: DOC,
+          docId: "doc-note",
+          revision: 0,
+          content: "",
+          dirty: false,
+        },
+      ] as never,
+    });
+    await setup();
+    const URL = "https://cdn.example.com/same.png";
+    expect(pasteHtml(`<p><img src="${URL}"></p>`)).toBe(true);
+    await vi.waitFor(() => expect(downloadMock).toHaveBeenCalledTimes(1));
+
+    // reloadFile：路径不变、revision +1；随后用户再次粘贴同一 URL（第二批开始下载）
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: DOC,
+          docId: "doc-note",
+          revision: 1,
+          content: "",
+          dirty: false,
+        },
+      ] as never,
+    });
+    h.cursorToEnd();
+    expect(pasteHtml(`<p><img src="${URL}"></p>`)).toBe(true);
+    await vi.waitFor(() => expect(downloadMock).toHaveBeenCalledTimes(2));
+
+    // 第一批（属于重载前文档）先完成：结果必须整体丢弃，不得写盘、不得替换新文档的待替换节点
+    releaseOld({ data: OLD, mime: "image/png" });
+    await settle();
+    expect(imageSrcs()).toEqual([URL, URL]);
+
+    // 第二批（属于重载后文档）完成：只有它的结果落盘并替换
+    releaseNew({ data: NEW, mime: "image/png" });
+    await vi.waitFor(() => expect(imageSrcs().every((s) => s.startsWith("assets/"))).toBe(true));
+    await settle();
+    expect(new Set(imageSrcs()).size).toBe(1);
+    expect(files.size).toBe(1);
+    expect(files.get(`/docs/${imageSrcs()[0]}`)).toEqual(NEW);
   });
 });

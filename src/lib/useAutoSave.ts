@@ -6,7 +6,7 @@
 // 该 path 的防抖重新计时。
 
 import { useEffect, useRef, useState } from "react";
-import { flushAllMarkdownPublishers } from "../components/Editor/markdown-publisher";
+import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
 import { useWorkspace } from "../store/workspace";
 import { getPathRev } from "../store/workspace/shared";
 
@@ -55,10 +55,13 @@ export function useAutoSave() {
       // 排除 Alt/Shift，避免与 Ctrl/Cmd+Alt+S（源代码模式）等组合键冲突
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        // 先 flush 防抖窗口内的序列化，再保存，否则可能保存旧内容
-        flushAllMarkdownPublishers();
         const activePath = useWorkspace.getState().activeTabPath;
-        if (activePath) void saveTab(activePath, { interactive: true });
+        if (!activePath) return;
+        // 先 flush 防抖窗口内的序列化，再保存，否则可能保存旧内容。
+        // 只 flush 被保存的文档：分屏停在别的文件时，它的待发编辑不该在这里被同步
+        // 全文序列化（#431 评审——保存路径残留的无作用域 flush 会抵消本 PR 的收敛）
+        flushMarkdownPublishersForPath(activePath);
+        void saveTab(activePath, { interactive: true });
       }
     }
     window.addEventListener("keydown", onKeydown);
@@ -82,8 +85,9 @@ export function useAutoSave() {
 
       const timer = window.setTimeout(async () => {
         timersRef.current.delete(path);
-        // 定时器到点时可能又有新输入：与手动保存同样先 flush，避免保存旧内容（PR #34 review）
-        flushAllMarkdownPublishers();
+        // 定时器到点时可能又有新输入：与手动保存同样先 flush，避免保存旧内容（PR #34 review）。
+        // 同样按 path 收敛，别顺带把分屏大文档的全文同步序列化（#431 评审）
+        flushMarkdownPublishersForPath(path);
         try {
           await saveTab(path, { interactive: false });
           const tab = useWorkspace.getState().openTabs.find((t) => t.path === path);
