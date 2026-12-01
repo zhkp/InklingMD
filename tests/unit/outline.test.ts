@@ -305,6 +305,128 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
   });
 
+  it("行内代码/转义字符紧邻定界符时按原文判定 flanking（PR #434 评审）", () => {
+    // 渲染器判定 flanking 时行内代码定界的 ` 与转义字符都还在原位：
+    // `` 见*`code`*示例 `` 的第一个 `*` 后邻是 `（标点）不能开强调，所以 `*` 在编辑器里可见，
+    // 大纲也必须保留。早期用 `\u0000N\u0000` 占位符的做法把邻居变成「词内字符」，会误删这些 `*`。
+    const md = [
+      "# 见*`code`*示例",
+      "# 用**`npm`**安装",
+      "# 第*`一`*章",
+      "# a*\\`b\\`*c",
+      "# _a_\\[b\\]",
+    ].join("\n");
+    const expected = ["见*code*示例", "用**npm**安装", "第*一*章", "a*`b`*c", "a[b]"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("转义后的 `!` 是可见字符，不当图片标记；代码段里的空白仍让裸目标非法", () => {
+    const md = [
+      "# \\![a](b)",
+      "# \\![alt][ref]",
+      "# a [t]((`b c`)) b",
+      "# ![alt][ref]",
+      "",
+      "[ref]: https://example.com/ref",
+    ].join("\n");
+    // 渲染口径：`\!` 留下可见的 `!` 后再接普通链接；裸目标地址不接受空白，
+    // 行内代码包住的空白同样非法（`\u0001` 影子串不能把空白藏起来）。
+    const expected = ["!a", "!alt", "a [t]((b c)) b", "alt"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("链接文本是嵌套作用域，强调定界符不跨边界配对（PR #434 复审）", () => {
+    const md = [
+      "# *foo [bar*](/url)",
+      "# [a*b](c)*d",
+      "# *a [b](c) d*",
+      "# [*a*](b)",
+      "# a [b~c](u)~d",
+    ].join("\n");
+    // 渲染口径：链接文本内部的定界符只在本段内配对，所以 `*foo [bar*](/url)` 的两个 `*`
+    // 在编辑器里都可见；`*a [b](c) d*` 的 `*` 在链接外，可以跨过整个链接配对。
+    const expected = ["*foo bar*", "a*b*d", "a b d", "a", "a b~c~d"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("只剥一层闭合序列：`# #` 是空标题，`# # #` 的内容是 `#`", () => {
+    const md = ["# #", "## ##", "### ###", "# # #", "# ## ##", "#### 真标题"].join("\n");
+    const sidebar = extractMarkdownOutline(md);
+    const exported = parseOutline(md);
+
+    // 渲染口径：只有紧邻行尾的那一串 `#` 是闭合序列，剩下的仍是内容
+    expect(sidebar.map(({ text }) => text)).toEqual(["#", "##", "真标题"]);
+    expect(exported.map(({ text }) => text)).toEqual(["#", "##", "真标题"]);
+    expect(exported.map(({ raw }) => raw)).toEqual(["#", "##", "真标题"]);
+  });
+
+  it("自动链接内部按字面量保留，尖括号不外泄（PR #434 复审）", () => {
+    const md = [
+      "# 见 <https://exam.com/a*b*c> 说明",
+      "# 见 https://exam.com/a*b*c 说明",
+      "# <user@example.com>",
+      "# 见 www.exam.com/a*b*c 说明",
+      "# 见 <https://a.b/`x`> 说明",
+      "# <https://a.b/\\*>",
+    ].join("\n");
+    // 渲染口径：自动链接内部是单个文本 token，`*` 不参与强调配对；
+    // 尖括号形式只保留 URL 文本，裸链接字面量原样保留。
+    // 反引号与反斜杠在自动链接内部同样是字面量，不能被当成代码段/转义删掉。
+    const expected = [
+      "见 https://exam.com/a*b*c 说明",
+      "见 https://exam.com/a*b*c 说明",
+      "user@example.com",
+      "见 www.exam.com/a*b*c 说明",
+      "见 https://a.b/`x` 说明",
+      "https://a.b/\\*",
+    ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("ATX 尾部闭合序列必须由空白引出（`# C#` / `# a\\#` 不吃字符）", () => {
+    const md = ["# C#", "## a\\#", "### 标题 ##", "#### 标题#"].join("\n");
+    const sidebar = extractMarkdownOutline(md);
+    const exported = parseOutline(md);
+
+    // 渲染口径：`#` 前没有空格就不是闭合序列，`\#` 是转义出来的字面量。
+    expect(sidebar.map(({ text }) => text)).toEqual(["C#", "a#", "标题", "标题#"]);
+    expect(exported.map(({ text }) => text)).toEqual(["C#", "a#", "标题", "标题#"]);
+    // raw 是导出骨架用的原文，不能把 `#` 与转义反斜杠吃掉
+    expect(exported.map(({ raw }) => raw)).toEqual(["C#", "a\\#", "标题", "标题#"]);
+  });
+
+  it("parseOutline 带回标题原文 raw，供导出还原骨架", () => {
+    const md = [
+      "# **Title 1** [guide](guide.md) `code`",
+      "## 5*3*2",
+      "### 见 ~[文档](u)~ 说明",
+      "#### 标题 ##",
+    ].join("\n");
+    const exported = parseOutline(md);
+
+    expect(exported.map(({ raw }) => raw)).toEqual([
+      "**Title 1** [guide](guide.md) `code`",
+      "5*3*2",
+      "见 ~[文档](u)~ 说明",
+      "标题",
+    ]);
+    // 可见文本仍然清洗过，两者不能混用
+    expect(exported.map(({ text }) => text)).toEqual([
+      "Title 1 guide code",
+      "532",
+      "见 文档 说明",
+      "标题",
+    ]);
+  });
+
   it("链接标题里的转义引号不截断扫描，转义标点还原为字面量", () => {
     const md = [
       "# [guide](url \"the \\\"guide\\\" page\")",

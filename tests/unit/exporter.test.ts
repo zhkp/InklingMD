@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { exportOutline, copyMarkdown, waitForImages } from "../../src/lib/exporter";
-import { extractMarkdownOutline } from "../../src/lib/outline";
 import { useWorkspace } from "../../src/store/workspace";
 import { ISSUE_382_OUTLINE_MARKDOWN } from "../fixtures/issue382Outline";
 
@@ -98,21 +97,21 @@ describe("exporter lib unit tests", () => {
     const exportedMarkdown = await download.blobs[0].text();
     expect(exportedMarkdown).toContain("\n- foo_bar_baz\n");
     expect(exportedMarkdown).toContain("\n# foo_bar_baz");
-    const sidebarHeadings = extractMarkdownOutline(md);
+    // 目录用可见文本，第二段「原始标题结构」必须是 Markdown 原文（可直接当新文档骨架）
     const expectedMarkdown = [
       "# sample 目录",
       "",
-      ...sidebarHeadings.map(
-        (heading) => `${"  ".repeat(heading.level - 1)}- ${heading.text}`,
-      ),
+      "- Title 1 guide code",
+      "  - Title 2 diagram",
+      "- foo_bar_baz",
       "",
       "---",
       "",
       "## 原始标题结构",
       "",
-      ...sidebarHeadings.map(
-        (heading) => `${"#".repeat(heading.level)} ${heading.text}`,
-      ),
+      "# **Title 1** [guide](guide.md) `code`",
+      "## ~~Title 2~~ ![diagram](diagram.svg)",
+      "# foo_bar_baz",
     ].join("\n");
     expect(exportedMarkdown).toBe(expectedMarkdown);
   });
@@ -153,10 +152,47 @@ describe("exporter lib unit tests", () => {
         "",
         "# 2 * 3 * 4 = 24",
         "## A ~~ x ~~ B",
-        "### 使用 a* 和 b* 通配",
-        "#### 532",
-        "##### bold italic",
+        "### 使用 `a*` 和 `b*` 通配",
+        "#### 5*3*2",
+        "##### **bold *italic***",
         "###### ~a~~",
+      ].join("\n"),
+    );
+  });
+
+  it("exportOutline 的「原始标题结构」保留 Markdown 原文（PR #434 评审）", async () => {
+    useWorkspace.setState({
+      currentContent: [
+        "# **Title 1** [guide](guide.md) `code`",
+        "## 5*3*2",
+        "### 见 ~[文档](https://example.com/a_(b))~ 说明",
+        "#### 使用 `a*` 通配",
+      ].join("\n"),
+      currentFile: "/notes/raw.md",
+    });
+
+    const download = captureOutlineDownload();
+    await exportOutline();
+
+    expect(download.blobs).toHaveLength(1);
+    // 目录段用可见文本；「原始标题结构」段必须是原文，能直接作为新文档骨架
+    expect(await download.blobs[0].text()).toBe(
+      [
+        "# raw 目录",
+        "",
+        "- Title 1 guide code",
+        "  - 532",
+        "    - 见 文档 说明",
+        "      - 使用 a* 通配",
+        "",
+        "---",
+        "",
+        "## 原始标题结构",
+        "",
+        "# **Title 1** [guide](guide.md) `code`",
+        "## 5*3*2",
+        "### 见 ~[文档](https://example.com/a_(b))~ 说明",
+        "#### 使用 `a*` 通配",
       ].join("\n"),
     );
   });
@@ -182,7 +218,7 @@ describe("exporter lib unit tests", () => {
         "",
         "## 原始标题结构",
         "",
-        "# guide",
+        "# [guide](https://example.com/path_(part))",
       ].join("\n"),
     );
   });
@@ -213,8 +249,8 @@ describe("exporter lib unit tests", () => {
         "",
         "## 原始标题结构",
         "",
-        "# escaped",
-        "## a!b",
+        "# [escaped][a\\!b]",
+        "## [a\\!b]",
       ].join("\n"),
     );
   });
@@ -249,8 +285,8 @@ describe("exporter lib unit tests", () => {
         "",
         "## 原始标题结构",
         "",
-        "# ref text",
-        "## shortcut",
+        "# [ref text][ref]",
+        "## [shortcut]",
         "### [undefined-ref][nope]",
       ].join("\n"),
     );

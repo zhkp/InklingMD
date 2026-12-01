@@ -40,6 +40,8 @@ export interface OutlineHeading {
   level: number;
   /** 标题的可见文本（去除 Markdown 行内语法、# 前缀和尾部标记） */
   text: string;
+  /** 标题行的 Markdown 原文（不含 # 前缀与尾部标记），导出「原始标题结构」用 */
+  raw: string;
   /** 在原文中的字符偏移（用于定位） */
   offset: number;
   /** 唯一 id（用于跳转匹配） */
@@ -263,15 +265,31 @@ export function findSourceModeHeadingOffset(
 }
 
 /**
- * 行内代码 / 转义字符的占位哨兵：先整体摘出、末尾还原，避免其中的 `*` / `~` / `_`
- * 被后续强调规则二次清理（`` `a*` 和 `b*` `` 不能配成一对斜体，`\*` 是字面量）。
+ * 可见文本清洗的位图标记，取代早期的字符串占位符方案。
+ *
+ * 早期实现把行内代码与转义字符替换成 `\u0000N\u0000` 占位符，占位符既不是标点也不是空白，
+ * 强调的 flanking 判定（`collectDelimiterRuns`）会把它们当成「词内字符」，于是紧贴受保护片段
+ * 的定界符拿到与渲染器相反的判定：`` 见*`code`*示例 `` 在编辑器里 `*` 可见，大纲却把它删掉了。
+ *
+ * 位图方案下标记只决定「该位置能否参与语法判定」：强调的 flanking 始终读**原文相邻字符**，
+ * 与渲染器在同一份源码上判定；链接配对在**原文同坐标的影子串**上做（仅把 syntax 位换成
+ * `SYNTAX_SHADOW_CHAR`，让代码段/转义字符里的 `[`、`(`、空白不参与配对）。
  */
-const INLINE_TEXT_SENTINEL = "\u0000";
+interface VisibleTextMasks {
+  /** 该位置属于行内代码或反斜杠转义出来的字面量：字符保留在可见文本里，但不参与语法判定 */
+  syntax: Uint8Array;
+  /**
+   * 该位置不进入可见文本：语法符号本身（`*`、`` ` ``、`[]()`、`\` 等），
+   * 以及行内代码按 CommonMark 规则被剥掉的首尾各一个空格。
+   */
+  drop: Uint8Array;
+}
 
-const INLINE_TEXT_PLACEHOLDER_PATTERN = new RegExp(
-  `${INLINE_TEXT_SENTINEL}(\\d+)${INLINE_TEXT_SENTINEL}`,
-  "g",
-);
+/** 链接扫描用的影子字符串填充字符：替换掉语法屏蔽位，避免代码段里的 `[` / `(` 参与配对 */
+const SYNTAX_SHADOW_CHAR = "\u0001";
+
+/** CommonMark 允许反斜杠转义的全部 ASCII 标点：`!`–`/`、`:`–`@`、`[`–`` ` ``、`{`–`~` */
+const ASCII_PUNCTUATION_CHAR_PATTERN = /[!-/:-@[-`{-~]/;
 
 const WHITESPACE_PATTERN = /\s/u;
 
@@ -298,6 +316,8 @@ interface DelimiterRun {
   closeUsed: number;
   canOpen: boolean;
   canClose: boolean;
+  /** 所属行内作用域（链接文本内部是嵌套作用域，0 为根作用域） */
+  segment: number;
 }
 
 function isWhitespaceChar(ch: string | undefined): boolean {
@@ -306,6 +326,13 @@ function isWhitespaceChar(ch: string | undefined): boolean {
 
 function isPunctuationChar(ch: string | undefined): boolean {
   return ch !== undefined && PUNCTUATION_PATTERN.test(ch);
+}
+
+/** micromark 的 attentionMarkers：CommonMark 注册 `*` / `_`，GFM 追加 `~` */
+const ATTENTION_MARKER_PATTERN = /[*_~]/;
+
+function isAttentionMarker(ch: string | undefined): boolean {
+  return ch !== undefined && ATTENTION_MARKER_PATTERN.test(ch);
 }
 
 /**
@@ -323,41 +350,81 @@ function countRun(raw: string, start: number, char: string): number {
  * 定界符串不完整（`2 ** 3 ** 4`）、两侧有空白（`2 * 3 * 4 = 24`、`A ~~ x ~~ B`）
  * 或词内下划线（`foo_bar_baz`）都不构成「可配对」的定界符，字符必须原样保留。
  *
- * 另需跟随 `micromark-core-commonmark` 的 attentionMarkers 规则（GFM 把 `~` 注册进
- * attentionMarkers）：`*` 紧邻 `~` 时可以无条件开/闭，`a*~~b~~*c` 才渲染成斜体套删除线。
+ * 另需跟随 `micromark` 的 attentionMarkers 规则：`*` / `_`（GFM 追加 `~`）紧邻另一个
+ * 强调标记时可以无条件开/闭，`a*~~b~~*c` 才渲染成斜体套删除线、`x*_b*` 才渲染成 `x_b`。
+ *
+ * flanking 必须看**原文邻居**：渲染器判定时行内代码定界的 `` ` `` 与转义字符都还在原位，
+ * `` 见*`code`*示例 `` 的第一个 `*` 后邻是 `` ` ``（标点）因此不能开强调，被删掉就与渲染不一致。
+ * 只有「能否作为定界符参与配对」这一层才用位图排除行内代码内容与转义字符。
  */
-function collectDelimiterRuns(raw: string): DelimiterRun[] {
+function collectDelimiterRuns(
+  raw: string,
+  masks: VisibleTextMasks,
+  segments: Int32Array,
+): DelimiterRun[] {
   const runs: DelimiterRun[] = [];
   let i = 0;
   while (i < raw.length) {
     const char = raw[i];
-    if (char !== "*" && char !== "_" && char !== "~") {
+    if (
+      (char !== "*" && char !== "_" && char !== "~") ||
+      masks.syntax[i] === 1 ||
+      masks.drop[i] === 1
+    ) {
       i += 1;
       continue;
     }
-    const length = countRun(raw, i, char);
+    let length = 0;
+    while (
+      i + length < raw.length &&
+      raw[i + length] === char &&
+      masks.syntax[i + length] === 0 &&
+      masks.drop[i + length] === 0
+    ) {
+      length += 1;
+    }
+    if (length === 0) {
+      i += 1;
+      continue;
+    }
     const end = i + length;
     const before = i > 0 ? raw[i - 1] : undefined;
     const after = end < raw.length ? raw[end] : undefined;
+    const beforeIsWhitespace = isWhitespaceChar(before);
+    const afterIsWhitespace = isWhitespaceChar(after);
+    const beforeIsPunctuation = isPunctuationChar(before);
+    const afterIsPunctuation = isPunctuationChar(after);
     const leftFlanking =
-      !isWhitespaceChar(after) &&
-      (!isPunctuationChar(after) || isWhitespaceChar(before) || isPunctuationChar(before));
+      !afterIsWhitespace &&
+      (!afterIsPunctuation || beforeIsWhitespace || beforeIsPunctuation);
     const rightFlanking =
-      !isWhitespaceChar(before) &&
-      (!isPunctuationChar(before) || isWhitespaceChar(after) || isPunctuationChar(after));
-    const openFlanking = leftFlanking || after === "~";
-    const closeFlanking = rightFlanking || before === "~";
+      !beforeIsWhitespace &&
+      (!beforeIsPunctuation || afterIsWhitespace || afterIsPunctuation);
+    // attentionMarkers 放宽：紧邻另一个强调标记（`*` / `_` / GFM 的 `~`）时无条件开/闭
+    const openFlanking = leftFlanking || isAttentionMarker(after);
+    const closeFlanking = rightFlanking || isAttentionMarker(before);
     // GFM 删除线只认 1~2 个波浪线，3 个及以上按字面量处理
     const supported = char !== "~" || length <= 2;
     if (supported) {
-      const canOpen =
-        char === "_"
-          ? openFlanking && (!rightFlanking || isPunctuationChar(before))
-          : openFlanking;
-      const canClose =
-        char === "_"
-          ? closeFlanking && (!leftFlanking || isPunctuationChar(after))
-          : closeFlanking;
+      // 逐字符对齐 micromark：
+      // - `*` 用 attention.js 的 open/close（含 attentionMarkers 放宽）；
+      // - `_` 额外要求邻居是空白/标点，否则 `foo_bar_baz` 会被当成强调；
+      // - `~` 走 gfm-strikethrough 的独立判定，**不做** attentionMarkers 放宽
+      //   （`a~中~a` 里的单个 `~` 因此仍是删除线）。
+      const beforeIsBoundary = beforeIsWhitespace || beforeIsPunctuation;
+      const afterIsBoundary = afterIsWhitespace || afterIsPunctuation;
+      let canOpen: boolean;
+      let canClose: boolean;
+      if (char === "*") {
+        canOpen = openFlanking;
+        canClose = closeFlanking;
+      } else if (char === "_") {
+        canOpen = openFlanking && (beforeIsBoundary || !closeFlanking);
+        canClose = closeFlanking && (afterIsBoundary || !openFlanking);
+      } else {
+        canOpen = leftFlanking;
+        canClose = rightFlanking;
+      }
       if (canOpen || canClose) {
         runs.push({
           char,
@@ -368,6 +435,7 @@ function collectDelimiterRuns(raw: string): DelimiterRun[] {
           closeUsed: 0,
           canOpen,
           canClose,
+          segment: segments[i],
         });
       }
     }
@@ -391,16 +459,48 @@ function shouldSkipPair(opener: DelimiterRun, closer: DelimiterRun): boolean {
 }
 
 /**
- * 摘掉强调/删除线的定界符，只保留可见文本。
+ * 给每个字符位置标上所属的行内作用域：链接文本内部是嵌套作用域，取最内层；0 为根作用域。
  *
- * 按定界符串（delimiter run）配对：闭合优先、就近匹配开定界符，每次只消费 run 的一部分
+ * 链接文本是一段独立的 inline 解析范围（CommonMark 的 `stack_bottom` 语义），
+ * 里面的定界符不能与外面的配对：`*foo [bar*](/url)` 在编辑器里是 `*foo bar*`，
+ * 平铺在整行上配对会把两个可见的 `*` 一起删掉。
+ */
+function buildLinkTextSegments(
+  length: number,
+  ranges: ReadonlyArray<readonly [number, number]>,
+): Int32Array {
+  const segments = new Int32Array(length);
+  if (ranges.length === 0) return segments;
+
+  // 外层先入栈（同一起点时长的在前）
+  const ordered = [...ranges].sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const stack: Array<{ id: number; end: number }> = [];
+  let cursor = 0;
+  for (let i = 0; i < length; i += 1) {
+    while (stack.length > 0 && stack[stack.length - 1].end <= i) stack.pop();
+    while (cursor < ordered.length && ordered[cursor][0] <= i) {
+      if (ordered[cursor][1] > i) stack.push({ id: cursor + 1, end: ordered[cursor][1] });
+      cursor += 1;
+    }
+    segments[i] = stack.length > 0 ? stack[stack.length - 1].id : 0;
+  }
+  return segments;
+}
+
+/** 一对已成立的开/闭定界符：`[start, end]` 是用于交叉检测的外沿区间，`positions` 是要删的下标 */
+interface ResolvedDelimiterPair {
+  char: string;
+  start: number;
+  end: number;
+  positions: number[];
+}
+
+/**
+ * 对同一作用域内的定界符串配对：闭合优先、就近匹配开定界符，每次只消费 run 的一部分
  * ——这样 `**bold *italic***` 里共享的三连星号也能按「内层先闭合、剩余交给外层」正确拆开。
  */
-function stripEmphasisDelimiters(raw: string): string {
-  const runs = collectDelimiterRuns(raw);
-  if (runs.length === 0) return raw;
-
-  const removed = new Array<boolean>(raw.length).fill(false);
+function resolveDelimiterGroup(runs: DelimiterRun[]): ResolvedDelimiterPair[] {
+  const pairs: ResolvedDelimiterPair[] = [];
   const openers: Record<string, number[]> = { "*": [], "_": [], "~": [] };
 
   // 成立一对后，落在两者之间的开串已经进了该强调内部，不能再与更晚的闭串配对
@@ -427,10 +527,17 @@ function stripEmphasisDelimiters(raw: string): string {
         }
         // 两侧都够 2 个按粗体/删除线消费，否则按斜体消费
         const use = opener.remaining >= 2 && run.remaining >= 2 ? 2 : 1;
+        const positions: number[] = [];
         for (let k = 0; k < use; k += 1) {
-          removed[opener.start + opener.length - opener.openUsed - k - 1] = true;
-          removed[run.start + run.closeUsed + k] = true;
+          positions.push(opener.start + opener.length - opener.openUsed - k - 1);
+          positions.push(run.start + run.closeUsed + k);
         }
+        pairs.push({
+          char: run.char,
+          start: Math.min(...positions),
+          end: Math.max(...positions),
+          positions,
+        });
         opener.openUsed += use;
         run.closeUsed += use;
         opener.remaining -= use;
@@ -445,37 +552,82 @@ function stripEmphasisDelimiters(raw: string): string {
     if (run.canOpen && run.remaining > 0) openers[run.char].push(index);
   });
 
-  let stripped = "";
-  for (let i = 0; i < raw.length; i += 1) {
-    if (!removed[i]) stripped += raw[i];
-  }
-  return stripped;
+  return pairs;
 }
 
 /**
- * 摘出行内代码段：定界符必须是等长的反引号串（`` ``a*b`` `` 用两个反引号），
+ * 丢掉互相交叉的**不同字符**配对（如 `*a~b*c~d`）：渲染器在不同分隔符的交叉场景里
+ * 只保留其中一种配对，但选择规则随实现而变、无法逐例复现；
+ * 这里宁可两边都不删——保留定界符只会让大纲多显示一个 `*`，
+ * 而猜错方向会把编辑器里可见的字符删掉（PR #434 阻塞项的原始症状）。
+ */
+function discardCrossingPairs(pairs: ResolvedDelimiterPair[]): ResolvedDelimiterPair[] {
+  const dropped = new Array<boolean>(pairs.length).fill(false);
+  for (let i = 0; i < pairs.length; i += 1) {
+    if (dropped[i]) continue;
+    for (let j = i + 1; j < pairs.length; j += 1) {
+      if (dropped[j]) continue;
+      const a = pairs[i];
+      const b = pairs[j];
+      if (a.char === b.char) continue;
+      const crosses =
+        (a.start < b.start && b.start < a.end && a.end < b.end) ||
+        (b.start < a.start && a.start < b.end && b.end < a.end);
+      if (crosses) {
+        dropped[i] = true;
+        dropped[j] = true;
+        break;
+      }
+    }
+  }
+  return pairs.filter((_, index) => !dropped[index]);
+}
+
+/**
+ * 摘掉强调/删除线的定界符，只保留可见文本。
+ *
+ * 先在各自的行内作用域内配对（见 `buildLinkTextSegments`），再丢掉交叉配对，最后落地删除标记。
+ */
+function markEmphasisDelimiters(
+  raw: string,
+  masks: VisibleTextMasks,
+  linkTextRanges: ReadonlyArray<readonly [number, number]>,
+): void {
+  const segments = buildLinkTextSegments(raw.length, linkTextRanges);
+  const runs = collectDelimiterRuns(raw, masks, segments);
+  if (runs.length === 0) return;
+
+  const groups = new Map<number, DelimiterRun[]>();
+  for (const run of runs) {
+    const group = groups.get(run.segment);
+    if (group) group.push(run);
+    else groups.set(run.segment, [run]);
+  }
+
+  const pairs: ResolvedDelimiterPair[] = [];
+  for (const group of groups.values()) pairs.push(...resolveDelimiterGroup(group));
+  for (const pair of discardCrossingPairs(pairs)) {
+    for (const position of pair.positions) masks.drop[position] = 1;
+  }
+}
+
+/**
+ * 标出行内代码段：定界符必须是等长的反引号串（`` ``a*b`` `` 用两个反引号），
  * 内容按 CommonMark 规则「首尾各有一个空格时各去掉一个」后按字面量保留。
  *
- * `protect` 同时接收可见内容与代码段原文（含定界符）：引用标签匹配需要原文写法。
  * 被反斜杠转义的反引号（`\``）按字面量处理，不能开启代码段。
  */
-function protectInlineCode(
-  raw: string,
-  protect: (visible: string, source: string) => string,
-): string {
-  let result = "";
+function markInlineCodeSpans(raw: string, masks: VisibleTextMasks): void {
   let index = 0;
   while (index < raw.length) {
     if (raw[index] !== "`") {
-      result += raw[index];
       index += 1;
       continue;
     }
     let backslashes = 0;
     for (let i = index - 1; i >= 0 && raw[i] === "\\"; i -= 1) backslashes += 1;
     if (backslashes % 2 === 1) {
-      // 奇数个反斜杠表示该反引号被转义：按字面量保留，交给后续转义还原。
-      result += raw[index];
+      // 奇数个反斜杠表示该反引号被转义：后面按字面量处理，不开启代码段。
       index += 1;
       continue;
     }
@@ -499,24 +651,45 @@ function protectInlineCode(
 
     if (closeStart < 0) {
       // 没有等长闭合串：反引号按字面量保留
-      result += raw.slice(index, contentStart);
       index = contentStart;
       continue;
     }
 
-    let content = raw.slice(contentStart, closeStart);
+    const closeEnd = closeStart + fenceLength;
+    // 整段屏蔽语法判定（内容里的 `*` / `[` 都是字面量），定界符本身不进可见文本
+    masks.syntax.fill(1, index, closeEnd);
+    masks.drop.fill(1, index, contentStart);
+    masks.drop.fill(1, closeStart, closeEnd);
+
+    // 首尾各有一个空格且不全为空白时各去掉一个（CommonMark 规则）
+    const content = raw.slice(contentStart, closeStart);
     if (
       content.length > 1 &&
       content.startsWith(" ") &&
       content.endsWith(" ") &&
       content.trim() !== ""
     ) {
-      content = content.slice(1, -1);
+      masks.drop[contentStart] = 1;
+      masks.drop[closeStart - 1] = 1;
     }
-    result += protect(content, raw.slice(index, closeStart + fenceLength));
-    index = closeStart + fenceLength;
+    index = closeEnd;
   }
-  return result;
+}
+
+/**
+ * 标出反斜杠转义出来的字符：`\*`、`\"` 等渲染成字面量，
+ * 反斜杠本身不进可见文本，被转义的字符只保留字形、不参与语法判定。
+ *
+ * 行内代码里的反斜杠是字面量（`` `a\*b` `` 渲染成 `a\*b`），所以跳过语法屏蔽位。
+ */
+function markEscapedPunctuation(raw: string, masks: VisibleTextMasks): void {
+  for (let i = 0; i < raw.length - 1; i += 1) {
+    if (raw[i] !== "\\" || masks.syntax[i] === 1) continue;
+    if (!ASCII_PUNCTUATION_CHAR_PATTERN.test(raw[i + 1])) continue;
+    masks.drop[i] = 1;
+    masks.syntax[i + 1] = 1;
+    i += 1;
+  }
 }
 
 /**
@@ -564,7 +737,12 @@ interface LinkScanContext {
   nextWhitespace: Int32Array;
 }
 
-/** 从每个位置起下一个空白字符的下标（没有则为 -1），单趟反向预计算。 */
+/**
+ * 从每个位置起下一个空白字符的下标（没有则为 -1），单趟反向预计算。
+ *
+ * 这张表必须建在**原文**上：空白不会被转义或行内代码「变成非空白」，
+ * `[t]((` + 反引号包住的 `a b` + `))` 里的空格在渲染器眼里同样让裸目标非法。
+ */
 function buildNextWhitespaceIndex(raw: string): Int32Array {
   const next = new Int32Array(raw.length + 1);
   next[raw.length] = -1;
@@ -616,6 +794,15 @@ function findInlineDestinationEnd(
   } else {
     while (index < end) {
       const char = raw[index];
+      // 裸目标里的反斜杠转义整体跳过：`[t](u\)v)` 的目标是 `u)v`，收尾在最后一个 `)`
+      if (
+        char === "\\" &&
+        index + 1 < end &&
+        ASCII_PUNCTUATION_CHAR_PATTERN.test(raw[index + 1])
+      ) {
+        index += 2;
+        continue;
+      }
       if (isWhitespaceChar(char)) break;
       if (char === ")") return index;
       if (char === "(") {
@@ -677,36 +864,34 @@ function matchDefinitionLabel(line: string, nextLine: string | undefined): strin
 }
 
 /**
- * 摘掉链接/图片语法，只留可见文本。
+ * 标出链接/图片语法，只留可见文本。
  *
  * - 行内链接/图片：目标地址按 Markdown 语法扫描（不是 `[^)]*`），
  *   否则 `[guide](https://example.com/path_(part))` 会在内层 `)` 处截断、多留一个 `)`；
  * - 引用式链接/图片：`[text][ref]`、`[text][]`、`[text]`，只有在 `linkLabels`
  *   里能找到对应定义时才脱壳（定义表由文档整体扫描得到）；
- * - `normalizeLabel` 负责把清洗管线的占位符还原成标签的原始写法再归一化：
- *   标签匹配按原始字符（含反斜杠转义）进行，`[a\!b]` 与 `[a!b]` 不算同一标签；
- * - `[start, end)` 是相对同一 `raw` 的绝对半开区间，递归清洗共享 `scan`；
- *   `scan.bracketPairs` 只含配对成功的 `[`，未闭合的 `[` 查不到对应项。
+ * - 标签直接取原文切片：`[a\!b]` 与 `[a!b]` 是不同标签，与渲染器一致；
+ * - 链接文本里可能还有语法（`[![alt](img.png)](url)`），继续向内扫描；
+ * - 命中链接的文本区间 `[index + 1, textEnd]` 收集进 `linkTextRanges`：那是嵌套的
+ *   行内作用域，强调定界符不能跨越它配对；
+ * - `scan.bracketPairs` 只含配对成功的 `[`，未闭合的 `[` 查不到对应项。
  */
-function stripLinkSyntax(
+function markLinkSyntax(
   raw: string,
-  start: number,
-  end: number,
+  masks: VisibleTextMasks,
   linkLabels: ReadonlySet<string>,
-  normalizeLabel: (label: string) => string,
   scan: LinkScanContext,
-): string {
-  let result = "";
-  let index = start;
+  linkTextRanges: Array<[number, number]>,
+): void {
+  const end = raw.length;
+  let index = 0;
   while (index < end) {
-    if (raw[index] !== "[") {
-      result += raw[index];
+    if (raw[index] !== "[" || masks.syntax[index] === 1 || masks.drop[index] === 1) {
       index += 1;
       continue;
     }
     const textEnd = scan.bracketPairs.get(index);
-    if (textEnd === undefined || textEnd >= end) {
-      result += raw[index];
+    if (textEnd === undefined) {
       index += 1;
       continue;
     }
@@ -719,92 +904,172 @@ function stripLinkSyntax(
       if (destEnd >= 0) consumedTo = destEnd;
     } else if (after === "[") {
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
-      if (labelEnd !== undefined && labelEnd < end) {
+      if (labelEnd !== undefined) {
         const label = labelEnd === textEnd + 2 ? inner : raw.slice(textEnd + 2, labelEnd);
-        if (linkLabels.has(normalizeLabel(label))) consumedTo = labelEnd;
+        if (linkLabels.has(normalizeLinkLabel(label))) consumedTo = labelEnd;
       }
-    } else if (linkLabels.has(normalizeLabel(inner))) {
+    } else if (linkLabels.has(normalizeLinkLabel(inner))) {
       consumedTo = textEnd;
     }
 
     if (consumedTo < 0) {
       // 语法不完整或引用未定义：方括号按字面量保留
-      result += raw[index];
       index += 1;
       continue;
     }
-    const isImage = index > 0 && raw[index - 1] === "!" && result.endsWith("!");
-    if (isImage) result = result.slice(0, -1);
-    // 链接文本里可能还有语法（`[![alt](img.png)](url)`），递归清洗
-    result += stripLinkSyntax(
-      raw,
-      index + 1,
-      textEnd,
-      linkLabels,
-      normalizeLabel,
-      scan,
-    );
-    index = consumedTo + 1;
+
+    // 图片的前导 `!` 一并摘掉；被转义的字面量 `\!` 是可见字符，不能当图片标记
+    if (
+      index > 0 &&
+      raw[index - 1] === "!" &&
+      masks.drop[index - 1] === 0 &&
+      masks.syntax[index - 1] === 0
+    ) {
+      masks.drop[index - 1] = 1;
+    }
+    masks.drop[index] = 1;
+    masks.drop[textEnd] = 1;
+    masks.drop.fill(1, textEnd + 1, consumedTo + 1);
+    // 链接文本是嵌套的行内作用域：强调定界符不能跨过它的边界配对
+    linkTextRanges.push([index + 1, textEnd]);
+    // 链接文本内的语法由下一轮扫描处理，这里只前进一格
+    index += 1;
   }
-  return result;
+}
+
+/** 尖括号自动链接的 URI 形态：`scheme:` 前缀（CommonMark autolink） */
+const AUTOLINK_URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:/;
+
+/**
+ * 尖括号自动链接的 email 形态，按 CommonMark 的 email 正则收紧：
+ * 本地部分只允许 `A-Za-z0-9.!#$%&'*+/=?^_`{|}~-`，域名只允许 ASCII 字母数字与连字符，
+ * 且每段非空（`*~~]@b.c`、`a@b.` 都不能被当成自动链接，否则会把可见的 `<`/`>` 删掉）。
+ */
+const AUTOLINK_EMAIL_PATTERN =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+
+/**
+ * 标出自动链接：`<https://…>` / `<user@host>` 与 GFM 裸链接（`http(s)://`、`www.`）。
+ *
+ * 自动链接内部是**单个文本 token**，不参与行内解析：`<https://a.b/a*b*c>` 里的 `*`
+ * 在编辑器里原样可见，若当成定界符配对就会被删掉。尖括号本身不可见（drop），
+ * 内部按字面量保留（syntax）。
+ *
+ * 必须在链接标记之后跑：`[t](<url>)` 的目标地址已被链接语法吞掉，不能再按自动链接处理。
+ */
+function markAutolinks(raw: string, masks: VisibleTextMasks): void {
+  const end = raw.length;
+  let index = 0;
+  while (index < end) {
+    if (masks.syntax[index] === 1 || masks.drop[index] === 1) {
+      index += 1;
+      continue;
+    }
+
+    if (raw[index] === "<") {
+      let cursor = index + 1;
+      while (
+        cursor < end &&
+        raw[cursor] !== ">" &&
+        raw[cursor] !== "<" &&
+        !isWhitespaceChar(raw[cursor])
+      ) {
+        cursor += 1;
+      }
+      if (cursor < end && raw[cursor] === ">") {
+        const inner = raw.slice(index + 1, cursor);
+        if (AUTOLINK_URI_SCHEME_PATTERN.test(inner) || AUTOLINK_EMAIL_PATTERN.test(inner)) {
+          masks.drop[index] = 1;
+          masks.drop[cursor] = 1;
+          for (let i = index + 1; i < cursor; i += 1) masks.syntax[i] = 1;
+          // 自动链接内部整段按字面量可见：前面误判成行内代码/转义/链接而写下的 drop 位必须撤销
+          masks.drop.fill(0, index + 1, cursor);
+          index = cursor + 1;
+          continue;
+        }
+      }
+      index += 1;
+      continue;
+    }
+
+    // GFM 裸链接：只认词首的固定前缀，避免把正文里的片段误当链接
+    if (!/[A-Za-z0-9]/.test(raw[index - 1] ?? " ")) {
+      const prefix = raw.slice(index, index + 8);
+      if (
+        prefix.startsWith("http://") ||
+        prefix.startsWith("https://") ||
+        prefix.startsWith("www.")
+      ) {
+        let cursor = index;
+        while (cursor < end && !isWhitespaceChar(raw[cursor]) && raw[cursor] !== "<") {
+          cursor += 1;
+        }
+        for (let i = index; i < cursor; i += 1) masks.syntax[i] = 1;
+        // 同上：裸链接整段按字面量可见，撤销先前误写的 drop 位
+        masks.drop.fill(0, index, cursor);
+        index = cursor;
+        continue;
+      }
+    }
+
+    index += 1;
+  }
 }
 
 /**
  * 保留纯文本，与富文本 ProseMirror 渲染的标题文本一致。
  *
  * `linkLabels` 是全文链接引用定义的标签集合：`[text][ref]` / `[text]` 只有在定义存在时才算链接。
- * 标签按原文写法匹配（`[a\!b]` 与 `[a!b]` 是不同标签），可见文本仍按转义还原。
+ *
+ * 全流程在原文坐标上做位图标记（见 `VisibleTextMasks`），不再把受保护片段换成占位符：
+ * 强调的 flanking 读原文邻居字符，行内代码内容与转义字符只是「不参与语法判定」。
  */
 function cleanMarkdownText(raw: string, linkLabels: ReadonlySet<string>): string {
-  // visible = 还原到可见文本时的值；source = 在原文中的写法。
-  // 引用标签必须按 source 匹配：`[a\!b]` 与 `[a!b]` 在渲染器里是不同标签。
-  const placeholders: Array<{ visible: string; source: string }> = [];
-  const protect = (visible: string, source: string): string => {
-    placeholders.push({ visible, source });
-    return `${INLINE_TEXT_SENTINEL}${placeholders.length - 1}${INLINE_TEXT_SENTINEL}`;
+  const masks: VisibleTextMasks = {
+    syntax: new Uint8Array(raw.length),
+    drop: new Uint8Array(raw.length),
   };
-  const decodeSource = (value: string): string =>
-    value.replace(
-      INLINE_TEXT_PLACEHOLDER_PATTERN,
-      (_match, index: string) => placeholders[Number(index)].source,
-    );
-  const normalizeLabel = (label: string): string =>
-    normalizeLinkLabel(decodeSource(label));
-
-  // 先摘出行内代码（内容按字面量渲染），再摘转义字符，最后才处理链接/图片，
+  // 先标行内代码（内容按字面量渲染），再标转义字符，最后才处理链接/图片，
   // 这样 `\*`、`\[`、代码里的 `[a](b)` 都不会被当成语法。
-  const protectedRaw = protectInlineCode(raw, protect).replace(
-    // CommonMark 的 ASCII 标点转义：`\*`、`\"`、`\#` 等都渲染成字面量
-    /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g,
-    (match, ch: string) => protect(ch, match),
-  );
+  markInlineCodeSpans(raw, masks);
+  markEscapedPunctuation(raw, masks);
+
+  // 链接配对在「影子字符串」上做：代码段/转义字符里的 `[` / `(` / `)` / `>` 不参与配对。
+  // 空白是个例外，必须按原文判定（见 buildNextWhitespaceIndex）。
+  let shadow = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    shadow += masks.syntax[i] === 1 ? SYNTAX_SHADOW_CHAR : raw[i];
+  }
   const scan: LinkScanContext = {
-    bracketPairs: collectPairs(protectedRaw, "[", "]"),
-    parenPairs: collectPairs(protectedRaw, "(", ")"),
-    nextCloseParen: buildNextIndex(protectedRaw, ")"),
-    nextCloseAngle: buildNextIndex(protectedRaw, ">"),
-    nextWhitespace: buildNextWhitespaceIndex(protectedRaw),
+    bracketPairs: collectPairs(shadow, "[", "]"),
+    parenPairs: collectPairs(shadow, "(", ")"),
+    nextCloseParen: buildNextIndex(shadow, ")"),
+    nextCloseAngle: buildNextIndex(shadow, ">"),
+    nextWhitespace: buildNextWhitespaceIndex(raw),
   };
-  const withoutProtected = stripLinkSyntax(
-    protectedRaw,
-    0,
-    protectedRaw.length,
-    linkLabels,
-    normalizeLabel,
-    scan,
-  );
+  const linkTextRanges: Array<[number, number]> = [];
+  markLinkSyntax(raw, masks, linkLabels, scan, linkTextRanges);
+  markAutolinks(raw, masks);
+  markEmphasisDelimiters(raw, masks, linkTextRanges);
 
-  const cleaned = stripEmphasisDelimiters(withoutProtected)
-    .replace(/\s+/g, " ") // 合并多余空格
-    .trim();
-
-  // 占位符不是空白字符，所以还原后要再 trim 一次：内容只有空白的标题不算可见标题。
-  return cleaned
-    .replace(
-      INLINE_TEXT_PLACEHOLDER_PATTERN,
-      (_match, index: string) => placeholders[Number(index)].visible,
-    )
-    .trim();
+  // 组装可见文本：丢掉语法符号，合并空白（行内代码内容里的空白保持原样）
+  let text = "";
+  let pendingSpace = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (masks.drop[i] === 1) continue;
+    const ch = raw[i];
+    if (masks.syntax[i] === 0 && WHITESPACE_PATTERN.test(ch)) {
+      pendingSpace = text !== "";
+      continue;
+    }
+    if (pendingSpace) {
+      text += " ";
+      pendingSpace = false;
+    }
+    text += ch;
+  }
+  // 行内代码内容可能自带首尾空白，最终仍要去掉（内容只有空白的标题不算可见标题）
+  return text.trim();
 }
 
 /**
@@ -815,14 +1080,17 @@ export const MAX_FRONTMATTER_SCAN_LINES = 100;
 
 interface ParsedMarkdownHeading {
   level: number;
+  /** 清洗后的可见文本，与编辑器渲染一致，供侧栏与导出目录使用 */
   text: string;
+  /** 标题行的 Markdown 原文（不含 `#` 前缀与尾部标记），导出「原始标题结构」使用 */
+  raw: string;
   offset: number;
   line: number;
 }
 
 /**
  * Markdown 源码大纲的唯一解析入口，统一 frontmatter、围栏和标题文本口径。
- * 返回干净的可见文本，供源码侧栏与导出大纲共同使用。
+ * 返回干净的可见文本，供源码侧栏与导出大纲共同使用；同时保留标题原文供导出骨架使用。
  *
  * 标题文本清洗需要全文的链接引用定义表（`[ref]: url` 可能出现在标题前后任意位置），
  * 所以先收集标题原文与定义，再统一清洗。
@@ -876,15 +1144,20 @@ function parseMarkdownHeadings(markdown: string): ParsedMarkdownHeading[] {
     }
 
     if (inFence === null) {
-      const match = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-      if (match) {
+      const match = trimmed.match(/^(#{1,6})\s+/);
+      // 尾部闭合序列必须由空白引出（CommonMark），且只剥一层：
+      // `# C#`、`# a\#` 不吃字符；`# #` 剥完为空标题（跳过）；`# # #` 的内容是 `#`。
+      const rawText = match
+        ? trimmed.slice(match[1].length).replace(/(?:^|\s+)#+$/, "").trim()
+        : "";
+      if (match && rawText) {
         rawHeadings.push({
           level: match[1].length,
-          raw: match[2].trim(),
+          raw: rawText,
           offset,
           line: i + 1,
         });
-      } else {
+      } else if (!match) {
         const label = matchDefinitionLabel(line, lines[i + 1]);
         if (label) linkLabels.add(normalizeLinkLabel(label));
       }
@@ -900,6 +1173,7 @@ function parseMarkdownHeadings(markdown: string): ParsedMarkdownHeading[] {
       headings.push({
         level: heading.level,
         text,
+        raw: heading.raw,
         offset: heading.offset,
         line: heading.line,
       });
@@ -931,11 +1205,13 @@ export function extractMarkdownOutline(
 
 /**
  * 适配为导出使用的偏移字段，解析规则和可见文本与源码侧栏保持一致。
+ * `raw` 额外带回标题行的 Markdown 原文，供导出的「原始标题结构」段落还原语法。
  */
 export function parseOutline(markdown: string): OutlineHeading[] {
   return parseMarkdownHeadings(markdown).map((heading, index) => ({
     level: heading.level,
     text: heading.text,
+    raw: heading.raw,
     offset: heading.offset,
     id: `h-${index}-${slugify(heading.text)}`,
   }));
