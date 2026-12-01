@@ -61,9 +61,11 @@ import { smartPastePlugin } from "../../src/components/Editor/smart-paste";
 import { imageUploadPlugin } from "../../src/components/Editor/image-upload";
 import {
   MAX_REMOTE_IMAGES_PER_PASTE,
+  remoteImageKey,
   remoteImagePlugin,
   type RemoteImageDeps,
 } from "../../src/components/Editor/remote-image";
+import { startDocHydration } from "../../src/components/Editor/tab-editor-cache";
 import { createHarness, type Harness } from "../fixtures/smartPasteHarness";
 import { CmdError } from "../../src/lib/cmd-error";
 import { useWorkspace } from "../../src/store/workspace";
@@ -429,6 +431,34 @@ describe("文件型图片粘贴（既有能力）不受影响", () => {
     expect(imageSrcs()[1]).toBe(imageSrcs()[0]);
     expect(files.size).toBe(1);
   });
+});
+
+describe("远程图片落盘：水合不算历史回放（#431 评审）", () => {
+  it("撤销过之后切回含远程图片的文档：水合不把全文远程引用当回放结果下载", async () => {
+    downloadMock.mockResolvedValue({ data: PNG, mime: "image/png" });
+    await setup();
+    // 制造一次真实历史回放：编辑 + 撤销，插件 state 的回放代数会 +1
+    h.type("改");
+    h.undo();
+    expect(remoteImageKey.getState(h.view.state)?.replaySeq ?? 0).toBeGreaterThan(0);
+
+    // 切 tab 命中缓存：整篇文档由水合事务写入，文档自带的远程图片不是「回放新引入」的
+    startDocHydration({
+      view: h.view,
+      fullDoc: h.parse("开头\n\n![图](https://example.com/diagram.png)\n"),
+      fromCache: true,
+    });
+    await settle();
+
+    expect(h.view.state.doc.textContent).toContain("开头");
+    expect(imageSrcs()).toEqual(["https://example.com/diagram.png"]);
+    expect(downloadMock).not.toHaveBeenCalled();
+    expect(showMessageMock).not.toHaveBeenCalled();
+    expect(files.size).toBe(0);
+    // 水合没有推进回放代数：回放判据仍只由真实历史事务驱动
+    expect(remoteImageKey.getState(h.view.state)?.replaySeq).toBe(1);
+  });
+
 });
 
 describe("远程图片落盘：重载身份护栏（#431 评审）", () => {

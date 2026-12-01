@@ -8,7 +8,8 @@
 // - 撤销语义：src 替换事务不进撤销历史（addToHistory=false），一次粘贴仍是一个撤销步
 // - 撤销/重做回放若重新引入远程图片（撤销发生在下载完成前时，回放出的切片仍是远程 URL），
 //   自动重新入队本地化（#251）：只处理相对上一状态「多出来」的远程图片，文档自带
-//   （非粘贴而来）的远程引用不会因此被下载
+//   （非粘贴而来）的远程引用不会因此被下载。tab 切换的分片水合**不是**回放，
+//   不推进回放代数（#431 评审：否则一次水合就会把全文远程引用当回放结果下载）
 // - 失败降级：下载失败/超时/超限/403 时保留远程 URL（不产生空引用），汇总后一次性提示
 // - SVG 不下载（可含脚本），保持远程引用；未保存草稿没有 assets 目录，同样保持远程引用
 // - 去重：写盘走 saveImageAsset，assets/ 里已有相同内容时复用（重复粘贴不产生副本）
@@ -274,7 +275,10 @@ export const remoteImagePlugin = (deps: RemoteImageDeps) => {
       init: () => ({ pending: [], replaySeq: 0 }),
       apply: (tr, prev) => {
         if (tr.getMeta(hydrationMetaKey)?.hydrating) {
-          return prev.pending.length === 0 && prev.replaySeq === 0 ? prev : { pending: [], replaySeq: 0 };
+          // 水合不是历史回放（#431 评审）：只清 pending，保留 replaySeq 基线。
+          // 归零会让 `view.update` 看到 seq 变化、把整个水合批当成一次回放，
+          // 于是把文档自带的远程引用误判成「新引入」而自动下载并落盘。
+          return prev.pending.length === 0 ? prev : { pending: [], replaySeq: prev.replaySeq };
         }
         let pending = prev.pending;
         if (tr.docChanged && pending.length > 0) {
