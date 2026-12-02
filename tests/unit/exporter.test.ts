@@ -197,6 +197,45 @@ describe("exporter lib unit tests", () => {
     );
   });
 
+  it("exportOutline 的目录段不出现 `](` 与反斜杠（PR #434 复审 3）", async () => {
+    useWorkspace.setState({
+      currentContent: [
+        "# [https://example.com/a](官网)",
+        "## 注意：www.example.com\\*",
+        "### [[文档](docs/a.md)](u)",
+      ].join("\n"),
+      currentFile: "/notes/link-url.md",
+    });
+
+    const download = captureOutlineDownload();
+    await exportOutline();
+
+    expect(download.blobs).toHaveLength(1);
+    const exportedMarkdown = await download.blobs[0].text();
+    // 目录段：链接语法与转义都不可见；链接套链接时外层按字面量保留
+    expect(exportedMarkdown).toBe(
+      [
+        "# link-url 目录",
+        "",
+        "- https://example.com/a",
+        "  - 注意：www.example.com*",
+        "    - [文档](u)",
+        "",
+        "---",
+        "",
+        "## 原始标题结构",
+        "",
+        "# [https://example.com/a](官网)",
+        "## 注意：www.example.com\\*",
+        "### [[文档](docs/a.md)](u)",
+      ].join("\n"),
+    );
+    // 「原始标题结构」段本来就是原文（含 `](官网)`、`\*`），所以只对目录段断言
+    const [toc] = exportedMarkdown.split("## 原始标题结构");
+    expect(toc).not.toContain("](官");
+    expect(toc).not.toContain("\\*");
+  });
+
   it("exportOutline 对「强调包裹 URL」的标题目录段与原文段都正确（PR #434 复审 2）", async () => {
     useWorkspace.setState({
       currentContent: ["# *详见 https://example.com/a*", "## **重点 https://example.com**"].join("\n"),

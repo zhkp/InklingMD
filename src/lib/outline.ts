@@ -595,9 +595,12 @@ function discardCrossingPairs(pairs: ResolvedDelimiterPair[]): ResolvedDelimiter
  *   `[]()` 并保留反引号，本实现反过来（保留 `[]()`、删掉反引号）；
  * - `w :[*~w<. *©.-~*`：**双向混合**。同字符 `~` 先成对后，`discardInnerOpeners` 把夹在中间的
  *   `*` 开串丢弃，于是 `*` 配到更外层的 `*`；micromark 的 delimiter stack 在同一位置选择了
- *   更靠内的 `*` 对。
- * 三条都只在纯标点随机串里出现（正常文档无自然入口），逐字复现需要移植 micromark 的
- * label / 自动链接 / 定界符栈三套状态机，代价远大于收益。
+ *   更靠内的 `*` 对；
+ * - `**#www.a.b/r*s**见`：**多保留定界符**。micromark 在 `**` 紧贴路径处把 URL 边界收得更短
+ *   （只到 `…/r`），路径里的 `*` 于是参与配对、把外层 `**` 也一起消化掉，渲染成 `#www.a.b/r*s见`；
+ *   本实现把整段路径当字面量（`syntax`），`**` 与路径内的 `*` 都不参与配对，原样保留。
+ * 这些形态都只在纯标点 / URL 紧贴标记的串里出现（正常文档无自然入口），逐字复现需要移植
+ * micromark 的 label / 自动链接 / 定界符栈三套状态机，代价远大于收益。
  */
 function markEmphasisDelimiters(
   raw: string,
@@ -875,26 +878,38 @@ function matchDefinitionLabel(line: string, nextLine: string | undefined): strin
 }
 
 /**
- * 标出链接/图片语法，只留可见文本。
+ * 一个候选链接/图片：方括号已配对，且目标地址（或引用定义）已经解析出结束位置。
+ */
+interface LinkCandidate {
+  /** `[` 的下标 */
+  start: number;
+  /** 配对 `]` 的下标 */
+  textEnd: number;
+  /** 整条语法结束位置（含目标/标签），即最后一个语法字符的下标 */
+  consumedTo: number;
+  /** 是否图片（前导 `!` 未被转义） */
+  isImage: boolean;
+}
+
+/**
+ * 收集全部候选链接/图片（**不写任何标记**）。
  *
  * - 行内链接/图片：目标地址按 Markdown 语法扫描（不是 `[^)]*`），
  *   否则 `[guide](https://example.com/path_(part))` 会在内层 `)` 处截断、多留一个 `)`；
  * - 引用式链接/图片：`[text][ref]`、`[text][]`、`[text]`，只有在 `linkLabels`
  *   里能找到对应定义时才脱壳（定义表由文档整体扫描得到）；
  * - 标签直接取原文切片：`[a\!b]` 与 `[a!b]` 是不同标签，与渲染器一致；
- * - 链接文本里可能还有语法（`[![alt](img.png)](url)`），继续向内扫描；
- * - 命中链接的文本区间 `[index + 1, textEnd]` 收集进 `linkTextRanges`：那是嵌套的
- *   行内作用域，强调定界符不能跨越它配对；
+ * - 每个 `[` 都看一眼，嵌套候选（`[![alt](img.png)](url)`）因此都能收到，由调用方裁决；
  * - `scan.bracketPairs` 只含配对成功的 `[`，未闭合的 `[` 查不到对应项。
  */
-function markLinkSyntax(
+function collectLinkCandidates(
   raw: string,
   masks: VisibleTextMasks,
   linkLabels: ReadonlySet<string>,
   scan: LinkScanContext,
-  linkTextRanges: Array<[number, number]>,
-): void {
+): LinkCandidate[] {
   const end = raw.length;
+  const candidates: LinkCandidate[] = [];
   let index = 0;
   while (index < end) {
     if (raw[index] !== "[" || masks.syntax[index] === 1 || masks.drop[index] === 1) {
@@ -923,28 +938,82 @@ function markLinkSyntax(
       consumedTo = textEnd;
     }
 
-    if (consumedTo < 0) {
-      // 语法不完整或引用未定义：方括号按字面量保留
-      index += 1;
+    if (consumedTo >= 0) {
+      // 图片的前导 `!` 一并摘掉；被转义的字面量 `\!` 是可见字符，不能当图片标记
+      const isImage =
+        index > 0 &&
+        raw[index - 1] === "!" &&
+        masks.drop[index - 1] === 0 &&
+        masks.syntax[index - 1] === 0;
+      candidates.push({ start: index, textEnd, consumedTo, isImage });
+    }
+    // 继续向内扫描：链接文本里可能还有语法
+    index += 1;
+  }
+  return candidates;
+}
+
+/**
+ * 标出链接/图片语法，只留可见文本。
+ *
+ * 分三步裁决（顺序不能换）：
+ * 1. 目标地址区 `(textEnd, consumedTo]` 里的候选不是语法（那里不参与行内解析），丢掉；
+ * 2. 由内向外：链接文本里已经有一个成立的**链接**时，外层不再算链接
+ *    （CommonMark 不允许链接套链接，渲染器把外层当字面量：`[[文档](a.md)](u)` → `[文档](u)`）。
+ *    图片可以套在链接里（`[![alt](img.png)](url)`），所以图片不屏蔽外层；
+ * 3. 落标记：`[`、`]`、目标/标签段不可见；链接文本区间收进 `linkTextRanges`
+ *    （嵌套的行内作用域，强调定界符不能跨过它的边界配对）。
+ */
+function markLinkSyntax(
+  raw: string,
+  masks: VisibleTextMasks,
+  linkLabels: ReadonlySet<string>,
+  scan: LinkScanContext,
+  linkTextRanges: Array<[number, number]>,
+  linkSyntax: Uint8Array,
+): void {
+  const candidates = collectLinkCandidates(raw, masks, linkLabels, scan);
+  if (candidates.length === 0) return;
+
+  // 由内向外裁决「链接不能套链接」
+  const resolved: LinkCandidate[] = [];
+  for (const candidate of [...candidates].sort(
+    (a, b) => a.consumedTo - a.start - (b.consumedTo - b.start),
+  )) {
+    if (
+      !candidate.isImage &&
+      resolved.some(
+        (inner) =>
+          !inner.isImage && inner.start > candidate.start && inner.consumedTo <= candidate.textEnd,
+      )
+    ) {
       continue;
     }
+    resolved.push(candidate);
+  }
 
-    // 图片的前导 `!` 一并摘掉；被转义的字面量 `\!` 是可见字符，不能当图片标记
-    if (
-      index > 0 &&
-      raw[index - 1] === "!" &&
-      masks.drop[index - 1] === 0 &&
-      masks.syntax[index - 1] === 0
-    ) {
-      masks.drop[index - 1] = 1;
-    }
-    masks.drop[index] = 1;
-    masks.drop[textEnd] = 1;
-    masks.drop.fill(1, textEnd + 1, consumedTo + 1);
-    // 链接文本是嵌套的行内作用域：强调定界符不能跨过它的边界配对
-    linkTextRanges.push([index + 1, textEnd]);
-    // 链接文本内的语法由下一轮扫描处理，这里只前进一格
-    index += 1;
+  // 目标地址区 `(textEnd, consumedTo]` 里的候选不是语法（那里不参与行内解析）。
+  // 必须在裁决之后过滤：外层可能因「链接套链接」被拒，那时它的 `(…)` 只是普通文本，
+  // 里面的链接要照常成立（`[[a](b)](/x[z](u)/y)` → `[a](/xz/y)`）。
+  const accepted = resolved.filter(
+    (candidate) =>
+      !resolved.some(
+        (other) =>
+          other !== candidate &&
+          candidate.start > other.textEnd &&
+          candidate.start <= other.consumedTo,
+      ),
+  );
+
+  accepted.sort((a, b) => a.start - b.start);
+  for (const candidate of accepted) {
+    if (candidate.isImage) masks.drop[candidate.start - 1] = 1;
+    masks.drop[candidate.start] = 1;
+    masks.drop[candidate.textEnd] = 1;
+    masks.drop.fill(1, candidate.textEnd + 1, candidate.consumedTo + 1);
+    // 记录整段链接语法：自动链接的扫描必须在这里收尾（不能把 `](官网)` 吞进 URL）
+    linkSyntax.fill(1, candidate.start, candidate.consumedTo + 1);
+    linkTextRanges.push([candidate.start + 1, candidate.textEnd]);
   }
 }
 
@@ -966,53 +1035,94 @@ const AUTOLINK_EMAIL_PATTERN =
  */
 const AUTOLINK_TRAILING_PUNCTUATION = "?!.,:*_~";
 
+/** `www.` 形式的域名允许的字符（GFM：字母数字、`.`、`-`） */
+const AUTOLINK_WWW_DOMAIN_CHAR_PATTERN = /[A-Za-z0-9.-]/;
+
 /**
  * 取一个 GFM 裸链接字面量的结束位置（不含尾部不属于链接的字符）；`-1` 表示不是链接。
  *
  * 实测口径（micromark + gfm-autolink-literal，见 `tests/unit/outline.test.ts` 的自动链接用例）：
- * - 除空白与 `<` 外，路径段基本全吃（`*` `~` `[` `]` `(` `` ` `` `\` 都算链接内容），
+ * - run **不得跨过链接语法区**（`linkSyntax` 位）：`[https://a.b](官网)` 的 `](官网)`
+ *   已经是不可见语法，被 URL 吞进来再撤销 drop 就会跑进可见文本；
+ *   但**行内代码/转义**的 drop 位不算边界——`https://a.b/a\*` 里 `\*` 属于链接内容、可见；
+ * - **协议形式**（`http://`、`https://`）路径段基本全吃（`*` `~` `[` `]` `(` `` ` `` `\` 都算链接内容），
  *   所以 `# 见 https://a.b/a*b*c` 里的 `*` 不能当定界符；
- * - **域名段**（`/`、`?`、`#` 之前）出现 `_` 时整个自动链接不成立（`https://a.b_y` 不是链接，
- *   但 `https://a.b/x_y` 是），此时返回 `-1` 交回普通文本处理；
+ * - **`www.` 形式**的域名只吃字母数字 / `.` / `-`，遇到别的字符就结束
+ *   （`www.example.com\*` 的 `\*` 落在链接外、按转义渲染成 `*`）；
+ * - 两种形式的**域名段**（`/`、`?`、`#` 之前）出现 `_` 时整个自动链接不成立
+ *   （`https://a.b_y` 不是链接，但 `https://a.b/x_y` 是），此时返回 `-1`；
  * - 尾部标点（`?` `!` `.` `,` `:` `*` `_` `~`）与不配对的 `)` 不属于链接，
  *   否则紧跟 URL 的 `*` / `~` 会被当成链接内部字面量、强调无法闭合。
  */
-function findBareAutolinkEnd(raw: string, start: number, schemeLength: number): number {
+function findBareAutolinkEnd(
+  raw: string,
+  start: number,
+  schemeLength: number,
+  isWww: boolean,
+  masks: VisibleTextMasks,
+  linkSyntax: Uint8Array,
+): number {
   const end = raw.length;
+  // 行内代码/转义的 drop 位一般不算边界（`https://a.b/a\*` 的 `\*` 属于链接内容、可见），
+  // 但实测 `www.` 形式紧跟在**非空白、非强调标记**的字符后面时，`\` 交给转义处理：
+  // `注意：www.a.b\*` → `注意：www.a.b*`，而 `见 www.a.b\*`（前置空格）与 `*www.a.b\**`
+  // （前置强调标记）都渲染成 `...a.b\*`。
+  const escapeIsBoundary =
+    isWww && start > 0 && !isWhitespaceChar(raw[start - 1]) && !isAttentionMarker(raw[start - 1]);
+  const stops = (position: number): boolean =>
+    isWhitespaceChar(raw[position]) ||
+    raw[position] === "<" ||
+    linkSyntax[position] === 1 ||
+    (escapeIsBoundary && masks.drop[position] === 1);
+
+  // 域名段（`_` 稍后统一判定）
   let cursor = start + schemeLength;
-  // 域名段：遇到路径分隔符就停（`_` 稍后统一判定，见函数尾）
-  while (
-    cursor < end &&
-    !isWhitespaceChar(raw[cursor]) &&
-    raw[cursor] !== "<" &&
-    raw[cursor] !== "/" &&
-    raw[cursor] !== "?" &&
-    raw[cursor] !== "#"
-  ) {
-    cursor += 1;
+  if (isWww) {
+    while (
+      cursor < end &&
+      !stops(cursor) &&
+      (AUTOLINK_WWW_DOMAIN_CHAR_PATTERN.test(raw[cursor]) ||
+        (!escapeIsBoundary && raw[cursor] === "\\"))
+    ) {
+      cursor += 1;
+    }
+  } else {
+    while (
+      cursor < end &&
+      !stops(cursor) &&
+      raw[cursor] !== "/" &&
+      raw[cursor] !== "?" &&
+      raw[cursor] !== "#"
+    ) {
+      cursor += 1;
+    }
   }
   const domainEnd = cursor;
-  while (cursor < end && !isWhitespaceChar(raw[cursor]) && raw[cursor] !== "<") cursor += 1;
+  if (isWww && cursor < end && raw[cursor] === "_") return -1;
+  // 协议形式全吃；`www.` 形式只在域名后紧跟路径 / 查询 / 锚点时继续吃
+  if (!isWww || (cursor < end && !stops(cursor) && "/?#".includes(raw[cursor]))) {
+    while (cursor < end && !stops(cursor)) cursor += 1;
+  }
 
   // 尾部标点与不配对的 `)` 都不属于链接，两者要交替裁剪：
   // `https://a.b*).` 先裁 `.`、再裁不配对 `)`、再裁 `*`，否则 `*` 会被挡在链接里。
+  // 括号计数一次预扫描 + 增量维护，避免每裁一个 `)` 就把整段重数一遍（那是 O(n²)）。
+  let openCount = 0;
+  let closeCount = 0;
+  for (let i = start; i < cursor; i += 1) {
+    if (raw[i] === "(") openCount += 1;
+    else if (raw[i] === ")") closeCount += 1;
+  }
   while (cursor > start) {
     const last = raw[cursor - 1];
     if (AUTOLINK_TRAILING_PUNCTUATION.includes(last)) {
       cursor -= 1;
       continue;
     }
-    if (last === ")") {
-      let open = 0;
-      let close = 0;
-      for (let i = start; i < cursor; i += 1) {
-        if (raw[i] === "(") open += 1;
-        else if (raw[i] === ")") close += 1;
-      }
-      if (close > open) {
-        cursor -= 1;
-        continue;
-      }
+    if (last === ")" && closeCount > openCount) {
+      closeCount -= 1;
+      cursor -= 1;
+      continue;
     }
     break;
   }
@@ -1035,7 +1145,7 @@ function findBareAutolinkEnd(raw: string, start: number, schemeLength: number): 
  *
  * 必须在链接标记之后跑：`[t](<url>)` 的目标地址已被链接语法吞掉，不能再按自动链接处理。
  */
-function markAutolinks(raw: string, masks: VisibleTextMasks): void {
+function markAutolinks(raw: string, masks: VisibleTextMasks, linkSyntax: Uint8Array): void {
   const end = raw.length;
   let index = 0;
   while (index < end) {
@@ -1081,11 +1191,19 @@ function markAutolinks(raw: string, masks: VisibleTextMasks): void {
             ? 4
             : 0;
       if (schemeLength > 0) {
-        const cursor = findBareAutolinkEnd(raw, index, schemeLength);
+        const cursor = findBareAutolinkEnd(
+          raw,
+          index,
+          schemeLength,
+          prefix.startsWith("www."),
+          masks,
+          linkSyntax,
+        );
         // 找不到合法域名（`https://*`、`https://a`）：不是链接，按字面量处理
         if (cursor > index + schemeLength) {
           for (let i = index; i < cursor; i += 1) masks.syntax[i] = 1;
-          // 同上：裸链接整段按字面量可见，撤销先前误写的 drop 位
+          // 链接内容里的转义/行内代码标记要撤销（`https://a.b/a\*` 的 `\*` 是字面量、可见）；
+          // 链接语法区已在 findBareAutolinkEnd 里作为边界，不会被这句误清。
           masks.drop.fill(0, index, cursor);
           index = cursor;
           continue;
@@ -1129,8 +1247,9 @@ function cleanMarkdownText(raw: string, linkLabels: ReadonlySet<string>): string
     nextWhitespace: buildNextWhitespaceIndex(raw),
   };
   const linkTextRanges: Array<[number, number]> = [];
-  markLinkSyntax(raw, masks, linkLabels, scan, linkTextRanges);
-  markAutolinks(raw, masks);
+  const linkSyntax = new Uint8Array(raw.length);
+  markLinkSyntax(raw, masks, linkLabels, scan, linkTextRanges, linkSyntax);
+  markAutolinks(raw, masks, linkSyntax);
   markEmphasisDelimiters(raw, masks, linkTextRanges);
 
   // 组装可见文本：丢掉语法符号，合并空白（行内代码内容里的空白保持原样）

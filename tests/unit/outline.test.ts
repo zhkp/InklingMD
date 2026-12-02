@@ -430,11 +430,18 @@ describe("Issue #382 outline inline text cleanup", () => {
     // ② `w][](#`©)_w_-(`b`：**双向混合**。micromark 的 label 解析在代码段与裸括号交错时
     //    丢掉 `[]()` 并保留反引号，本实现反过来；
     // ③ `w :[*~w<. *©.-~*`：**双向混合**。同字符 `~` 先成对后 `discardInnerOpeners` 丢弃中间的
-    //    `*` 开串，`*` 于是配到更外层；micromark 在同一位置选了更靠内的 `*` 对。
-    // 三条都只在纯标点随机串里出现（正常文档无自然入口），双路断言把当前输出钉住，
-    // 上游规则一旦改动导致漂移，这条用例会先红。
-    const md = ["# _@.b\\w(a_/[-(", "# w][](#`©)_w_-(`b", "# w :[*~w<. *©.-~*"].join("\n");
-    const expected = ["@.b\\w(a/[-(", "w][](#©)_w_-(b", "w :[w<. *©.-"];
+    //    `*` 开串，`*` 于是配到更外层；micromark 在同一位置选了更靠内的 `*` 对；
+    // ④ `**#www.a.b/r*s**见`：**多保留定界符**。GFM 裸链接的结束边界在「非 ASCII 紧贴」场景
+    //    比 micromark 短，路径里的 `*` 仍参与配对；micromark 把整段吃进 URL，两对 `**` 都不成立。
+    // 这些形态都只在纯标点 / URL 紧贴标记的串里出现（正常文档无自然入口），双路断言把当前
+    // 输出钉住，上游规则一旦改动导致漂移，这条用例会先红。
+    const md = [
+      "# _@.b\\w(a_/[-(",
+      "# w][](#`©)_w_-(`b",
+      "# w :[*~w<. *©.-~*",
+      "# **#www.a.b/r*s**见",
+    ].join("\n");
+    const expected = ["@.b\\w(a/[-(", "w][](#©)_w_-(b", "w :[w<. *©.-", "**#www.a.b/r*s**见"];
 
     expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
@@ -598,6 +605,60 @@ describe("Issue #382 outline inline text cleanup", () => {
 
     expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("裸链接不越过已不可见的位置：链接文本以 URL 结尾、URL 后紧跟转义（PR #434 复审 3）", () => {
+    const md = [
+      "# [https://example.com/a](官网)",
+      "# 见 [https://example.com/a](官网) 说明",
+      "# 参考 [https://example.com/docs](官方文档)",
+      "# [www.example.com](u)",
+      "# 注意：www.example.com\\*",
+    ].join("\n");
+    // 渲染口径：`](官网)` 是链接语法（不可见），反斜杠是转义（只留 `*`）——
+    // 裸链接的扫描必须在这些位置收尾，不能把它们「复活」成可见字符。
+    const expected = [
+      "https://example.com/a",
+      "见 https://example.com/a 说明",
+      "参考 https://example.com/docs",
+      "www.example.com",
+      "注意：www.example.com*",
+    ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("链接不能套链接：外层按字面量保留，图片套在链接里仍成立（PR #434 复审 3）", () => {
+    const md = [
+      "# [[文档](docs/a.md)](u)",
+      "# [[文档](https://a.b/c_(d)) 说明](u)",
+      "# [见 [文档](a.md) 说明](u)",
+      "# [![alt](img.png)](u)",
+      "# [[a](b)](/x[z](u)/y)",
+    ].join("\n");
+    // 渲染口径：CommonMark 不允许链接套链接，内层成立后外层 `[` / `](u)` 是可见字面量；
+    // 图片可以套在链接里，两层语法都不可见。
+    // 最后一条：外层被拒后它的 `(…)` 只是普通文本，里面的 `[z](u)` 照常成立。
+    const expected = ["[文档](u)", "[文档 说明](u)", "[见 文档 说明](u)", "alt", "[a](/xz/y)"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("裸链接尾部大量 `)` 的裁剪是单趟（不随 `)` 个数二次增长）", () => {
+    // 旧实现每裁一个 `)` 就从 run 起点重数一遍括号，4 000 个 `)` 约 21.6ms 且每次翻倍 ×4。
+    // `)` 必须留在末尾才会真正进入裁剪循环（否则第一个字符就 break，用例测不到被修路径）；
+    // 不配对的 `)` 不属于链接，但仍可见，所以期望文本与输入相同。
+    const text = `见 https://a.b${")".repeat(4000)}`;
+    const started = performance.now();
+    const sidebar = extractMarkdownOutline(`# ${text}`);
+    const exported = parseOutline(`# ${text}`);
+    const elapsed = performance.now() - started;
+
+    expect(sidebar.map(({ text: value }) => value)).toEqual([text]);
+    expect(exported.map(({ text: value }) => value)).toEqual([text]);
+    expect(elapsed).toBeLessThan(50);
   });
 
   it("大量未闭合开括号/链接前缀按单趟扫描，不重复扫描后缀", () => {
