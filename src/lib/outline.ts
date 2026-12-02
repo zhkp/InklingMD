@@ -587,6 +587,17 @@ function discardCrossingPairs(pairs: ResolvedDelimiterPair[]): ResolvedDelimiter
  * 摘掉强调/删除线的定界符，只保留可见文本。
  *
  * 先在各自的行内作用域内配对（见 `buildLinkTextSegments`），再丢掉交叉配对，最后落地删除标记。
+ *
+ * 已知偏差（`tests/unit/outline.test.ts` 用双路用例钉住当前输出，方向逐条标注）：
+ * - `_@.b\w(a_/[-("`：**多删可见字符**。GFM 的邮箱自动链接字面量会把紧邻前面的 `_`
+ *   回溯成邮箱本地部分（`_@.b` 整体进链接），本实现只认尖括号邮箱，这个 `_` 仍参与配对；
+ * - `w][](#`©)_w_-(`b`：**双向混合**。micromark 的 label 解析在代码段与裸括号交错时会丢掉
+ *   `[]()` 并保留反引号，本实现反过来（保留 `[]()`、删掉反引号）；
+ * - `w :[*~w<. *©.-~*`：**双向混合**。同字符 `~` 先成对后，`discardInnerOpeners` 把夹在中间的
+ *   `*` 开串丢弃，于是 `*` 配到更外层的 `*`；micromark 的 delimiter stack 在同一位置选择了
+ *   更靠内的 `*` 对。
+ * 三条都只在纯标点随机串里出现（正常文档无自然入口），逐字复现需要移植 micromark 的
+ * label / 自动链接 / 定界符栈三套状态机，代价远大于收益。
  */
 function markEmphasisDelimiters(
   raw: string,
@@ -949,11 +960,78 @@ const AUTOLINK_EMAIL_PATTERN =
   /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 
 /**
+ * GFM autolink-literal 规定的「尾部标点不属于链接」集合：`?` `!` `.` `,` `:` `*` `_` `~`。
+ * 这些字符必须留在链接之外——否则紧跟 URL 的 `*` / `~` 会被当成链接内部字面量，
+ * 编辑器里渲染成强调、大纲里却原样显示定界符（`*详见 https://a.b*`）。
+ */
+const AUTOLINK_TRAILING_PUNCTUATION = "?!.,:*_~";
+
+/**
+ * 取一个 GFM 裸链接字面量的结束位置（不含尾部不属于链接的字符）；`-1` 表示不是链接。
+ *
+ * 实测口径（micromark + gfm-autolink-literal，见 `tests/unit/outline.test.ts` 的自动链接用例）：
+ * - 除空白与 `<` 外，路径段基本全吃（`*` `~` `[` `]` `(` `` ` `` `\` 都算链接内容），
+ *   所以 `# 见 https://a.b/a*b*c` 里的 `*` 不能当定界符；
+ * - **域名段**（`/`、`?`、`#` 之前）出现 `_` 时整个自动链接不成立（`https://a.b_y` 不是链接，
+ *   但 `https://a.b/x_y` 是），此时返回 `-1` 交回普通文本处理；
+ * - 尾部标点（`?` `!` `.` `,` `:` `*` `_` `~`）与不配对的 `)` 不属于链接，
+ *   否则紧跟 URL 的 `*` / `~` 会被当成链接内部字面量、强调无法闭合。
+ */
+function findBareAutolinkEnd(raw: string, start: number, schemeLength: number): number {
+  const end = raw.length;
+  let cursor = start + schemeLength;
+  // 域名段：遇到路径分隔符就停（`_` 稍后统一判定，见函数尾）
+  while (
+    cursor < end &&
+    !isWhitespaceChar(raw[cursor]) &&
+    raw[cursor] !== "<" &&
+    raw[cursor] !== "/" &&
+    raw[cursor] !== "?" &&
+    raw[cursor] !== "#"
+  ) {
+    cursor += 1;
+  }
+  const domainEnd = cursor;
+  while (cursor < end && !isWhitespaceChar(raw[cursor]) && raw[cursor] !== "<") cursor += 1;
+
+  // 尾部标点与不配对的 `)` 都不属于链接，两者要交替裁剪：
+  // `https://a.b*).` 先裁 `.`、再裁不配对 `)`、再裁 `*`，否则 `*` 会被挡在链接里。
+  while (cursor > start) {
+    const last = raw[cursor - 1];
+    if (AUTOLINK_TRAILING_PUNCTUATION.includes(last)) {
+      cursor -= 1;
+      continue;
+    }
+    if (last === ")") {
+      let open = 0;
+      let close = 0;
+      for (let i = start; i < cursor; i += 1) {
+        if (raw[i] === "(") open += 1;
+        else if (raw[i] === ")") close += 1;
+      }
+      if (close > open) {
+        cursor -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  // GFM 的域名段不允许 `_`：`https://a.b_y` 整条不是自动链接（`https://a.b/x_y` 才是）。
+  // 放在裁剪之后判定，`https://a.b_` 这类尾部 `_` 仍能成立为 `https://a.b` 的链接。
+  if (raw.slice(start + schemeLength, Math.min(domainEnd, cursor)).includes("_")) return -1;
+  return cursor;
+}
+
+/**
  * 标出自动链接：`<https://…>` / `<user@host>` 与 GFM 裸链接（`http(s)://`、`www.`）。
  *
  * 自动链接内部是**单个文本 token**，不参与行内解析：`<https://a.b/a*b*c>` 里的 `*`
  * 在编辑器里原样可见，若当成定界符配对就会被删掉。尖括号本身不可见（drop），
  * 内部按字面量保留（syntax）。
+ *
+ * 裸链接按 GFM 规则裁掉尾部标点与不配对的 `)`（见 `findBareAutolinkEnd`），紧跟在 URL
+ * 后面的 `*` / `_` / `~` 仍参与强调配对，`*详见 https://a.b*` 才与渲染口径一致。
  *
  * 必须在链接标记之后跑：`[t](<url>)` 的目标地址已被链接语法吞掉，不能再按自动链接处理。
  */
@@ -995,20 +1073,23 @@ function markAutolinks(raw: string, masks: VisibleTextMasks): void {
     // GFM 裸链接：只认词首的固定前缀，避免把正文里的片段误当链接
     if (!/[A-Za-z0-9]/.test(raw[index - 1] ?? " ")) {
       const prefix = raw.slice(index, index + 8);
-      if (
-        prefix.startsWith("http://") ||
-        prefix.startsWith("https://") ||
-        prefix.startsWith("www.")
-      ) {
-        let cursor = index;
-        while (cursor < end && !isWhitespaceChar(raw[cursor]) && raw[cursor] !== "<") {
-          cursor += 1;
+      const schemeLength = prefix.startsWith("https://")
+        ? 8
+        : prefix.startsWith("http://")
+          ? 7
+          : prefix.startsWith("www.")
+            ? 4
+            : 0;
+      if (schemeLength > 0) {
+        const cursor = findBareAutolinkEnd(raw, index, schemeLength);
+        // 找不到合法域名（`https://*`、`https://a`）：不是链接，按字面量处理
+        if (cursor > index + schemeLength) {
+          for (let i = index; i < cursor; i += 1) masks.syntax[i] = 1;
+          // 同上：裸链接整段按字面量可见，撤销先前误写的 drop 位
+          masks.drop.fill(0, index, cursor);
+          index = cursor;
+          continue;
         }
-        for (let i = index; i < cursor; i += 1) masks.syntax[i] = 1;
-        // 同上：裸链接整段按字面量可见，撤销先前误写的 drop 位
-        masks.drop.fill(0, index, cursor);
-        index = cursor;
-        continue;
       }
     }
 

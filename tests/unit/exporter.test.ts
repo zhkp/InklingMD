@@ -197,6 +197,35 @@ describe("exporter lib unit tests", () => {
     );
   });
 
+  it("exportOutline 对「强调包裹 URL」的标题目录段与原文段都正确（PR #434 复审 2）", async () => {
+    useWorkspace.setState({
+      currentContent: ["# *详见 https://example.com/a*", "## **重点 https://example.com**"].join("\n"),
+      currentFile: "/notes/link-emphasis.md",
+    });
+
+    const download = captureOutlineDownload();
+    await exportOutline();
+
+    expect(download.blobs).toHaveLength(1);
+    // 裸链接按 GFM 裁掉尾部标点后，`*` 仍在链接之外，强调能闭合：
+    // 目录段去掉定界符，「原始标题结构」段保留原文。
+    expect(await download.blobs[0].text()).toBe(
+      [
+        "# link-emphasis 目录",
+        "",
+        "- 详见 https://example.com/a",
+        "  - 重点 https://example.com",
+        "",
+        "---",
+        "",
+        "## 原始标题结构",
+        "",
+        "# *详见 https://example.com/a*",
+        "## **重点 https://example.com**",
+      ].join("\n"),
+    );
+  });
+
   it("exportOutline 的链接目标含成对括号时只留可见文本", async () => {
     useWorkspace.setState({
       currentContent: "# [guide](https://example.com/path_(part))",

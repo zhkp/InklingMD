@@ -391,6 +391,55 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
   });
 
+  it("裸链接按 GFM 规则裁掉尾部标点，包裹 URL 的强调照常配对（PR #434 复审 2）", () => {
+    const md = [
+      "# *详见 https://example.com/a*",
+      "# **重点 https://example.com**",
+      "# ~~见 https://example.com~~",
+      "# _见 https://example.com_",
+      "# *详见 www.example.com*",
+      "# *详见 https://a.b* 与 *另一处*",
+      "# *详见 https://a.b*).",
+      "# 见 https://a.b/c*.)",
+      "# 见 https://a.b_ 说明",
+      "# 见 https://my_site.com/`x`",
+    ].join("\n");
+    // 渲染口径：`*` `_` `~` 等尾部标点与不配对的 `)` 都不属于裸链接，强调标记仍在链接之外；
+    // 域名段含 `_` 时整条不是自动链接（`https://my_site.com/`x`` 里的反引号按行内代码处理）。
+    const expected = [
+      "详见 https://example.com/a",
+      "重点 https://example.com",
+      "见 https://example.com",
+      "见 https://example.com",
+      "详见 www.example.com",
+      "详见 https://a.b 与 另一处",
+      "详见 https://a.b).",
+      "见 https://a.b/c*.)",
+      "见 https://a.b_ 说明",
+      "见 https://my_site.com/x",
+    ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("已知偏差：标点随机串里的配对与渲染器不同（方向逐条见下，非单向）", () => {
+    // 这三条由 PR #434 复审 2 测出，根因是上游三套状态机没有逐字复现：
+    // ① `_@.b\w(a_/[-("`：**多删可见字符**。GFM 邮箱自动链接字面量会把紧邻前面的 `_`
+    //    回溯成邮箱本地部分（`_@.b` 整体进链接），本实现只认尖括号邮箱，这个 `_` 仍参与配对；
+    // ② `w][](#`©)_w_-(`b`：**双向混合**。micromark 的 label 解析在代码段与裸括号交错时
+    //    丢掉 `[]()` 并保留反引号，本实现反过来；
+    // ③ `w :[*~w<. *©.-~*`：**双向混合**。同字符 `~` 先成对后 `discardInnerOpeners` 丢弃中间的
+    //    `*` 开串，`*` 于是配到更外层；micromark 在同一位置选了更靠内的 `*` 对。
+    // 三条都只在纯标点随机串里出现（正常文档无自然入口），双路断言把当前输出钉住，
+    // 上游规则一旦改动导致漂移，这条用例会先红。
+    const md = ["# _@.b\\w(a_/[-(", "# w][](#`©)_w_-(`b", "# w :[*~w<. *©.-~*"].join("\n");
+    const expected = ["@.b\\w(a/[-(", "w][](#©)_w_-(b", "w :[w<. *©.-"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
   it("ATX 尾部闭合序列必须由空白引出（`# C#` / `# a\\#` 不吃字符）", () => {
     const md = ["# C#", "## a\\#", "### 标题 ##", "#### 标题#"].join("\n");
     const sidebar = extractMarkdownOutline(md);
