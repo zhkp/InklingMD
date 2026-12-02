@@ -534,10 +534,10 @@ export async function exportOutline(): Promise<void> {
     const indent = "  ".repeat(Math.max(0, h.level - 1));
     lines.push(`${indent}- ${h.text}`);
   }
-  // 末尾附原始标题语法，便于直接作为新文档骨架
+  // 末尾附原始标题语法，便于直接作为新文档骨架（必须用原文，不能用清洗后的可见文本）
   lines.push("", "---", "", "## 原始标题结构", "");
   for (const h of headings) {
-    lines.push(`${"#".repeat(h.level)} ${h.text}`);
+    lines.push(`${"#".repeat(h.level)} ${h.raw}`);
   }
   const md = lines.join("\n");
 
