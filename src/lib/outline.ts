@@ -844,6 +844,9 @@ function findInlineDestinationEnd(
   return index < end && raw[index] === ")" ? index : -1;
 }
 
+/** CommonMark 规定引用标签最长 999 个字符，超长的文本不可能是定义表里的标签 */
+const LINK_LABEL_MAX_LENGTH = 999;
+
 /**
  * 链接引用定义的标签归一化：去首尾空白、合并内部空白、忽略大小写（CommonMark 口径）。
  */
@@ -929,24 +932,34 @@ function collectLinkCandidates(
       index += 1;
       continue;
     }
-    const inner = raw.slice(index + 1, textEnd);
     const after = textEnd + 1 < end ? raw[textEnd + 1] : undefined;
     let consumedTo = -1;
+
+    // `inner` 只在引用式语法里用得到，且标签有 999 字符上限：超长的 `inner` 不可能命中
+    // 定义表，直接跳过切片（`"["×15000 + "]"×15000` 这类输入否则要做 4.5 亿字符拷贝）。
+    const innerLength = textEnd - index - 1;
+    let inner: string | null = null;
+    const getInner = (): string => {
+      if (inner === null) inner = raw.slice(index + 1, textEnd);
+      return inner;
+    };
+    const hasInnerLabel = (): boolean =>
+      innerLength <= LINK_LABEL_MAX_LENGTH && linkLabels.has(normalizeLinkLabel(getInner()));
 
     if (after === "(") {
       const destEnd = findInlineDestinationEnd(raw, textEnd + 2, end, scan);
       if (destEnd >= 0) consumedTo = destEnd;
     } else if (after === "[") {
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
-      if (labelEnd !== undefined) {
-        const label = labelEnd === textEnd + 2 ? inner : raw.slice(textEnd + 2, labelEnd);
+      if (labelEnd !== undefined && labelEnd - textEnd - 2 <= LINK_LABEL_MAX_LENGTH) {
+        const label = labelEnd === textEnd + 2 ? getInner() : raw.slice(textEnd + 2, labelEnd);
         if (linkLabels.has(normalizeLinkLabel(label))) {
           consumedTo = labelEnd;
           // 标签段整体归入本条引用式语法
           labelRegions.push({ textEnd, consumedTo, owner: index });
         }
       }
-    } else if (linkLabels.has(normalizeLinkLabel(inner))) {
+    } else if (hasInnerLabel()) {
       consumedTo = textEnd;
     }
 
@@ -969,23 +982,31 @@ function collectLinkCandidates(
  * 由内向外裁决「链接不能套链接」：链接文本里已经有一个成立的**链接**时，外层不再算链接
  * （CommonMark 不允许链接套链接，渲染器把外层当字面量：`[[文档](a.md)](u)` → `[文档](u)`）。
  * 图片可以套在链接里（`[![alt](img.png)](url)`），所以图片不屏蔽外层。
+ *
+ * 候选区间必然嵌套或不相交（来自括号配对表），所以按 `start` 升序过一遍栈即可：
+ * 弹出时结算该候选，成立的链接顺手把「内部已有链接」标到父候选上，整体 O(k)。
  */
 function resolveNestedLinks(candidates: LinkCandidate[]): LinkCandidate[] {
   const resolved: LinkCandidate[] = [];
-  for (const candidate of [...candidates].sort(
-    (a, b) => a.consumedTo - a.start - (b.consumedTo - b.start),
-  )) {
-    if (
-      !candidate.isImage &&
-      resolved.some(
-        (inner) =>
-          !inner.isImage && inner.start > candidate.start && inner.consumedTo <= candidate.textEnd,
-      )
-    ) {
-      continue;
+  const stack: Array<{ candidate: LinkCandidate; linksAtPush: number }> = [];
+  // 已成立的链接计数：入栈时记下当时的计数，出栈时若计数涨了就说明「内部有链接」。
+  // 这样一次计数就覆盖了任意深度的嵌套，不必往整条栈上打标记。
+  let acceptedLinks = 0;
+
+  const settle = (entry: { candidate: LinkCandidate; linksAtPush: number }): void => {
+    const hasInnerLink = acceptedLinks > entry.linksAtPush;
+    if (!entry.candidate.isImage && hasInnerLink) return;
+    resolved.push(entry.candidate);
+    if (!entry.candidate.isImage) acceptedLinks += 1;
+  };
+
+  for (const candidate of [...candidates].sort((a, b) => a.start - b.start)) {
+    while (stack.length > 0 && stack[stack.length - 1].candidate.textEnd < candidate.start) {
+      settle(stack.pop()!);
     }
-    resolved.push(candidate);
+    stack.push({ candidate, linksAtPush: acceptedLinks });
   }
+  while (stack.length > 0) settle(stack.pop()!);
   return resolved;
 }
 
@@ -1024,15 +1045,18 @@ function markLinkSyntax(
   );
   const resolved = resolveNestedLinks([...resolvedPrimary, ...orphanLabels]);
 
-  const accepted = resolved.filter(
-    (candidate) =>
-      !resolved.some(
-        (other) =>
-          other !== candidate &&
-          candidate.start > other.textEnd &&
-          candidate.start <= other.consumedTo,
-      ),
-  );
+  // 目标区过滤：只有 start 更早的候选能把后面的候选「盖住」，用一个按 consumedTo 滑动的
+  // 窗口就够了（兄弟候选一进来窗口就清空），不会退化成两两比较。
+  const accepted: LinkCandidate[] = [];
+  const openTails: Array<{ textEnd: number; consumedTo: number }> = [];
+  for (const candidate of [...resolved].sort((a, b) => a.start - b.start)) {
+    while (openTails.length > 0 && openTails[0].consumedTo < candidate.start) openTails.shift();
+    const insideTail = openTails.some(
+      (tail) => candidate.start > tail.textEnd && candidate.start <= tail.consumedTo,
+    );
+    if (!insideTail) accepted.push(candidate);
+    openTails.push({ textEnd: candidate.textEnd, consumedTo: candidate.consumedTo });
+  }
 
   accepted.sort((a, b) => a.start - b.start);
   for (const candidate of accepted) {

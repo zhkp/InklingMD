@@ -694,6 +694,26 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(elapsed).toBeLessThan(50);
   });
 
+  it("链接密集/深嵌套标题按单趟裁决，不退化为 O(n²)（#441）", () => {
+    // 候选裁决与目标区过滤曾对每个候选全量扫一遍已成立列表，1.5 万个兄弟链接要 2.2s；
+    // 现在改成栈 + 滑动窗口，同为 O(k)。
+    const cases: Array<[string, string]> = [
+      ["[a](b)".repeat(15000), "a".repeat(15000)],
+      [`${"[".repeat(15000)}${"]".repeat(15000)}`, `${"[".repeat(15000)}${"]".repeat(15000)}`],
+    ];
+
+    for (const [text, expected] of cases) {
+      const started = performance.now();
+      const sidebar = extractMarkdownOutline(`# ${text}`);
+      const exported = parseOutline(`# ${text}`);
+      const elapsed = performance.now() - started;
+
+      expect(sidebar.map(({ text: value }) => value)).toEqual([expected]);
+      expect(exported.map(({ text: value }) => value)).toEqual([expected]);
+      expect(elapsed).toBeLessThan(500);
+    }
+  });
+
   it("大量未闭合开括号/链接前缀按单趟扫描，不重复扫描后缀", () => {
     // 三种形态都会让旧实现逐个候选扫到行尾：未闭合 `[`、无收尾 `)` 的 `[a](`、
     // 带未闭合目标的 `[a](x`。修复前 30k 规模约 1.5–2.3s，修复后应在数毫秒内。
