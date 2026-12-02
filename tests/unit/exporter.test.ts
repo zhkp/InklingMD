@@ -197,6 +197,30 @@ describe("exporter lib unit tests", () => {
     );
   });
 
+  it("exportOutline 对引用式图片套链接只留 alt（PR #434 复审 4）", async () => {
+    useWorkspace.setState({
+      currentContent: [
+        "# [![alt][img]](u)",
+        "## 参考 [![logo][img]](u) 与 [文档](v)",
+        "",
+        "[img]: a.png",
+      ].join("\n"),
+      currentFile: "/notes/ref-image.md",
+    });
+
+    const download = captureOutlineDownload();
+    await exportOutline();
+
+    expect(download.blobs).toHaveLength(1);
+    const exportedMarkdown = await download.blobs[0].text();
+    const [toc] = exportedMarkdown.split("## 原始标题结构");
+    expect(toc).toBe(
+      ["# ref-image 目录", "", "- alt", "  - 参考 logo 与 文档", "", "---", "", ""].join("\n"),
+    );
+    expect(toc).not.toContain("[alt](u)");
+    expect(toc).not.toContain("[logo](u)");
+  });
+
   it("exportOutline 的目录段不出现 `](` 与反斜杠（PR #434 复审 3）", async () => {
     useWorkspace.setState({
       currentContent: [

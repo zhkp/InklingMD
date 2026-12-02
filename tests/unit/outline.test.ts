@@ -607,6 +607,39 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
   });
 
+  it("引用式图片的标签不是独立链接，不能把外层链接判成「套链接」（PR #434 复审 4）", () => {
+    // `![alt][img]` 的后半段 `[img]` 是**标签**，不是独立的引用式链接。
+    // 若把它收成候选，它会落在外层链接的文本里，让外层整段变字面量（曾输出 `[alt](u)`）。
+    const md = [
+      "# [![alt][img]](u)",
+      "# [见 ![alt][img] 说明](u)",
+      "# ***[![alt][img]](u)***",
+      "# 参考 [![logo][img]](u) 与 [文档](v)",
+      "# [见 [img] 说明](u)",
+      "# ![alt][img]",
+      "# [[a]][ref]",
+      "",
+      "[img]: a.png",
+      "[a]: c.png",
+      "[ref]: b.png",
+    ].join("\n");
+    // 前 4 条是引用式图片套在外层链接里（图片不屏蔽外层）；
+    // 第 5 条是真·链接套链接（外层保留字面量）；第 6 条是没有外层链接的引用式图片；
+    // 第 7 条：外层被拒后它的标签 `[ref]` 是普通文本，按独立引用式链接解析（`[a]ref`）。
+    const expected = [
+      "alt",
+      "见 alt 说明",
+      "alt",
+      "参考 logo 与 文档",
+      "[见 img 说明](u)",
+      "alt",
+      "[a]ref",
+    ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
   it("裸链接不越过已不可见的位置：链接文本以 URL 结尾、URL 后紧跟转义（PR #434 复审 3）", () => {
     const md = [
       "# [https://example.com/a](官网)",

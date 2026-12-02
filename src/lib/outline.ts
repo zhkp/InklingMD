@@ -889,6 +889,8 @@ interface LinkCandidate {
   consumedTo: number;
   /** 是否图片（前导 `!` 未被转义） */
   isImage: boolean;
+  /** 落在引用式语法的标签段里时，指向所属候选项的 `start`（否则 undefined） */
+  labelOwner?: number;
 }
 
 /**
@@ -910,8 +912,14 @@ function collectLinkCandidates(
 ): LinkCandidate[] {
   const end = raw.length;
   const candidates: LinkCandidate[] = [];
+  // 引用式语法（`[text][ref]`、`![alt][img]`）的后半段是**标签**：它算不算独立链接，
+  // 取决于所属候选最后成不成立（成立时标签只是语法、不成立时标签是普通文本），
+  // 所以这里先打上 `labelOwner` 标记，由 `markLinkSyntax` 裁决。
+  const labelRegions: Array<{ textEnd: number; consumedTo: number; owner: number }> = [];
   let index = 0;
   while (index < end) {
+    while (labelRegions.length > 0 && labelRegions[0].consumedTo < index) labelRegions.shift();
+    const labelRegion = labelRegions.find((region) => index > region.textEnd);
     if (raw[index] !== "[" || masks.syntax[index] === 1 || masks.drop[index] === 1) {
       index += 1;
       continue;
@@ -932,7 +940,11 @@ function collectLinkCandidates(
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
       if (labelEnd !== undefined) {
         const label = labelEnd === textEnd + 2 ? inner : raw.slice(textEnd + 2, labelEnd);
-        if (linkLabels.has(normalizeLinkLabel(label))) consumedTo = labelEnd;
+        if (linkLabels.has(normalizeLinkLabel(label))) {
+          consumedTo = labelEnd;
+          // 标签段整体归入本条引用式语法
+          labelRegions.push({ textEnd, consumedTo, owner: index });
+        }
       }
     } else if (linkLabels.has(normalizeLinkLabel(inner))) {
       consumedTo = textEnd;
@@ -945,7 +957,7 @@ function collectLinkCandidates(
         raw[index - 1] === "!" &&
         masks.drop[index - 1] === 0 &&
         masks.syntax[index - 1] === 0;
-      candidates.push({ start: index, textEnd, consumedTo, isImage });
+      candidates.push({ start: index, textEnd, consumedTo, isImage, labelOwner: labelRegion?.owner });
     }
     // 继续向内扫描：链接文本里可能还有语法
     index += 1;
@@ -954,28 +966,11 @@ function collectLinkCandidates(
 }
 
 /**
- * 标出链接/图片语法，只留可见文本。
- *
- * 分三步裁决（顺序不能换）：
- * 1. 目标地址区 `(textEnd, consumedTo]` 里的候选不是语法（那里不参与行内解析），丢掉；
- * 2. 由内向外：链接文本里已经有一个成立的**链接**时，外层不再算链接
- *    （CommonMark 不允许链接套链接，渲染器把外层当字面量：`[[文档](a.md)](u)` → `[文档](u)`）。
- *    图片可以套在链接里（`[![alt](img.png)](url)`），所以图片不屏蔽外层；
- * 3. 落标记：`[`、`]`、目标/标签段不可见；链接文本区间收进 `linkTextRanges`
- *    （嵌套的行内作用域，强调定界符不能跨过它的边界配对）。
+ * 由内向外裁决「链接不能套链接」：链接文本里已经有一个成立的**链接**时，外层不再算链接
+ * （CommonMark 不允许链接套链接，渲染器把外层当字面量：`[[文档](a.md)](u)` → `[文档](u)`）。
+ * 图片可以套在链接里（`[![alt](img.png)](url)`），所以图片不屏蔽外层。
  */
-function markLinkSyntax(
-  raw: string,
-  masks: VisibleTextMasks,
-  linkLabels: ReadonlySet<string>,
-  scan: LinkScanContext,
-  linkTextRanges: Array<[number, number]>,
-  linkSyntax: Uint8Array,
-): void {
-  const candidates = collectLinkCandidates(raw, masks, linkLabels, scan);
-  if (candidates.length === 0) return;
-
-  // 由内向外裁决「链接不能套链接」
+function resolveNestedLinks(candidates: LinkCandidate[]): LinkCandidate[] {
   const resolved: LinkCandidate[] = [];
   for (const candidate of [...candidates].sort(
     (a, b) => a.consumedTo - a.start - (b.consumedTo - b.start),
@@ -991,10 +986,44 @@ function markLinkSyntax(
     }
     resolved.push(candidate);
   }
+  return resolved;
+}
 
-  // 目标地址区 `(textEnd, consumedTo]` 里的候选不是语法（那里不参与行内解析）。
-  // 必须在裁决之后过滤：外层可能因「链接套链接」被拒，那时它的 `(…)` 只是普通文本，
-  // 里面的链接要照常成立（`[[a](b)](/x[z](u)/y)` → `[a](/xz/y)`）。
+/**
+ * 标出链接/图片语法，只留可见文本。
+ *
+ * 裁决顺序（不能换）：
+ * 1. 先只用「独立候选」裁决链接套链接 —— 引用式语法的标签（`![alt][img]` 的 `[img]`）
+ *    不参与，否则它会被当成外层链接里的嵌套链接（`[![alt][img]](u)` 会退化成 `[alt](u)`）；
+ * 2. 再看那些**所属候选已被拒**的标签：外层不成立时它的标签只是普通文本，
+ *    要按独立链接重新裁决（`[[a]][ref]` → `[a]ref`）；
+ * 3. 目标地址区 `(textEnd, consumedTo]` 里的候选不是语法（那里不参与行内解析），丢掉。
+ *    必须在裁决之后过滤：外层可能因「链接套链接」被拒，那时它的 `(…)` 只是普通文本，
+ *    里面的链接要照常成立（`[[a](b)](/x[z](u)/y)` → `[a](/xz/y)`）；
+ * 4. 落标记：`[`、`]`、目标/标签段不可见；链接文本区间收进 `linkTextRanges`
+ *    （嵌套的行内作用域，强调定界符不能跨过它的边界配对）。
+ */
+function markLinkSyntax(
+  raw: string,
+  masks: VisibleTextMasks,
+  linkLabels: ReadonlySet<string>,
+  scan: LinkScanContext,
+  linkTextRanges: Array<[number, number]>,
+  linkSyntax: Uint8Array,
+): void {
+  const candidates = collectLinkCandidates(raw, masks, linkLabels, scan);
+  if (candidates.length === 0) return;
+
+  const resolvedPrimary = resolveNestedLinks(
+    candidates.filter((candidate) => candidate.labelOwner === undefined),
+  );
+  const primaryStarts = new Set(resolvedPrimary.map((candidate) => candidate.start));
+  const orphanLabels = candidates.filter(
+    (candidate) =>
+      candidate.labelOwner !== undefined && !primaryStarts.has(candidate.labelOwner),
+  );
+  const resolved = resolveNestedLinks([...resolvedPrimary, ...orphanLabels]);
+
   const accepted = resolved.filter(
     (candidate) =>
       !resolved.some(
