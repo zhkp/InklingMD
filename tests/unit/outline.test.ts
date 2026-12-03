@@ -662,6 +662,21 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
   });
 
+  it("内层链接的目标区越出外层 `]` 时，外层同样不成立（#441 复核）", () => {
+    // 内层 `[b](x](y)` 把外层的 `]` 吃进自己的目标区：外层已不是完整链接，
+    // 按渲染器口径整体按字面量保留（旧实现只比文本区、会误判外层成立）。
+    const md = [
+      "# [[b](x](y))",
+      "# [见 [b](x](y) 说明]",
+      "# [[b](x](y)](u)",
+      "# [a [[b](c](d)) e]",
+    ].join("\n");
+    const expected = ["[b", "见 [b](x 说明]", "[b](x](u)", "[a [b e]"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
   it("链接不能套链接：外层按字面量保留，图片套在链接里仍成立（PR #434 复审 3）", () => {
     const md = [
       "# [[文档](docs/a.md)](u)",
