@@ -75,14 +75,16 @@ export async function flushAllDrafts(
         { durability: options.durability ?? "none" },
       );
       const outcome = lastDraftWriteOutcome.get(tab.path);
-      // 超限时旧副本是**刻意留着**的（见 rejectOversize）：若本次之前已经写成功过，
+      // 单条超限时旧副本是**刻意留着**的（见 rejectOversize）：若本次之前已经写成功过，
       // 盘上仍有一份可供恢复的内容，不能把它降级成「没有副本」，否则退出确认会说反话。
-      // 只有「本次超限且此前从未写成」才记 false（那才是真的没有副本）。
+      // 总量饱和（quota）不在此列：门禁只放行已被证明有副本的 path（本次会话写过，或配额
+      // 检查同步的盘上文件名），被拦的 path 没有可信旧副本；写 false 是准确口径（最坏是
+      // 当前窗口目录枚举失败时多算一条「无副本」，方向安全）。
       const keepsOldCopy = outcome === "oversize" && lastDraftWriteOk.get(tab.path) === true;
       if (!keepsOldCopy) lastDraftWriteOk.set(tab.path, ok);
-      // 单条超限是「主动跳过」，不是写盘故障：把它算成失败会让 health 误降，
+      // 单条超限 / 总量饱和都是「主动跳过」，不是写盘故障：把它们算成失败会让 health 误降，
       // 其它明明有副本的文档在退出确认里也会被说成「退出将永久丢失」
-      if (!ok && outcome !== "oversize") failed += 1;
+      if (!ok && outcome !== "oversize" && outcome !== "quota") failed += 1;
     }),
   );
   // 只由本次草稿写入结果决定：失败时不能承诺「有恢复副本」；

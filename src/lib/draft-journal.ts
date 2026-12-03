@@ -6,7 +6,8 @@
 //   - 保存成功 / 关闭 tab 立即删掉对应草稿；
 //   - 正常退出写 `cleanExit: true`，放弃退出写 `false`（恢复面板据此判断，PR-5b）；
 //   - #409 配额：单条草稿 10MB（按序列化后的 JSON 的 UTF-8 字节），超限跳过 + 非阻塞提示；
-//   - 记录每次写盘结果（`ok` / `oversize` / `error`），供退出链路区分「主动跳过」与「写盘故障」。
+//     总量 32MB 饱和（配额检查淘汰后仍超限）时，停止为盘上尚无副本的新文档建副本并提示一次；
+//   - 记录每次写盘结果（`ok` / `oversize` / `quota` / `error`），供退出链路区分「主动跳过」与「写盘故障」。
 //
 // 为什么落在文件而不是 localStorage：桌面端 localStorage 与 2MB 量级绑定，
 // 一份 10MB 文档根本存不进去；文件后端还能给出「写入失败」这种可判断的结果。
@@ -30,17 +31,60 @@ export function draftTotalBytes(): number {
 /** 单测用：缩小总量上限，避免为了越过 32MB 在测试里造几十兆正文 */
 export function __setDraftTotalBytes(next: number | null): void {
   maxDraftTotalBytes = next ?? DRAFT_TOTAL_BYTES;
+  // 改了上限就等于换了一套判定：与 `__setDraftMaxBytes` 对称，饱和态、盘上快照与去重历史必须重来
+  quotaSaturated = false;
+  onDiskDraftFiles = null;
+  quotaSaturatedNotified.clear();
 }
+
+/**
+ * 总量饱和态（设计 §8.3）：配额检查整轮淘汰后仍超上限（可淘汰预算 + 枚举不完整
+ * 窗口的已知字节）时置 true。
+ * 此时 `writeDraftNow` 只为**盘上已有副本**的 path 刷新，不再为新 path 建副本。
+ */
+let quotaSaturated = false;
+/** 当前窗口 `drafts/` 里实际存在的文件名（配额检查枚举时同步；null = 未知，按无副本处理） */
+let onDiskDraftFiles: Set<string> | null = null;
+/** 饱和提示按 path 只出一次；与单条超限提示（`oversizeNotified`）各自独立去重 */
+const quotaSaturatedNotified = new Set<string>();
+
+/**
+ * 配额检查结果同步（`session-recovery.enforceDraftQuota` 调用）：
+ * 饱和态 + 当前窗口盘上现有副本文件名。回到上限内时顺带重新武装饱和提示——
+ * 下次再饱和要重新告诉用户。
+ *
+ * 饱和只在配额检查点解除（启动 / 失焦 / 退出 flush）：保存或关闭 tab 清掉副本后，
+ * 最迟等到下一次检查才恢复新增——期间对无副本新文档的拦截是刻意的（总量未复核）。
+ *
+ * `incomplete`：首轮有窗口目录列不出来，其字节**完全未知**（二轮扣掉的已知字节不进
+ * 这个参数——它们仍计入 `saturated` 判据）。未知字节不能用来**解除**已饱和态：
+ * fail-open 只体现在从未饱和过的进程上（不知道就别声称超额）。
+ */
+export function syncDraftQuotaState(next: {
+  saturated: boolean;
+  draftFiles: Set<string> | null;
+  incomplete?: boolean;
+}): void {
+  quotaSaturated = next.incomplete ? quotaSaturated || next.saturated : next.saturated;
+  onDiskDraftFiles = next.draftFiles;
+  if (!quotaSaturated) quotaSaturatedNotified.clear();
+}
+
+/** 单测用：当前是否处于总量饱和态 */
+export function __draftQuotaSaturated(): boolean {
+  return quotaSaturated;
+}
+
 /** 提示文案用的是设计口径（10MB），故意不跟随 `__setDraftMaxBytes` 的测试注入 */
 const DRAFT_MAX_MB = DRAFT_MAX_BYTES / (1024 * 1024);
 
 /**
  * 一次写盘的结果。
  *
- * `oversize` 是「主动跳过」，与 IO 失败必须分开：把它算成写盘故障会让
+ * `oversize` / `quota` 是「主动跳过」，与 IO 失败必须分开：把它们算成写盘故障会让
  * `journalHealth` 误降，其它明明有副本的文档在退出确认里也会被说成「永久丢失」。
  */
-type DraftWriteOutcome = "ok" | "oversize" | "error";
+type DraftWriteOutcome = "ok" | "oversize" | "quota" | "error";
 export const lastDraftWriteOutcome = new Map<string, DraftWriteOutcome>();
 
 /**
@@ -175,6 +219,9 @@ export function __setJournalIo(next: JournalIo | null): void {
   lastDraftWriteOutcome.clear();
   lastDraftWriteOk.clear();
   oversizeNotified.clear();
+  quotaSaturated = false;
+  onDiskDraftFiles = null;
+  quotaSaturatedNotified.clear();
   for (const timer of timers.values()) window.clearTimeout(timer);
   timers.clear();
 }
@@ -245,10 +292,11 @@ export async function writeDraftNow(
   try {
     // `draftFileKey` 用 `encodeURIComponent`：孤立代理项等非法路径会抛 URIError。
     // 放进 try 内，让这种路径只表现为「这条草稿没写成」，而不是让 flushAllDrafts 整体 reject。
+    const key = draftFileKey(tab.path);
     const now = Date.now();
     const draft: DraftFile = {
       version: 1,
-      draftId: draftFileKey(tab.path),
+      draftId: key,
       sessionId,
       tabPath: tab.path,
       isUntitled: tab.isUntitled,
@@ -262,6 +310,11 @@ export async function writeDraftNow(
     // 与被转义的字符都算在内。只量 content 会放过「正文刚好 10MB + 信封」的文件，
     // 而那种文件正好会被 12MB 的恢复区读取上限兜住、但已经超出配额承诺
     if (utf8Bytes(payload) > maxDraftBytes) return rejectOversize(tab.path);
+    // 设计 §8.3：总量饱和后不再为盘上尚无副本的新 path 建副本（刷新已有副本不受影响）。
+    // `journaled` 只记本次会话写成功过的；跨会话遗留的副本由配额检查同步的盘上文件名兜住。
+    if (quotaSaturated && !journaled.has(tab.path) && !onDiskDraftFiles?.has(`${key}.json`)) {
+      return rejectQuotaSaturated(tab.path);
+    }
     const dir = await recoveryDir();
     await io.writeTextFile(draftPath(dir, tab.path), payload, {
       createParents: true,
@@ -300,6 +353,21 @@ function rejectOversize(tabPath: string): false {
   return false;
 }
 
+/**
+ * 总量饱和：不为尚无副本的新文档建副本、只提示一次。
+ *
+ * 与单条超限分开一个 outcome：两者都是「主动跳过」、都不算写盘故障，
+ * 但文案与去重历史各自独立（这篇文档可能只是总量满，并非超 10MB）。
+ */
+function rejectQuotaSaturated(tabPath: string): false {
+  lastDraftWriteOutcome.set(tabPath, "quota");
+  if (!quotaSaturatedNotified.has(tabPath)) {
+    quotaSaturatedNotified.add(tabPath);
+    notify("已达恢复副本上限，最新文档未建立副本");
+  }
+  return false;
+}
+
 /** 保存成功 / 关闭 tab / 重载磁盘：删掉对应草稿 */
 export async function clearDraft(tabPath: string): Promise<void> {
   if (!isTauri()) return;
@@ -309,9 +377,10 @@ export async function clearDraft(tabPath: string): Promise<void> {
     timers.delete(tabPath);
   }
   if (!journaled.has(tabPath)) {
-    // 超限路径从未写成功过：journaled 里没有它，但提示历史仍要清——否则关掉重开同一路径
-    // 再超限时用户收不到「未建立崩溃恢复副本」。这里没有副本可删，清了不会被写成假话。
+    // 超限 / 饱和路径从未写成功过：journaled 里没有它，但提示历史仍要清——否则关掉重开
+    // 同一路径再次被拒时用户收不到提示。这里没有副本可删，清了不会被写成假话。
     oversizeNotified.delete(tabPath);
+    quotaSaturatedNotified.delete(tabPath);
     return;
   }
   try {
@@ -321,8 +390,11 @@ export async function clearDraft(tabPath: string): Promise<void> {
     journaled.delete(tabPath);
     // 副本已不存在：写盘成功表必须同步清掉，否则退出确认会凭一条历史 true 放行
     lastDraftWriteOk.delete(tabPath);
+    // 盘上副本快照同步移除：否则饱和门禁会凭过期快照把「副本已删的文档」当成已有副本放行
+    onDiskDraftFiles?.delete(`${draftFileKey(tabPath)}.json`);
     // 副本确实删掉了才重置提示历史：删失败时盘上还留着旧副本，不能假装「没有副本」
     oversizeNotified.delete(tabPath);
+    quotaSaturatedNotified.delete(tabPath);
   } catch {
     // 删不掉就留着：启动时的清理器（PR-5b）会按 TTL 处理
   }

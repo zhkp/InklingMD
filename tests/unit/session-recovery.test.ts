@@ -5,7 +5,7 @@
 // 唯一例外是 #409 的默认 IO 接线用例：它必须断言「真实命令被谁以什么参数调用」，
 // 因为那条链路要证的正是 listDirFiles → 判龄 → deletePath 的接线本身。
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // #404：应用数据根走 `app_data_root` 命令（便携模式下不再是 Roaming AppData）；
 // 便携迁移报告由 `take_portable_migration` 一次性取走（默认没有迁移）
@@ -78,13 +78,23 @@ import {
   markDraftsHandled,
   readSessionMarker,
 } from "../../src/lib/session-recovery";
-import { __setDraftTotalBytes, currentSessionId } from "../../src/lib/draft-journal";
+import {
+  __setDraftTotalBytes,
+  __setJournalIo,
+  __setNoticeSink,
+  clearDraft,
+  currentSessionId,
+  draftFileKey,
+  __draftQuotaSaturated,
+  writeDraftNow,
+} from "../../src/lib/draft-journal";
 import {
   __resetCursorCheckpoint,
   __setCursorIo,
   flushCursorCheckpoint,
   scheduleCursorCheckpoint,
 } from "../../src/lib/cursor-checkpoint";
+import { flushAllDrafts } from "../../src/lib/exit-session";
 import { useWorkspace } from "../../src/store/workspace";
 
 const SESSION = "/appdata/recovery/main/session.json";
@@ -192,6 +202,11 @@ beforeEach(() => {
     },
   });
   useWorkspace.setState({ openTabs: [], activeTabPath: null, dirty: false } as never);
+});
+
+afterEach(() => {
+  __setJournalIo(null);
+  __setNoticeSink(null);
 });
 
 describe("#365 崩溃检测", () => {
@@ -1618,6 +1633,19 @@ describe("#409 桌面总量配额（32MB / 按最近写入时间 LRU）", () => 
     return new TextEncoder().encode(files.get(draftFile(tabPath))!).length;
   }
 
+  /** 写入侧（draft-journal）的 io 也落到同一份内存文件表：饱和态断言要能真的拦写 */
+  function installJournalIoOnFiles(): void {
+    __setJournalIo({
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      appDataDir: async () => "/appdata",
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+  }
+
   /** 用一份「统计读取次数」的 io 覆盖默认实现（配额检查不该读正文） */
   function installCountingIo(): { reads: number } {
     const state = { reads: 0 };
@@ -1659,6 +1687,8 @@ describe("#409 桌面总量配额（32MB / 按最近写入时间 LRU）", () => 
     expect(await enforceDraftQuota()).toBe(1);
     expect(files.has(draftFile("/w/a.md"))).toBe(false);
     expect(files.has(draftFile("/w/b.md"))).toBe(true);
+    // 淘汰后回到上限内：不能误置饱和态，否则新文档会被无故停止建副本
+    expect(__draftQuotaSaturated()).toBe(false);
   });
 
   it("总量恰好等于上限：一份都不删，且不读正文（边界判据 + 早返回）", async () => {
@@ -2030,5 +2060,153 @@ describe("#409 桌面总量配额（32MB / 按最近写入时间 LRU）", () => 
 
     expect(await enforceDraftQuota()).toBe(0);
     expect(files.has(draftFile("/w/a.md"))).toBe(true);
+  });
+
+  it("淘汰后总量仍超上限（候选删不掉）：置饱和态，新文档停止新增", async () => {
+    installJournalIoOnFiles();
+    __setNoticeSink(() => {});
+    archive("crashed-1000.json", "s-old", ["/w/old.md"]);
+    seedDraft("/w/old.md", { sessionId: "s-old", content: "o".repeat(600), updatedAt: 1 });
+    // 当前会话的副本不可淘汰；上限 = current 字节 + 1 → 删掉 old 才回到上限内，
+    // 删不掉则必然超出（饱和断言才真正证明「删除失败把总量留在上限外」）
+    expect(
+      await writeDraftNow({ path: "/w/current.md", isUntitled: false, content: "c".repeat(600) }),
+    ).toBe(true);
+    __setDraftTotalBytes(bytesOf("/w/current.md") + 1);
+    failDeleteOnlyPrefix = draftFile("/w/old.md");
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await enforceDraftQuota()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+    // 删不掉候选 → 总量仍超上限 → 饱和
+    expect(files.has(draftFile("/w/old.md"))).toBe(true);
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "n" })).toBe(false);
+    expect(files.has(draftFile("/w/new.md"))).toBe(false);
+  });
+
+  it("总量回到上限内：下一轮配额检查解除饱和态", async () => {
+    const draft = seedDraft("/w/current.md", {
+      sessionId: currentSessionId(),
+      content: "c".repeat(600),
+    });
+    __setDraftTotalBytes(1);
+    expect(await enforceDraftQuota()).toBe(0);
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 用户保存后副本被清掉（不能靠改上限来解除：`__setDraftTotalBytes` 会重置判定）
+    files.delete(draft);
+    expect(await enforceDraftQuota()).toBe(0);
+    expect(__draftQuotaSaturated()).toBe(false);
+  });
+
+  it("other 窗口枚举不完整：其已知字节仍计入饱和判据，首次检查即饱和（淘汰预算侧由跨窗口用例覆盖）", async () => {
+    installJournalIoOnFiles();
+    __setNoticeSink(() => {});
+    // other 窗口一条缺 sessionId 的旧草稿：字节已知（首轮 size），但无法归属会话
+    const legacyKey = draftFileKey("/w/legacy.md");
+    files.set(
+      `/appdata/recovery/other/drafts/${legacyKey}.json`,
+      JSON.stringify({
+        version: 1,
+        draftId: "legacy",
+        tabPath: "/w/legacy.md",
+        content: "l".repeat(1_500),
+        updatedAt: 1,
+      }),
+    );
+    __setDraftTotalBytes(1_000); // 真实占用（legacy 字节）超过上限
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await enforceDraftQuota()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+
+    // 从未饱和过的进程也必须饱和：二轮扣掉的只是「淘汰预算」，盘上字节仍然超限
+    expect(__draftQuotaSaturated()).toBe(true);
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(files.has(draftFile("/w/new.md"))).toBe(false);
+  });
+
+  it("窗口目录列不出来（字节完全未知）：不据此解除已饱和态", async () => {
+    installJournalIoOnFiles();
+    __setNoticeSink(() => {});
+    __setDraftTotalBytes(1_000);
+    expect(
+      await writeDraftNow({ path: "/w/current.md", isUntitled: false, content: "a".repeat(900) }),
+    ).toBe(true);
+    // 本次会话副本不可淘汰且超限 → 饱和
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: "/w/current.md",
+          content: "a".repeat(900),
+          dirty: true,
+          isUntitled: false,
+          lastSavedAt: null,
+          diskContent: "",
+          diskStat: { mtimeUs: 1_000, size: 0 },
+          cursorPos: null,
+          scrollTop: null,
+        },
+      ],
+    } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 用户保存：副本清掉；other 窗口存在，但它的 drafts 目录列不出来（字节完全未知）
+    await clearDraft("/w/current.md");
+    files.set(`/appdata/recovery/other/drafts/${draftFileKey("/w/x.md")}.json`, "{}");
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async (path) => {
+        const v = files.get(path);
+        if (v === undefined) throw new Error("not found");
+        return v;
+      },
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      listDir: async (path) => {
+        if (path.endsWith("other/drafts")) throw new Error("EACCES: other 窗口目录不可读");
+        const prefix = path.endsWith("/") ? path : `${path}/`;
+        const dirs = new Set<string>();
+        const names = new Set<string>();
+        for (const key of files.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          const slash = rest.indexOf("/");
+          if (slash === -1) names.add(rest);
+          else dirs.add(rest.slice(0, slash));
+        }
+        return [
+          ...[...dirs].map((name) => ({ name, isDir: true, size: 0 })),
+          ...[...names].map((name) => ({
+            name,
+            isDir: false,
+            size: new TextEncoder().encode(files.get(`${prefix}${name}`) ?? "").length,
+          })),
+        ];
+      },
+      deletePath: async (path) => {
+        files.delete(path);
+      },
+    });
+
+    // 首轮 total = 0（别的字节完全未知）→ 早返回；未知字节不能解除饱和
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await enforceDraftQuota()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+    expect(__draftQuotaSaturated()).toBe(true);
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
   });
 });

@@ -40,12 +40,15 @@ import {
   __setJournalIo,
   __setNoticeSink,
   clearDraft,
+  currentSessionId,
+  draftFileKey,
+  __draftQuotaSaturated,
+  lastDraftWriteOk,
+  lastDraftWriteOutcome,
   scheduleDraft,
   writeDraftNow,
   DRAFT_DEBOUNCE_MS,
   DRAFT_MAX_BYTES,
-  draftFileKey,
-  lastDraftWriteOutcome,
 } from "../../src/lib/draft-journal";
 import {
   __resetJournalHealth,
@@ -280,6 +283,63 @@ describe("#409 配额：单条 10MB 上限 + 总量 32MB 淘汰", () => {
     __setDraftMaxBytes(null);
     __setDraftTotalBytes(null);
   });
+
+  /** 配额检查走 session-recovery 的 io：与 journal io 共用同一份内存文件表 */
+  function installQuotaIo(): void {
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async (path) => {
+        const v = files.get(path);
+        if (v === undefined) throw new Error("not found");
+        return v;
+      },
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      listDir: async (path) => {
+        const prefix = path.endsWith("/") ? path : `${path}/`;
+        const dirs = new Set<string>();
+        const names = new Set<string>();
+        for (const key of files.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          const slash = rest.indexOf("/");
+          if (slash === -1) names.add(rest);
+          else dirs.add(rest.slice(0, slash));
+        }
+        return [
+          ...[...dirs].map((name) => ({ name, isDir: true, size: 0 })),
+          ...[...names].map((name) => ({
+            name,
+            isDir: false,
+            size: new TextEncoder().encode(files.get(`${prefix}${name}`) ?? "").length,
+          })),
+        ];
+      },
+      deletePath: async (path) => {
+        files.delete(path);
+      },
+    });
+  }
+
+  function seedDraftFile(
+    tabPath: string,
+    draft: { sessionId: string; content: string; updatedAt?: number; pinned?: boolean },
+  ): void {
+    files.set(
+      `${DRAFT_DIR}/${draftFileKey(tabPath)}.json`,
+      JSON.stringify({
+        version: 1,
+        draftId: draftFileKey(tabPath),
+        tabPath,
+        isUntitled: false,
+        title: tabPath.split("/").pop(),
+        ...draft,
+        pinned: !!draft.pinned,
+        updatedAt: draft.updatedAt ?? 1_000,
+      }),
+    );
+  }
 
   it("上限按 UTF-8 字节计：字符数没超但字节数超了也要拒绝", async () => {
     __setDraftMaxBytes(1_024);
@@ -595,5 +655,243 @@ describe("#409 配额：单条 10MB 上限 + 总量 32MB 淘汰", () => {
 
     expect(journalHealth).toBe("healthy");
     expect(countDraftlessTabs(["/w/big.md"])).toBe(1);
+  });
+
+  it("总量饱和（本次会话占满预算、无候选）：新文档不写盘，且只提示一次「已达恢复副本上限」", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    expect(await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big })).toBe(true);
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+
+    // 本次会话的副本不可淘汰 → 淘汰轮没有候选可用，总量仍超上限 → 饱和
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    expect(
+      await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "新文档" }),
+    ).toBe(false);
+    expect(lastDraftWriteOutcome.get("/w/new.md")).toBe("quota");
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/new.md")}.json`)).toBe(false);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(1);
+
+    // 1.2s 防抖下每次输入都会重试：不能每次都弹提示
+    expect(
+      await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "新文档" }),
+    ).toBe(false);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(1);
+  });
+
+  it("总量饱和只拦新文档：盘上已有副本的 tab 仍可刷新（含跨会话遗留副本）", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    // 未处理、无归档的崩溃副本：不可淘汰但占预算，也是「盘上已有副本」
+    seedDraftFile("/w/restored.md", { sessionId: "s-old", content: "旧副本".repeat(10) });
+    const big = "a".repeat(900);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 本次会话写过的那份：刷新允许
+    expect(
+      await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: `${big}x` }),
+    ).toBe(true);
+    // 跨会话遗留副本：盘上已有文件，覆盖不算新增
+    expect(
+      await writeDraftNow({ path: "/w/restored.md", isUntitled: false, content: "继续编辑" }),
+    ).toBe(true);
+    expect(
+      JSON.parse(files.get(`${DRAFT_DIR}/${draftFileKey("/w/restored.md")}.json`)!).sessionId,
+    ).toBe(currentSessionId());
+    // 新 path 仍被拦
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(lastDraftWriteOutcome.get("/w/new.md")).toBe("quota");
+  });
+
+  it("配额回到上限内后恢复新增：清掉副本 → 下一轮检查解除饱和 → 新文档重新落盘", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+
+    // 用户保存 / 关闭 tab：副本被清掉，总量回到上限内
+    await clearDraft("/w/a.md");
+    useWorkspace.setState({ openTabs: [] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(false);
+
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(true);
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/new.md")}.json`)).toBe(true);
+  });
+
+  it("饱和提示与单条超限提示各自去重、互不影响", async () => {
+    installQuotaIo();
+    __setDraftMaxBytes(1_024);
+    __setDraftTotalBytes(300);
+    const a = "a".repeat(300);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: a });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: a })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 饱和：新文档被拦，配额提示出一次
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(1);
+
+    // 单条超限：即使处于饱和态也要给出「超 10MB」的提示，两种提示互不吞掉
+    const oversize = "汉".repeat(400); // 400 字符 < 1024，UTF-8 1200 字节 > 1024
+    expect(
+      await writeDraftNow({ path: "/w/big.md", isUntitled: false, content: oversize }),
+    ).toBe(false);
+    expect(lastDraftWriteOutcome.get("/w/big.md")).toBe("oversize");
+    expect(notices.filter((n) => n.includes("10 MB"))).toHaveLength(1);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(1);
+
+    // 各自重试不重复提示
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(
+      await writeDraftNow({ path: "/w/big.md", isUntitled: false, content: oversize }),
+    ).toBe(false);
+    expect(notices).toHaveLength(2);
+  });
+
+  it("饱和下退出 flush：新文档被跳过不算写盘故障（health 不降、退出提示准确）", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 新 tab 也 dirty：退出 flush 会尝试为它建副本，但饱和门禁会拦住
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md", { content: big }), tab("/w/new.md")],
+    } as never);
+    await flushAllDrafts({ durability: "sync" });
+
+    expect(lastDraftWriteOutcome.get("/w/new.md")).toBe("quota");
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/new.md")}.json`)).toBe(false);
+    // 「主动跳过」不是写盘故障：health 不能降，否则其它有副本的文档会被说成永久丢失
+    expect(journalHealth).toBe("healthy");
+    // 但它确实没有副本：退出确认必须逐条把它算成缺副本
+    expect(lastDraftWriteOk.get("/w/new.md")).toBe(false);
+    expect(countDraftlessTabs(["/w/new.md"])).toBe(1);
+  });
+
+  it("饱和期间保存后再编辑同一文档：副本已删，不凭过期盘上快照放行", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 用户保存：副本被删，但配额检查还没跑（饱和未解除）
+    await clearDraft("/w/a.md");
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)).toBe(false);
+
+    // 盘上已无副本 → 与其它新文档同口径拦截；不能因快照里还留着文件名而放行
+    expect(
+      await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: "再编辑" }),
+    ).toBe(false);
+    expect(lastDraftWriteOutcome.get("/w/a.md")).toBe("quota");
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)).toBe(false);
+  });
+
+  it("饱和解除后再饱和：配额提示重新武装（同一文档再提示一次）", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(1);
+
+    // 保存清掉副本 → 下一轮检查解除饱和，提示历史同时重新武装
+    await clearDraft("/w/a.md");
+    useWorkspace.setState({ openTabs: [] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(false);
+
+    // 再次占满预算并饱和：用户有权再次被提醒
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    expect(await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "x" })).toBe(false);
+    expect(notices.filter((n) => n.includes("已达恢复副本上限"))).toHaveLength(2);
+  });
+
+  it("当前窗口草稿目录列不出来（盘上副本未知）：已有副本的刷新也按新文档拦截", async () => {
+    installQuotaIo();
+    __setDraftTotalBytes(1_000);
+    const big = "a".repeat(1_500);
+    await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: big });
+    useWorkspace.setState({ openTabs: [tab("/w/a.md", { content: big })] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 跨会话遗留副本：盘上真有文件，但本会话没写过
+    seedDraftFile("/w/restored.md", { sessionId: "s-old", content: "旧副本" });
+    // 配额检查时当前窗口 drafts 目录列不出来 → 盘上副本集合未知（按无副本处理）
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async (path) => {
+        const v = files.get(path);
+        if (v === undefined) throw new Error("not found");
+        return v;
+      },
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      listDir: async (path) => {
+        const prefix = path.endsWith("/") ? path : `${path}/`;
+        if (path.endsWith("main/drafts") && prefix === `${DRAFT_DIR}/`) {
+          throw new Error("EACCES: 当前窗口草稿目录不可读");
+        }
+        const dirs = new Set<string>();
+        const names = new Set<string>();
+        for (const key of files.keys()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          const slash = rest.indexOf("/");
+          if (slash === -1) names.add(rest);
+          else dirs.add(rest.slice(0, slash));
+        }
+        return [
+          ...[...dirs].map((name) => ({ name, isDir: true, size: 0 })),
+          ...[...names].map((name) => ({
+            name,
+            isDir: false,
+            size: new TextEncoder().encode(files.get(`${prefix}${name}`) ?? "").length,
+          })),
+        ];
+      },
+      deletePath: async (path) => {
+        files.delete(path);
+      },
+    });
+
+    useWorkspace.setState({ openTabs: [] } as never);
+    await flushAllDrafts({ durability: "sync" });
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    // 无法证明盘上有副本 → 与其它新文档同口径拦截
+    expect(
+      await writeDraftNow({ path: "/w/restored.md", isUntitled: false, content: "继续编辑" }),
+    ).toBe(false);
+    expect(lastDraftWriteOutcome.get("/w/restored.md")).toBe("quota");
   });
 });
