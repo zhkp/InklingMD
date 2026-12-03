@@ -729,6 +729,21 @@ describe("Issue #382 outline inline text cleanup", () => {
     }
   });
 
+  it("深嵌套折叠引用 `[text][]` 不逐层整段切片，保持单趟规模（#441 复核）", () => {
+    // 折叠引用的标签就是文本区本身，对外层 `[` 直接整段切片是 O(k²)：
+    // 1.5 万层（约 60k 字符）旧实现实测 636ms 且随层数翻倍约 ×2～3；
+    // 超过 999 字符的文本不是合法引用标签，应按上限跳过切片。
+    const text = `${"[".repeat(15000)}x${"][]".repeat(15000)}`;
+    const started = performance.now();
+    const sidebar = extractMarkdownOutline(`# ${text}`);
+    const exported = parseOutline(`# ${text}`);
+    const elapsed = performance.now() - started;
+
+    expect(sidebar.map(({ text: value }) => value)).toEqual([text]);
+    expect(exported.map(({ text: value }) => value)).toEqual([text]);
+    expect(elapsed).toBeLessThan(500);
+  });
+
   it("大量未闭合开括号/链接前缀按单趟扫描，不重复扫描后缀", () => {
     // 三种形态都会让旧实现逐个候选扫到行尾：未闭合 `[`、无收尾 `)` 的 `[a](`、
     // 带未闭合目标的 `[a](x`。修复前 30k 规模约 1.5–2.3s，修复后应在数毫秒内。
@@ -784,6 +799,22 @@ describe("Issue #382 outline inline text cleanup", () => {
       "[undefined]",
       "[inFence]",
     ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("引用标签超过 999 字符时不脱壳：短式 / 显式 / 折叠三种形态一致（#441 复核）", () => {
+    // CommonMark 引用标签上限 999 字符：超长标签即使定义存在也不算链接，整段按字面量保留。
+    const label = "a".repeat(1000);
+    const md = [
+      `# [${label}]`,
+      `# [t][${label}]`,
+      `# [${label}][]`,
+      "",
+      `[${label}]: /u`,
+    ].join("\n");
+    const expected = [`[${label}]`, `[t][${label}]`, `[${label}][]`];
 
     expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);

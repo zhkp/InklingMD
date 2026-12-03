@@ -933,8 +933,10 @@ function collectLinkCandidates(
     const after = textEnd + 1 < end ? raw[textEnd + 1] : undefined;
     let consumedTo = -1;
 
-    // `inner` 只在引用式语法里用得到，且标签有 999 字符上限：超长的 `inner` 不可能命中
-    // 定义表，直接跳过切片（`"["×15000 + "]"×15000` 这类输入否则要做 4.5 亿字符拷贝）。
+    // `inner` 只在引用式语法里用得到，且标签有 999 字符上限：短式 `[text]` 与折叠引用
+    // `[text][]`（标签就是文本区本身）靠 `innerLength` 判，显式引用 `[text][ref]` 靠后半段
+    // 标签长度判。超长文本不是合法的引用标签，即使定义表里有同文本定义也不算命中，
+    // 直接跳过切片（`"["×15000 + "]"×15000` 这类输入否则合计要做约 2.25 亿字符拷贝）。
     const innerLength = textEnd - index - 1;
     let inner: string | null = null;
     const getInner = (): string => {
@@ -949,12 +951,16 @@ function collectLinkCandidates(
       if (destEnd >= 0) consumedTo = destEnd;
     } else if (after === "[") {
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
-      if (labelEnd !== undefined && labelEnd - textEnd - 2 <= LINK_LABEL_MAX_LENGTH) {
-        const label = labelEnd === textEnd + 2 ? getInner() : raw.slice(textEnd + 2, labelEnd);
-        if (linkLabels.has(normalizeLinkLabel(label))) {
-          consumedTo = labelEnd;
-          // 标签段整体归入本条引用式语法
-          labelRegions.push({ textEnd, consumedTo, owner: index });
+      if (labelEnd !== undefined) {
+        const folded = labelEnd === textEnd + 2;
+        const labelLength = folded ? innerLength : labelEnd - textEnd - 2;
+        if (labelLength <= LINK_LABEL_MAX_LENGTH) {
+          const label = folded ? getInner() : raw.slice(textEnd + 2, labelEnd);
+          if (linkLabels.has(normalizeLinkLabel(label))) {
+            consumedTo = labelEnd;
+            // 标签段整体归入本条引用式语法
+            labelRegions.push({ textEnd, consumedTo, owner: index });
+          }
         }
       }
     } else if (hasInnerLabel()) {
