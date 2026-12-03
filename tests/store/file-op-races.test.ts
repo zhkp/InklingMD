@@ -48,7 +48,10 @@ import {
   fileRequests,
   loadDeletedSnapshots,
 } from "../../src/store/workspace/shared";
-import { flushAllMarkdownPublishers } from "../../src/components/Editor/markdown-publisher";
+import {
+  flushAllMarkdownPublishers,
+  flushMarkdownPublishersForPath,
+} from "../../src/components/Editor/markdown-publisher";
 import type { OpenTab } from "../../src/store/workspace";
 
 function deferred<T>() {
@@ -376,7 +379,8 @@ describe("#166 删除文件快照竞态", () => {
       currentContent: "# 发布前的旧内容",
       dirty: true,
     });
-    vi.mocked(flushAllMarkdownPublishers).mockImplementation(() => {
+    vi.mocked(flushMarkdownPublishersForPath).mockImplementation((path) => {
+      if (path !== "/w/del.md") return;
       useWorkspace.setState((s) => ({
         currentContent: "# 最后编辑的内容",
         openTabs: s.openTabs.map((t) =>
@@ -387,7 +391,9 @@ describe("#166 删除文件快照竞态", () => {
 
     useWorkspace.getState().onFileDeleted("/w/del.md");
 
-    expect(vi.mocked(flushAllMarkdownPublishers)).toHaveBeenCalled();
+    // 只 flush 将被关闭的文档；删除与其它文档的待发编辑无关（#438）
+    expect(vi.mocked(flushMarkdownPublishersForPath)).toHaveBeenCalledWith("/w/del.md");
+    expect(vi.mocked(flushAllMarkdownPublishers)).not.toHaveBeenCalled();
     const snapshots = loadDeletedSnapshots();
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0].path).toBe("/w/del.md");
