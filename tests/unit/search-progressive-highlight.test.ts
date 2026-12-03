@@ -10,6 +10,7 @@
 // - clear / 新搜索会丢弃未完成的分批，不残留旧高亮
 // - 分批未完成时 next/prev 只移动 current 高亮，不重建全量装饰
 // - 分批未完成时编辑文档仍走增量扫描，最终装饰与匹配一一对应（允许中间空洞）
+// - 水合事务重置会清空 #427 新增状态字段并取消在途分批（#426 合并回归）
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Schema } from "@milkdown/kit/prose/model";
@@ -20,6 +21,7 @@ import {
   searchPlugin,
   type SearchOpts,
 } from "../../src/components/Editor/search";
+import { hydrationMetaKey } from "../../src/components/Editor/tab-editor-cache";
 
 function makeSchema() {
   return new Schema({
@@ -298,6 +300,43 @@ describe("#427 搜索高亮分批写入", () => {
         state.matches[state.current].from,
       );
     }
+    view.destroy();
+  });
+
+  it("水合事务重置搜索态时 decorated/decoCursor 一并清空（#426 与 #427 合并回归）", () => {
+    const { view, plugin } = makeView(PARAS);
+    setSearch(view, plainOpts("NEEDLE"));
+    expect(searchKey.getState(view.state)!.matches).toHaveLength(400);
+    expect(decoratedCount(view)).toBe(160);
+    // 确有在途分批定时器（下面的取消断言才有意义）
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+    view.dispatch(
+      view.state.tr.setMeta(hydrationMetaKey, { hydrating: true, done: false }),
+    );
+
+    const state = searchKey.getState(view.state)!;
+    expect(state.opts).toBeNull();
+    expect(state.matches).toHaveLength(0);
+    expect(state.current).toBe(-1);
+    // #427 新增字段必须随重置一并复位：漏字段即被 tsc 以 TS2322 拦截
+    // （本次 CI 回归）；重置态 matches 恒为空，运行期不会立刻显形，
+    // 属纯类型防线，这里以真实水合事务锚定字段形状与清空结果
+    expect(state.decorated).toEqual([]);
+    expect(state.decoCursor).toBe(0);
+    expect(decosOf(view, plugin)).toHaveLength(0);
+
+    // 水合重置会取消在途分批：定时器清零，跑完定时器后引用也不得被替换
+    expect(vi.getTimerCount()).toBe(0);
+    const cleared = searchKey.getState(view.state);
+    vi.runAllTimers();
+    expect(searchKey.getState(view.state)).toBe(cleared);
+
+    // 已重置的搜索态再收到水合事务：保持原状态引用，不重建
+    view.dispatch(
+      view.state.tr.setMeta(hydrationMetaKey, { hydrating: true, done: false }),
+    );
+    expect(searchKey.getState(view.state)).toBe(cleared);
     view.destroy();
   });
 
