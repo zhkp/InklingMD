@@ -13,6 +13,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { appDataRoot } from "./appDataRoot";
 import { writeRecoveryFile } from "./fs";
 import { flushCursorCheckpoint } from "./cursor-checkpoint";
+import { enforceDraftQuota } from "./session-recovery";
 import { useWorkspace } from "../store/workspace";
 import {
   cancelPendingDrafts,
@@ -55,7 +56,11 @@ export async function flushAllDrafts(
   await flushCursorCheckpoint("sync");
   const { openTabs } = useWorkspace.getState();
   const dirty = openTabs.filter((tab) => tab.dirty);
-  if (dirty.length === 0) return;
+  if (dirty.length === 0) {
+    // 没有 dirty tab 也要校准总量：Ctrl+S 后直接关窗时，配额检查不能整轮不跑
+    await enforceQuotaSafely();
+    return;
+  }
 
   let failed = 0;
   await Promise.all(
@@ -70,19 +75,33 @@ export async function flushAllDrafts(
         { durability: options.durability ?? "none" },
       );
       const outcome = lastDraftWriteOutcome.get(tab.path);
-      // 超限时旧副本是**刻意留着**的（见 rejectOversize）：若本次之前已经写成功过，
+      // 单条超限时旧副本是**刻意留着**的（见 rejectOversize）：若本次之前已经写成功过，
       // 盘上仍有一份可供恢复的内容，不能把它降级成「没有副本」，否则退出确认会说反话。
-      // 只有「本次超限且此前从未写成」才记 false（那才是真的没有副本）。
+      // 总量饱和（quota）不在此列：门禁只放行已被证明有副本的 path（本次会话写过，或配额
+      // 检查同步的盘上文件名），被拦的 path 没有可信旧副本；写 false 是准确口径（最坏是
+      // 当前窗口目录枚举失败时多算一条「无副本」，方向安全）。
       const keepsOldCopy = outcome === "oversize" && lastDraftWriteOk.get(tab.path) === true;
       if (!keepsOldCopy) lastDraftWriteOk.set(tab.path, ok);
-      // 单条超限是「主动跳过」，不是写盘故障：把它算成失败会让 health 误降，
+      // 单条超限 / 总量饱和都是「主动跳过」，不是写盘故障：把它们算成失败会让 health 误降，
       // 其它明明有副本的文档在退出确认里也会被说成「退出将永久丢失」
-      if (!ok && outcome !== "oversize") failed += 1;
+      if (!ok && outcome !== "oversize" && outcome !== "quota") failed += 1;
     }),
   );
   // 只由本次草稿写入结果决定：失败时不能承诺「有恢复副本」；
   // 后续 flush 全部成功即可恢复 healthy，一次失败不应污染整个进程后续的判定。
   journalHealth = failed === 0 ? "healthy" : "degraded";
+  // 退出 / 失焦时顺带校准总量配额：没超上限时只有「根 + 每个窗口草稿目录」各一次
+  // listDir，不读正文
+  await enforceQuotaSafely();
+}
+
+/** 配额是尽力而为：任何异常都不能阻断退出落盘 */
+async function enforceQuotaSafely(): Promise<void> {
+  try {
+    await enforceDraftQuota();
+  } catch {
+    // 见上：吞掉，退出优先
+  }
 }
 
 /**

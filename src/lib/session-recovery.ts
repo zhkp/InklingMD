@@ -12,6 +12,8 @@
 //      `draftsEnumerated === false` 一律不回收（旧版枚举会静默漏掉读失败的草稿，
 //      `draftPaths` 快照不能证明「没有漏掉的草稿」，删账本即产孤儿）；
 //      `drafts/` 列不出来时整体跳过回收（#409 第一片）。
+//      末尾顺带执行一次总量配额校准（32MB，超限按 updatedAt LRU 淘汰已 handled 的
+//      崩溃会话副本；配额淘汰不计入其返回值，#409 第二片）。
 //
 // 恢复入口**不自动恢复**：用户必须明确选择「恢复 / 丢弃」，否则一份过期草稿会
 // 悄悄覆盖他已经改过的文件。
@@ -22,7 +24,9 @@ import {
   currentSessionId,
   currentWindowLabel,
   draftFileKey,
+  draftTotalBytes,
   ensureWindowLabel,
+  syncDraftQuotaState,
 } from "./draft-journal";
 import { detectEol } from "./eol";
 import { createDocId } from "./doc-identity";
@@ -84,7 +88,9 @@ export interface CrashedSession {
 interface RecoveryDirEntry {
   name: string;
   isDir: boolean;
-  /** 文件 mtime（微秒）：旧归档缺 `archivedAt` 时用它判龄。size 属配额片，本片不取 */
+  /** 文件字节数：总量配额用它求和（`list_dir_files` 本来就返回） */
+  size?: number;
+  /** 文件 mtime（微秒）：旧归档缺 `archivedAt` 时用它判龄 */
   mtimeUs?: number;
 }
 
@@ -117,7 +123,12 @@ const defaultIo: RecoveryIo = {
     // `list_dir_files` 只列一层，正好是草稿目录需要的粒度（`drafts/*.json`）
     const { listDirFiles } = await import("./fs");
     const entries = await listDirFiles(path);
-    return entries.map((e) => ({ name: e.name, isDir: e.isDir, mtimeUs: e.mtimeUs }));
+    return entries.map((e) => ({
+      name: e.name,
+      isDir: e.isDir,
+      size: e.size,
+      mtimeUs: e.mtimeUs,
+    }));
   },
   async deletePath(path) {
     const { deletePath } = await import("./fs");
@@ -135,12 +146,23 @@ function sepOf(base: string): string {
   return base.includes("\\") ? "\\" : "/";
 }
 
+function pathsForLabel(
+  base: string,
+  label: string,
+): { dir: string; session: string; drafts: string } {
+  const sep = sepOf(base);
+  const dir = `${base.replace(/[\\/]+$/, "")}${sep}recovery${sep}${label}`;
+  return { dir, session: `${dir}${sep}session.json`, drafts: `${dir}${sep}drafts` };
+}
+
 async function sessionPaths(): Promise<{ dir: string; session: string; drafts: string }> {
   await ensureWindowLabel();
-  const base = await io.appDataDir();
-  const sep = sepOf(base);
-  const dir = `${base.replace(/[\\/]+$/, "")}${sep}recovery${sep}${currentWindowLabel()}`;
-  return { dir, session: `${dir}${sep}session.json`, drafts: `${dir}${sep}drafts` };
+  return pathsForLabel(await io.appDataDir(), currentWindowLabel());
+}
+
+/** `recovery/` 根：各窗口按 label 各占一个子目录，总量配额必须跨它们求和 */
+function recoveryRootFrom(base: string): string {
+  return `${base.replace(/[\\/]+$/, "")}${sepOf(base)}recovery`;
 }
 
 interface SessionMarker {
@@ -199,11 +221,15 @@ export async function beginSession(now = Date.now()): Promise<SessionMarker | nu
   return previous;
 }
 
-async function crashedFiles(): Promise<
-  Array<{ file: string; data: CrashedSession; mtimeUs: number }>
-> {
+/**
+ * 列出该窗口目录下的 `crashed-*.json` 归档。
+ * `dirOverride` 供跨窗口配额使用；不传则用当前窗口的恢复区目录。
+ */
+async function crashedFiles(
+  dirOverride?: string,
+): Promise<Array<{ file: string; data: CrashedSession; mtimeUs: number }>> {
   try {
-    const { dir } = await sessionPaths();
+    const dir = dirOverride ?? (await sessionPaths()).dir;
     const sep = sepOf(dir);
     const out: Array<{ file: string; data: CrashedSession; mtimeUs: number }> = [];
     for (const entry of await io.listDir(dir)) {
@@ -377,8 +403,10 @@ export async function markDraftsHandled(
  * 或缺 `sessionId`（保留以 `sessionId: ""` 返回供用户恢复/丢弃，但无法归属会话）。
  * 归档据此决定能否声明「已枚举完整」——否则会把 `fullyHandled` 写成 true，
  * 账本被回收后漏掉的那份草稿永远没有会话归属。
+ *
+ * `draftsDirOverride` 供跨窗口配额枚举其它 label 的 `drafts/`；不传则用当前窗口路径。
  */
-async function listDraftsDetailed(): Promise<{
+async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
   drafts: RecoverableDraft[];
   enumerated: boolean;
 }> {
@@ -388,10 +416,9 @@ async function listDraftsDetailed(): Promise<{
   let dirSep: string;
   try {
     // 取路径与列目录都属于枚举本身：任何一步失败都不能对外声称「没有草稿」
-    const { drafts } = await sessionPaths();
-    draftsDir = drafts;
+    draftsDir = draftsDirOverride ?? (await sessionPaths()).drafts;
     dirSep = sepOf(await io.appDataDir());
-    const entries = await io.listDir(drafts);
+    const entries = await io.listDir(draftsDir);
     names = entries.filter((e) => !e.isDir && e.name.endsWith(".json")).map((e) => e.name);
   } catch (err) {
     // 目录不存在（从没崩溃过）在 Rust 侧返回空表、不会走到这里；走到这里说明真失败了
@@ -618,7 +645,11 @@ export function mergeDraftIntoExistingTab(
  * 账本；删除失败、本次刚恢复（`exclude`）或合并进已打开 tab 的草稿仍占着副本，账本一删它们
  * 就成了永久孤儿。缺 `draftsEnumerated` 的旧归档（旧版枚举会在草稿读失败时静默漏掉它）与
  * `=== false` 一律不回收：它们的 `draftPaths` 不能证明「没有漏掉的草稿」，回收就可能造孤儿。
- * 返回删除的**草稿**条数，归档回收不计入。
+ *
+ * 末尾执行一次总量配额校准（`enforceDraftQuota`：32MB / 按 `updatedAt` LRU 淘汰已 handled
+ * 的崩溃会话副本），上一次会话可能留下超过上限的副本。
+ *
+ * 返回删除的**草稿**条数；归档回收与配额淘汰都不计入。
  */
 export async function cleanupExpiredDrafts(
   now = Date.now(),
@@ -701,6 +732,227 @@ export async function cleanupExpiredDrafts(
         }
       }
     }
+  }
+  // 启动清理顺带做一次总量校准：上一次会话可能留下超过 32MB 的副本
+  await enforceDraftQuota();
+  return removed;
+}
+
+/**
+ * 草稿的 LRU 排序键：`updatedAt`（最近一次写入）。
+ *
+ * 设计写的是 last-access，但候选只包含「用户已处理过、副本因删除失败留下的」crashed
+ * 会话草稿——处理之后不会再有访问把它推新；启动时的列表读取若刷新时间戳，反而会把
+ * 全部候选重置成当前时间、让 LRU 失效。对这批只写不读的副本，写入时间就是最后活跃
+ * 时间，故直接用 `updatedAt`，不再维护一个与它恒等的镜像字段。
+ */
+function draftAccessTime(draft: RecoverableDraft): number {
+  return draft.updatedAt;
+}
+
+/**
+ * 总量配额（#409 第二片）：`drafts/` 总字节超过 32MB 时，按最近写入时间（LRU）淘汰
+ * **已 handled 的 crashed 会话副本**。返回删除条数。
+ *
+ * 白名单（永不淘汰）：本次会话的未保存副本（用户还在编辑）、`pinned`、
+ * 未被用户处理过的 crash 副本、没有归档归属的孤儿（无法判定是否已处理）。
+ * 只删文件、不回写归档账本：`handledDraftIds` 记录的是「用户已处理」，
+ * 副本被淘汰不代表处理事实失效；归档回收另有 `drafts/` 残留检查兜底。
+ *
+ * 成本控制：先列 `recovery/` 根一次、再每个 label 的 `drafts/` 各列一次求和
+ * （1 + N 次 IPC，只取 `size` 不读正文）；**没超上限就直接返回**。
+ *
+ * 饱和态（设计 §8.3）：一轮淘汰后仍超上限（可淘汰预算 + 枚举不完整窗口的已知字节；
+ * 候选耗尽 / 删除失败 / 全是受保护副本）时，经 `syncDraftQuotaState` 置饱和态——
+ * `writeDraftNow` 随即停止为盘上尚无副本的新文档建副本并一次性提示；配额回到上限内的
+ * 下一轮检查会自动解除。
+ *
+ * 32MB 是跨所有窗口 label 的**桌面总量**，不是每个窗口各一份。
+ */
+export async function enforceDraftQuota(): Promise<number> {
+  if (!isTauri()) return 0;
+  let base: string;
+  let root: string;
+  try {
+    base = await io.appDataDir();
+    root = recoveryRootFrom(base);
+  } catch (err) {
+    // 解析不出恢复区根：宁可这次不淘汰，也不能凭猜测删副本
+    console.warn("[recovery] 解析恢复区路径失败，跳过总量配额检查:", err);
+    return 0;
+  }
+
+  // 32MB 是**桌面总量**：各窗口按 label 各占一个子目录，只算当前窗口会让
+  // 上限随窗口数线性放大，残留的旧 label 副本也永远不计数。
+  let labels: string[];
+  try {
+    const entries = await io.listDir(root);
+    labels = entries.filter((e) => e.isDir).map((e) => e.name);
+  } catch (err) {
+    console.warn("[recovery] 读取恢复区目录失败，跳过总量配额检查:", err);
+    return 0;
+  }
+  await ensureWindowLabel();
+  const currentLabel = currentWindowLabel();
+  if (!labels.includes(currentLabel)) labels.push(currentLabel);
+
+  // 第一轮只做目录统计（每个窗口一次 listDir），不读任何正文
+  const windows: Array<{
+    label: string;
+    dir: string;
+    draftsDir: string;
+    sizes: Map<string, number>;
+    /** 该窗口 `drafts/` 里现有的全部草稿文件名：饱和态下判断「盘上是否已有副本」 */
+    files: Set<string>;
+    bytes: number;
+  }> = [];
+  let total = 0;
+  /** 首轮有窗口目录列不出来：其字节**完全未知**，total 不能用来解除饱和态（见 syncDraftQuotaState） */
+  let incomplete = false;
+  /** 二轮枚举不完整窗口的**已知**字节（首轮 size 求和）：不进淘汰预算，但文件仍在盘上，要计入饱和判据 */
+  let droppedBytes = 0;
+  for (const label of labels) {
+    const paths = pathsForLabel(base, label);
+    try {
+      const entries = (await io.listDir(paths.drafts)).filter(
+        (e) => !e.isDir && e.name.endsWith(".json"),
+      );
+      // 只统计拿到真实字节数的条目：缺 size 的条目既不能算总量、也不能当候选
+      // （兜成 0 会让「删了却不减总量」，进而多删后面的候选）
+      const sizes = new Map(
+        entries
+          .filter((e) => Number.isFinite(e.size) && Number(e.size) >= 0)
+          .map((e) => [e.name, Number(e.size)] as const),
+      );
+      let bytes = 0;
+      for (const size of sizes.values()) bytes += size;
+      total += bytes;
+      windows.push({
+        label,
+        dir: paths.dir,
+        draftsDir: paths.drafts,
+        sizes,
+        files: new Set(entries.map((e) => e.name)),
+        bytes,
+      });
+    } catch (err) {
+      // 单个窗口目录列不出来：只跳过它，总量按已知部分判定。少算只会少删（淘汰方向安全），
+      // 但作为写入侧闸门会 fail-open 成「没超额」——所以它只在从未饱和过的进程上允许判为
+      // 未超额，已置位的饱和态不得据此解除（见 syncDraftQuotaState 的 incomplete 参数）
+      incomplete = true;
+      console.warn("[recovery] 读取草稿目录失败，跳过该窗口的总量统计:", label, err);
+    }
+  }
+  const currentWindowFiles = windows.find((w) => w.label === currentLabel)?.files ?? null;
+  if (total <= draftTotalBytes()) {
+    // 未超上限（或已回到上限内）：解除饱和态，新文档恢复建副本
+    syncDraftQuotaState({ saturated: false, draftFiles: currentWindowFiles, incomplete });
+    return 0;
+  }
+
+  const current = currentSessionId();
+  const candidates: Array<{
+    file: string;
+    /** 所属窗口的文件名集合：删除成功后同步，饱和态的「盘上已有副本」判断不拿过期快照 */
+    files: Set<string>;
+    fileName: string;
+    size: number;
+    access: number;
+    /** 快照时这份草稿归属的会话：删除前用它判断文件有没有被任何窗口重写 */
+    sessionId: string;
+  }> = [];
+  for (const { label, dir, draftsDir, sizes, files, bytes } of windows) {
+    // 超了才需要会话归属；某个窗口枚举不完整只跳过该窗口，其余窗口仍可淘汰
+    const { drafts, enumerated } = await listDraftsDetailed(draftsDir);
+    if (!enumerated) {
+      // 这一层没有候选，它的字节也不能再占淘汰预算：否则其它窗口的可删副本会被删光
+      // 也回不到上限内（跨窗口 LRU 失真、删得比必要多）。
+      // 但字节是首轮 size 求和的**已知**值、文件仍在盘上——饱和判据必须加回去，
+      // 否则「低估值 ≤ 上限」会让写入侧 fail-open，盘上超限却继续无限建副本。
+      total -= bytes;
+      droppedBytes += bytes;
+      console.warn("[recovery] 草稿枚举不完整，跳过该窗口的总量淘汰:", label);
+      continue;
+    }
+    const archives = await crashedFiles(dir);
+    const handledBySession = new Map<string, Set<string>>();
+    for (const { data } of archives) {
+      if (!data.sessionId) continue;
+      const set = handledBySession.get(data.sessionId) ?? new Set<string>();
+      for (const p of data.handledDraftIds ?? []) {
+        if (typeof p === "string" && p.length > 0) set.add(p);
+      }
+      handledBySession.set(data.sessionId, set);
+    }
+    const sep = sepOf(draftsDir);
+    for (const draft of drafts) {
+      // 本次会话的副本永不淘汰（窗口自己的活草稿）
+      if (!draft.sessionId || draft.sessionId === current || draft.pinned) continue;
+      if (!handledBySession.get(draft.sessionId)?.has(draft.tabPath)) continue;
+      let key: string;
+      try {
+        key = draftFileKey(draft.tabPath);
+      } catch (err) {
+        // 坏路径算不出文件名：跳过，不因为一条坏数据中断整轮淘汰
+        console.warn("[recovery] 草稿路径无法映射为文件名，跳过总量淘汰:", draft.tabPath, err);
+        continue;
+      }
+      const fileName = `${key}.json`;
+      const size = sizes.get(fileName);
+      if (size === undefined) continue;
+      candidates.push({
+        file: `${draftsDir}${sep}${fileName}`,
+        files,
+        fileName,
+        size,
+        access: draftAccessTime(draft),
+        sessionId: draft.sessionId,
+      });
+    }
+  }
+
+  // 最久未访问的先淘汰；删到刚好回到上限内即停，不多删
+  candidates.sort((a, b) => a.access - b.access);
+  let removed = 0;
+  for (const candidate of candidates) {
+    if (total <= draftTotalBytes()) break;
+    // 文件名只由 tabPath 决定，跨会话、跨窗口同名：枚举快照之后该 path 可能已被
+    // **任意一个窗口**的防抖写覆盖（不只是本窗口）。删之前比对快照里的 sessionId，
+    // 变了就说明这份文件已经换成别人的活副本，不能删。
+    try {
+      const raw = await io.readTextFile(candidate.file);
+      const parsed = JSON.parse(raw) as { sessionId?: unknown };
+      if (parsed?.sessionId !== candidate.sessionId) {
+        console.warn("[recovery] 候选草稿已被重写，跳过淘汰:", candidate.file);
+        continue;
+      }
+    } catch (err) {
+      // 读不出来（已被删/损坏）就不动它：宁可总量多留，也不删无法确认归属的文件
+      console.warn("[recovery] 候选草稿无法复核归属，跳过淘汰:", candidate.file, err);
+      continue;
+    }
+    try {
+      await io.deletePath(candidate.file);
+      total -= candidate.size;
+      candidate.files.delete(candidate.fileName);
+      removed += 1;
+    } catch (err) {
+      // 删不掉就跳过：总量可能仍超，但不能因此中断或抛给调用方
+      console.warn("[recovery] 草稿淘汰失败，保留到下次配额检查:", candidate.file, err);
+    }
+  }
+  // 淘汰完仍超上限（候选耗尽 / 删除失败 / 全是受保护副本）→ 置饱和态：
+  // 写入侧停止为新文档建副本并一次性提示；下一轮检查回到上限内会自动解除。
+  // 饱和判据用「可淘汰预算 + 枚举不完整窗口的已知字节」：磁盘真实占用超限就该饱和，
+  // 不能因为一部分文件无法归属会话就假装没超（那部分字节同样占着 32MB）
+  syncDraftQuotaState({
+    saturated: total + droppedBytes > draftTotalBytes(),
+    draftFiles: currentWindowFiles,
+    incomplete,
+  });
+  if (removed > 0) {
+    const mb = Math.round(draftTotalBytes() / (1024 * 1024));
+    console.warn(`[recovery] 草稿总量超过 ${mb}MB，已淘汰 ${removed} 份已处理的崩溃副本`);
   }
   return removed;
 }
