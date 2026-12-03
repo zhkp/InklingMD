@@ -355,34 +355,39 @@ function updateIncrementally(
   return { matches, current, deco, decorated, decoCursor: firstUndecorated(decorated) };
 }
 
+/** 空匹配结果字段。空搜索态与「保留 opts 但清空结果」共用，避免各清空处漏字段 */
+function noMatchFields(): Pick<
+  SearchState,
+  "matches" | "current" | "deco" | "decorated" | "decoCursor"
+> {
+  return {
+    matches: [],
+    current: -1,
+    deco: DecorationSet.empty,
+    decorated: [],
+    decoCursor: 0,
+  };
+}
+
+/** 空搜索态。init / 水合重置 / clear 共用；每次返回新对象，避免共享可变位图数组 */
+function emptySearchState(): SearchState {
+  return { opts: null, ...noMatchFields() };
+}
+
 export const searchPlugin = () => {
   return new Plugin<SearchState>({
     key: searchKey,
     state: {
-      init: () => ({
-        opts: null,
-        matches: [],
-        current: -1,
-        deco: DecorationSet.empty,
-        decorated: [],
-        decoCursor: 0,
-      }),
+      init: () => emptySearchState(),
       apply: (tr, value, _oldState, newState) => {
         if (tr.getMeta(hydrationMetaKey)?.hydrating) {
           return value.opts === null && value.matches.length === 0 && value.current === -1
             ? value
-            : { opts: null, matches: [], current: -1, deco: DecorationSet.empty };
+            : emptySearchState();
         }
         const meta = tr.getMeta(searchKey) as SearchMeta | undefined;
         if (meta?.type === "clear") {
-          return {
-            opts: null,
-            matches: [],
-            current: -1,
-            deco: DecorationSet.empty,
-            decorated: [],
-            decoCursor: 0,
-          };
+          return emptySearchState();
         }
         if (meta?.type === "set") {
           const regex = buildRegex(meta.opts);
@@ -444,14 +449,7 @@ export const searchPlugin = () => {
         if (tr.docChanged && value.opts) {
           const regex = buildRegex(value.opts);
           if (!regex) {
-            return {
-              ...value,
-              matches: [],
-              current: -1,
-              deco: DecorationSet.empty,
-              decorated: [],
-              decoCursor: 0,
-            };
+            return { ...value, ...noMatchFields() };
           }
           if (tr.steps.length !== 1) {
             const matches = computeMatches(newState.doc, regex);
