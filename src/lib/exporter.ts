@@ -18,7 +18,7 @@ import type { Editor } from "@milkdown/kit/core";
 import { editorViewCtx } from "@milkdown/kit/core";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import { flushAllMarkdownPublishers } from "../components/Editor/markdown-publisher";
+import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
 import { flushActiveHydration } from "../components/Editor/tab-editor-cache";
 import { useWorkspace } from "../store/workspace";
 import { createDir, resolvePathFromDocument, writeBinaryFile } from "./fs";
@@ -95,6 +95,16 @@ function getBaseName(): string {
   const f = useWorkspace.getState().currentFile;
   if (!f) return "untitled";
   return f.split(/[\\/]/).pop()!.replace(/\.md$/i, "") || "untitled";
+}
+
+/**
+ * 导出/复制只读当前文档：先发布它的待发编辑，需读 store 正文的入口
+ * （复制 Markdown / Word / 大纲 / 富文本纯文本回退）因此拿到最新内容。
+ * 分屏停在自己的文件上，不该为一次导出被顺带同步全文序列化（#438）。
+ */
+function flushExportSourcePublisher(): void {
+  const { activeTabPath } = useWorkspace.getState();
+  if (activeTabPath) flushMarkdownPublishersForPath(activeTabPath);
 }
 
 /** 保存对话框返回的路径 → 去掉目录与 `.html` 后缀的文件名（旁挂目录以此命名） */
@@ -235,7 +245,7 @@ function escapeHTML(s: string): string {
 export async function exportHTML(
   getEditor: () => Editor | undefined,
 ): Promise<void> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   const name = getBaseName();
   const desktop = isTauri();
   // 先问落点再备料：用户取消时不该白读一遍全部图片字节。
@@ -277,7 +287,7 @@ export async function exportHTML(
 export async function exportPDF(
   getEditor: () => Editor | undefined,
 ): Promise<void> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   // 新窗口（about:blank）没有磁盘落点 → 只能内联；内联后图片也就不再依赖 asset 协议
   const prepared = await prepareExportBody(getEditor, "inline");
   if (!prepared) return;
@@ -327,7 +337,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 
 /** 复制当前 Markdown 源码到剪贴板（纯文本） */
 export async function copyMarkdown(): Promise<boolean> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   const content = useWorkspace.getState().currentContent;
   try {
     await navigator.clipboard.writeText(content);
@@ -356,7 +366,7 @@ export async function exportDocx(): Promise<{
   ok: boolean;
   error?: string;
 }> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   if (!isTauri()) {
     return { ok: false, error: "Word 导出仅在桌面端可用（需调用 Pandoc）" };
   }
@@ -397,7 +407,7 @@ export async function exportDocx(): Promise<{
 export async function copyRichText(
   getEditor: () => Editor | undefined,
 ): Promise<boolean> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   // 剪贴板内容会被粘进任意外部程序：既不能带编辑器控件（#373），也不能带 asset 运行时
   // 地址（#372）——外部程序里没有这个协议，图片会整片丢失。没有磁盘落点，故一律内联。
   const prepared = await prepareExportBody(getEditor, "inline");
@@ -438,7 +448,7 @@ export async function copyRichText(
 export async function exportPNG(
   getEditor: () => Editor | undefined,
 ): Promise<void> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   const { default: html2canvas } = await import("html2canvas");
   // 离屏容器没有磁盘落点 → 只能内联。内联同时解决了 asset 地址取不到的问题（#372）：
   // html2canvas 要把图片画进 canvas，而 asset 协议在打包后连 fetch 都被 CSP 挡掉。
@@ -522,7 +532,7 @@ export async function exportPNG(
  * - 同时输出原始 # 语法，兼容 GitHub 等渲染器
  */
 export async function exportOutline(): Promise<void> {
-  flushAllMarkdownPublishers();
+  flushExportSourcePublisher();
   const content = useWorkspace.getState().currentContent;
   if (!content) return;
   const name = getBaseName();

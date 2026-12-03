@@ -6,7 +6,7 @@ import type { StateCreator } from "zustand";
 import { listDir, type FileNode } from "../../lib/fs";
 import { showMessage } from "../../lib/dialogs";
 import { invalidateWorkspaceIndex } from "../../lib/workspaceIndex";
-import { flushAllMarkdownPublishers } from "../../components/Editor/markdown-publisher";
+import { flushMarkdownPublishersForPath } from "../../components/Editor/markdown-publisher";
 import {
   collectDirectoryPaths,
   isPathWithin,
@@ -374,7 +374,12 @@ export const createFileTreeSlice: StateCreator<
     // 150ms 防抖未发布时，tab.content/currentContent 仍是旧内容，
     // 直接采集会让最近的编辑游离在快照保护之外
     // （原先依赖的 closeTab flush 发生在快照采集之后，来不及）
-    flushAllMarkdownPublishers();
+    // 只 flush 将被关闭的文档（#438）：分屏停在自己的文件上，不该被本次删除
+    // 顺带同步序列化；flush 会经 onChange 更新 openTabs（活跃/分屏还同步
+    // currentContent/splitContent），故目标之后重新取一次状态
+    for (const tab of get().openTabs) {
+      if (isPathWithin(tab.path, path)) flushMarkdownPublishersForPath(tab.path);
+    }
     const { openTabs, currentContent, expandedDirs, loadedDirs, loadingDirs, directoryErrors } = get();
 
     // issue #166：读取在途时文件被删除——把在途路径记入黑名单，
