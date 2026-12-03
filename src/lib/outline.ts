@@ -844,6 +844,9 @@ function findInlineDestinationEnd(
   return index < end && raw[index] === ")" ? index : -1;
 }
 
+/** CommonMark 规定引用标签最长 999 个字符，超长的文本不可能是定义表里的标签 */
+const LINK_LABEL_MAX_LENGTH = 999;
+
 /**
  * 链接引用定义的标签归一化：去首尾空白、合并内部空白、忽略大小写（CommonMark 口径）。
  */
@@ -913,13 +916,11 @@ function collectLinkCandidates(
   const end = raw.length;
   const candidates: LinkCandidate[] = [];
   // 引用式语法（`[text][ref]`、`![alt][img]`）的后半段是**标签**：它算不算独立链接，
-  // 取决于所属候选最后成不成立（成立时标签只是语法、不成立时标签是普通文本），
-  // 所以这里先打上 `labelOwner` 标记，由 `markLinkSyntax` 裁决。
+  // 取决于所属候选最后成不成立（成立时标签只是语法、不成立时标签是普通文本）。
+  // 标签段先收集，扫完再统一给落在里面的候选打 `labelOwner`（第二遍见函数尾）。
   const labelRegions: Array<{ textEnd: number; consumedTo: number; owner: number }> = [];
   let index = 0;
   while (index < end) {
-    while (labelRegions.length > 0 && labelRegions[0].consumedTo < index) labelRegions.shift();
-    const labelRegion = labelRegions.find((region) => index > region.textEnd);
     if (raw[index] !== "[" || masks.syntax[index] === 1 || masks.drop[index] === 1) {
       index += 1;
       continue;
@@ -929,9 +930,21 @@ function collectLinkCandidates(
       index += 1;
       continue;
     }
-    const inner = raw.slice(index + 1, textEnd);
     const after = textEnd + 1 < end ? raw[textEnd + 1] : undefined;
     let consumedTo = -1;
+
+    // `inner` 只在引用式语法里用得到，且标签有 999 字符上限：短式 `[text]` 与折叠引用
+    // `[text][]`（标签就是文本区本身）靠 `innerLength` 判，显式引用 `[text][ref]` 靠后半段
+    // 标签长度判。超长文本不是合法的引用标签，即使定义表里有同文本定义也不算命中，
+    // 直接跳过切片（`"["×15000 + "]"×15000` 这类输入否则合计要做约 2.25 亿字符拷贝）。
+    const innerLength = textEnd - index - 1;
+    let inner: string | null = null;
+    const getInner = (): string => {
+      if (inner === null) inner = raw.slice(index + 1, textEnd);
+      return inner;
+    };
+    const hasInnerLabel = (): boolean =>
+      innerLength <= LINK_LABEL_MAX_LENGTH && linkLabels.has(normalizeLinkLabel(getInner()));
 
     if (after === "(") {
       const destEnd = findInlineDestinationEnd(raw, textEnd + 2, end, scan);
@@ -939,14 +952,18 @@ function collectLinkCandidates(
     } else if (after === "[") {
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
       if (labelEnd !== undefined) {
-        const label = labelEnd === textEnd + 2 ? inner : raw.slice(textEnd + 2, labelEnd);
-        if (linkLabels.has(normalizeLinkLabel(label))) {
-          consumedTo = labelEnd;
-          // 标签段整体归入本条引用式语法
-          labelRegions.push({ textEnd, consumedTo, owner: index });
+        const folded = labelEnd === textEnd + 2;
+        const labelLength = folded ? innerLength : labelEnd - textEnd - 2;
+        if (labelLength <= LINK_LABEL_MAX_LENGTH) {
+          const label = folded ? getInner() : raw.slice(textEnd + 2, labelEnd);
+          if (linkLabels.has(normalizeLinkLabel(label))) {
+            consumedTo = labelEnd;
+            // 标签段整体归入本条引用式语法
+            labelRegions.push({ textEnd, consumedTo, owner: index });
+          }
         }
       }
-    } else if (linkLabels.has(normalizeLinkLabel(inner))) {
+    } else if (hasInnerLabel()) {
       consumedTo = textEnd;
     }
 
@@ -957,10 +974,31 @@ function collectLinkCandidates(
         raw[index - 1] === "!" &&
         masks.drop[index - 1] === 0 &&
         masks.syntax[index - 1] === 0;
-      candidates.push({ start: index, textEnd, consumedTo, isImage, labelOwner: labelRegion?.owner });
+      candidates.push({ start: index, textEnd, consumedTo, isImage });
     }
     // 继续向内扫描：链接文本里可能还有语法
     index += 1;
+  }
+
+  // 第二遍：给落在某个标签段 `[textEnd+1, consumedTo]` 里的候选打 `labelOwner`。
+  // 区间必然嵌套或不相交，按 `textEnd` 升序推进 + 栈取「最内层仍生效」的那一个，
+  // 整体 O(k log k)；逐字符 `find` 在长文本 + 多标签下会退化成 O(n·k)。
+  if (labelRegions.length > 0 && candidates.length > 0) {
+    const regions = [...labelRegions].sort(
+      (a, b) => a.textEnd - b.textEnd || b.consumedTo - a.consumedTo,
+    );
+    const active: typeof regions = [];
+    let cursor = 0;
+    for (const candidate of [...candidates].sort((a, b) => a.start - b.start)) {
+      while (cursor < regions.length && regions[cursor].textEnd < candidate.start) {
+        active.push(regions[cursor]);
+        cursor += 1;
+      }
+      while (active.length > 0 && active[active.length - 1].consumedTo < candidate.start) {
+        active.pop();
+      }
+      if (active.length > 0) candidate.labelOwner = active[active.length - 1].owner;
+    }
   }
   return candidates;
 }
@@ -969,23 +1007,34 @@ function collectLinkCandidates(
  * 由内向外裁决「链接不能套链接」：链接文本里已经有一个成立的**链接**时，外层不再算链接
  * （CommonMark 不允许链接套链接，渲染器把外层当字面量：`[[文档](a.md)](u)` → `[文档](u)`）。
  * 图片可以套在链接里（`[![alt](img.png)](url)`），所以图片不屏蔽外层。
+ *
+ * 候选区间必然嵌套或不相交（来自括号配对表），所以按 `start` 升序过一遍栈即可：
+ * 弹出时结算该候选，成立的链接顺手把「内部已有链接」标到父候选上，整体 O(k)。
+ *
+ * 判定只看「文本区内有没有成立的链接」，不看它的目标区是否越出外层 `]`：
+ * `[[b](x](y))` 里内层 `[b](x](y)` 把外层的 `]` 吃掉，外层同样不成立（渲染器口径 `[b`）。
  */
 function resolveNestedLinks(candidates: LinkCandidate[]): LinkCandidate[] {
   const resolved: LinkCandidate[] = [];
-  for (const candidate of [...candidates].sort(
-    (a, b) => a.consumedTo - a.start - (b.consumedTo - b.start),
-  )) {
-    if (
-      !candidate.isImage &&
-      resolved.some(
-        (inner) =>
-          !inner.isImage && inner.start > candidate.start && inner.consumedTo <= candidate.textEnd,
-      )
-    ) {
-      continue;
+  const stack: Array<{ candidate: LinkCandidate; linksAtPush: number }> = [];
+  // 已成立的链接计数：入栈时记下当时的计数，出栈时若计数涨了就说明「内部有链接」。
+  // 这样一次计数就覆盖了任意深度的嵌套，不必往整条栈上打标记。
+  let acceptedLinks = 0;
+
+  const settle = (entry: { candidate: LinkCandidate; linksAtPush: number }): void => {
+    const hasInnerLink = acceptedLinks > entry.linksAtPush;
+    if (!entry.candidate.isImage && hasInnerLink) return;
+    resolved.push(entry.candidate);
+    if (!entry.candidate.isImage) acceptedLinks += 1;
+  };
+
+  for (const candidate of [...candidates].sort((a, b) => a.start - b.start)) {
+    while (stack.length > 0 && stack[stack.length - 1].candidate.textEnd < candidate.start) {
+      settle(stack.pop()!);
     }
-    resolved.push(candidate);
+    stack.push({ candidate, linksAtPush: acceptedLinks });
   }
+  while (stack.length > 0) settle(stack.pop()!);
   return resolved;
 }
 
@@ -1013,6 +1062,8 @@ function markLinkSyntax(
 ): void {
   const candidates = collectLinkCandidates(raw, masks, linkLabels, scan);
   if (candidates.length === 0) return;
+  // 链接语法区用差分数组累加，末尾一次前缀和写进 `linkSyntax`（整段都算语法区）。
+  const linkSyntaxDelta = new Int32Array(raw.length + 1);
 
   const resolvedPrimary = resolveNestedLinks(
     candidates.filter((candidate) => candidate.labelOwner === undefined),
@@ -1024,15 +1075,20 @@ function markLinkSyntax(
   );
   const resolved = resolveNestedLinks([...resolvedPrimary, ...orphanLabels]);
 
-  const accepted = resolved.filter(
-    (candidate) =>
-      !resolved.some(
-        (other) =>
-          other !== candidate &&
-          candidate.start > other.textEnd &&
-          candidate.start <= other.consumedTo,
-      ),
-  );
+  // 目标区过滤：`candidate.start` 只要落在**某个** `(textEnd, consumedTo]` 里就要丢掉。
+  // 「textEnd < start 的候选里 consumedTo 的最大值 ≥ start」与该条件等价，
+  // 于是按 textEnd 升序推一个指针、维护前缀最大值即可，O(k log k)。
+  const byTextEnd = [...resolved].sort((a, b) => a.textEnd - b.textEnd);
+  const accepted: LinkCandidate[] = [];
+  let cursor = 0;
+  let maxTailEnd = -1;
+  for (const candidate of [...resolved].sort((a, b) => a.start - b.start)) {
+    while (cursor < byTextEnd.length && byTextEnd[cursor].textEnd < candidate.start) {
+      maxTailEnd = Math.max(maxTailEnd, byTextEnd[cursor].consumedTo);
+      cursor += 1;
+    }
+    if (maxTailEnd < candidate.start) accepted.push(candidate);
+  }
 
   accepted.sort((a, b) => a.start - b.start);
   for (const candidate of accepted) {
@@ -1040,9 +1096,17 @@ function markLinkSyntax(
     masks.drop[candidate.start] = 1;
     masks.drop[candidate.textEnd] = 1;
     masks.drop.fill(1, candidate.textEnd + 1, candidate.consumedTo + 1);
-    // 记录整段链接语法：自动链接的扫描必须在这里收尾（不能把 `](官网)` 吞进 URL）
-    linkSyntax.fill(1, candidate.start, candidate.consumedTo + 1);
+    // 自动链接的扫描必须在整段链接语法处收尾（不能把 `](官网)` 吞进 URL，也不能把
+    // 链接文本里的 `\*` 当链接内容复活）。用差分数组记区间，最后统一前缀和：O(n + k)。
+    linkSyntaxDelta[candidate.start] += 1;
+    linkSyntaxDelta[candidate.consumedTo + 1] -= 1;
     linkTextRanges.push([candidate.start + 1, candidate.textEnd]);
+  }
+
+  let depth = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    depth += linkSyntaxDelta[i];
+    if (depth > 0) linkSyntax[i] = 1;
   }
 }
 

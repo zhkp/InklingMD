@@ -662,6 +662,21 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
   });
 
+  it("内层链接的目标区越出外层 `]` 时，外层同样不成立（#441 复核）", () => {
+    // 内层 `[b](x](y)` 把外层的 `]` 吃进自己的目标区：外层已不是完整链接，
+    // 按渲染器口径整体按字面量保留（旧实现只比文本区、会误判外层成立）。
+    const md = [
+      "# [[b](x](y))",
+      "# [见 [b](x](y) 说明]",
+      "# [[b](x](y)](u)",
+      "# [a [[b](c](d)) e]",
+    ].join("\n");
+    const expected = ["[b", "见 [b](x 说明]", "[b](x](u)", "[a [b e]"];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
   it("链接不能套链接：外层按字面量保留，图片套在链接里仍成立（PR #434 复审 3）", () => {
     const md = [
       "# [[文档](docs/a.md)](u)",
@@ -692,6 +707,41 @@ describe("Issue #382 outline inline text cleanup", () => {
     expect(sidebar.map(({ text: value }) => value)).toEqual([text]);
     expect(exported.map(({ text: value }) => value)).toEqual([text]);
     expect(elapsed).toBeLessThan(50);
+  });
+
+  it("链接密集/深嵌套标题按单趟裁决，不退化为 O(n²)（#441）", () => {
+    // 候选裁决与目标区过滤曾对每个候选全量扫一遍已成立列表，1.5 万个兄弟链接要 2.2s；
+    // 现在改成栈 + 滑动窗口，同为 O(k)。
+    const cases: Array<[string, string]> = [
+      ["[a](b)".repeat(15000), "a".repeat(15000)],
+      [`${"[".repeat(15000)}${"]".repeat(15000)}`, `${"[".repeat(15000)}${"]".repeat(15000)}`],
+    ];
+
+    for (const [text, expected] of cases) {
+      const started = performance.now();
+      const sidebar = extractMarkdownOutline(`# ${text}`);
+      const exported = parseOutline(`# ${text}`);
+      const elapsed = performance.now() - started;
+
+      expect(sidebar.map(({ text: value }) => value)).toEqual([expected]);
+      expect(exported.map(({ text: value }) => value)).toEqual([expected]);
+      expect(elapsed).toBeLessThan(500);
+    }
+  });
+
+  it("深嵌套折叠引用 `[text][]` 不逐层整段切片，保持单趟规模（#441 复核）", () => {
+    // 折叠引用的标签就是文本区本身，对外层 `[` 直接整段切片是 O(k²)：
+    // 1.5 万层（约 60k 字符）旧实现实测 636ms 且随层数翻倍约 ×2～3；
+    // 超过 999 字符的文本不是合法引用标签，应按上限跳过切片。
+    const text = `${"[".repeat(15000)}x${"][]".repeat(15000)}`;
+    const started = performance.now();
+    const sidebar = extractMarkdownOutline(`# ${text}`);
+    const exported = parseOutline(`# ${text}`);
+    const elapsed = performance.now() - started;
+
+    expect(sidebar.map(({ text: value }) => value)).toEqual([text]);
+    expect(exported.map(({ text: value }) => value)).toEqual([text]);
+    expect(elapsed).toBeLessThan(500);
   });
 
   it("大量未闭合开括号/链接前缀按单趟扫描，不重复扫描后缀", () => {
@@ -749,6 +799,22 @@ describe("Issue #382 outline inline text cleanup", () => {
       "[undefined]",
       "[inFence]",
     ];
+
+    expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
+    expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+
+  it("引用标签超过 999 字符时不脱壳：短式 / 显式 / 折叠三种形态一致（#441 复核）", () => {
+    // CommonMark 引用标签上限 999 字符：超长标签即使定义存在也不算链接，整段按字面量保留。
+    const label = "a".repeat(1000);
+    const md = [
+      `# [${label}]`,
+      `# [t][${label}]`,
+      `# [${label}][]`,
+      "",
+      `[${label}]: /u`,
+    ].join("\n");
+    const expected = [`[${label}]`, `[t][${label}]`, `[${label}][]`];
 
     expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
