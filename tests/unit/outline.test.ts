@@ -3,6 +3,7 @@
 // 和 findActiveHeadingIndex（二分查找定位当前激活标题）
 
 import { describe, it, expect } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   parseOutline,
   extractMarkdownOutline,
@@ -818,6 +819,122 @@ describe("Issue #382 outline inline text cleanup", () => {
 
     expect(extractMarkdownOutline(md).map(({ text }) => text)).toEqual(expected);
     expect(parseOutline(md).map(({ text }) => text)).toEqual(expected);
+  });
+});
+
+describe("Issue #443：未完成行内目标回落引用式（mdast oracle）", () => {
+  type MdastNode = {
+    type: string;
+    value?: string;
+    alt?: string | null;
+    children?: MdastNode[];
+  };
+
+  // 渲染口径 oracle：用 mdast（CommonMark）现场取各标题的可见文本，
+  // 图片按 alt、链接按文本。钉住用例的期望值必须与它一致。
+  function mdastHeadingTexts(md: string): string[] {
+    const collect = (node: MdastNode): string => {
+      if (node.type === "image" || node.type === "imageReference") {
+        return node.alt ?? "";
+      }
+      if (typeof node.value === "string") return node.value;
+      return (node.children ?? []).map(collect).join("");
+    };
+    const texts: string[] = [];
+    const walk = (node: MdastNode): void => {
+      if (node.type === "heading") {
+        texts.push((node.children ?? []).map(collect).join(""));
+        return;
+      }
+      for (const child of node.children ?? []) walk(child);
+    };
+    walk(fromMarkdown(md) as unknown as MdastNode);
+    return texts;
+  }
+
+  function expectBothPaths(md: string, expected: string[]): void {
+    const sidebar = extractMarkdownOutline(md).map(({ text }) => text);
+    const exported = parseOutline(md).map(({ text }) => text);
+
+    expect(mdastHeadingTexts(md)).toEqual(expected);
+    expect(sidebar).toEqual(expected);
+    expect(exported).toEqual(expected);
+  }
+
+  it("`](` 行内目标解析失败时回落短式引用（issue 表格 + 相邻形态）", () => {
+    const md = [
+      "# [x](", // 目标未完成
+      "# [x]( ", // 目标只有空白
+      "# [x](u", // 目标未闭合
+      "# a[x](", // 前缀文本 + 未完成目标
+      "# [x](()", // 成对括号吃掉收尾 `)`
+      "# ![x](", // 图片 alt 口径
+      "# [x](u v)", // 裸目标含空白
+      '# [x](u "t"', // title 未闭合
+      "# [x](<", // 尖括号目标未闭合
+      "# [x](<a b>", // 尖括号目标带空白（无效）
+      "# [x](u [y]", // 失败点之后的独立短式引用照常成立
+      "# [x]()", // 有效空目标优先，不被回落覆盖
+      "# [see [x]( note](u)", // 内层回落后外层按「链接套链接」被拒
+      "# [x\\*y](", // 转义标点标签
+      "# [[x](u", // 外层 `[` 未配对
+      "# [x](u)[y](", // 有效行内链接之后的失败回落
+      "# [X](", // 标签大小写不敏感
+      "# *[x](u*", // 回落后强调仍正常配对
+      "# [a]([x](", // 外层失败 + 内层失败都回落
+      "# ![a [x](](u)", // 图片 alt 内的短式引用
+      "",
+      "[x]: /x",
+      "[y]: /y",
+      "[a]: /a",
+      "[x\\*y]: /u",
+    ].join("\n");
+    const expected = [
+      "x(",
+      "x(",
+      "x(u",
+      "ax(",
+      "x(()",
+      "x(",
+      "x(u v)",
+      'x(u "t"',
+      "x(<",
+      "x(<a b>",
+      "x(u y",
+      "x",
+      "[see x( note](u)",
+      "x*y(",
+      "[x(u",
+      "xy(",
+      "X(",
+      "x(u",
+      "a(x(",
+      "a x(",
+    ];
+
+    expectBothPaths(md, expected);
+  });
+
+  it("显式 `[label]` 未命中定义时不回落短式（与渲染器一致）", () => {
+    const md = [
+      "# [x][nope]", // 显式标签未定义：整体字面量，不退回短式 `[x]`
+      "# [x][", // 后半段标签未闭合
+      "# [x][ ]", // 标签只有空白
+      "# [x][]", // 折叠引用仍按文本标签成立
+      "# ![x][nope]",
+      "",
+      "[x]: /x",
+    ].join("\n");
+    const expected = ["[x][nope]", "[x][", "[x][ ]", "x", "![x][nope]"];
+
+    expectBothPaths(md, expected);
+  });
+
+  it("文档没有对应定义时整段仍是字面量（缺口只在定义存在时）", () => {
+    const md = ["# [x](", "# [x](u", "# [x](()", "# ![x](", "# [x](u [y]"].join("\n");
+    const expected = ["[x](", "[x](u", "[x](()", "![x](", "[x](u [y]"];
+
+    expectBothPaths(md, expected);
   });
 });
 
