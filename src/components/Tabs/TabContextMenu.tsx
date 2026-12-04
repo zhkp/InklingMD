@@ -10,6 +10,7 @@ import { askConfirmation, showMessage } from "../../lib/dialogs";
 import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { baseName } from "../../lib/path-utils";
+import { closeTabWithConfirm } from "../../lib/close-tab";
 import "./TabContextMenu.css";
 
 interface TabContextMenuProps {
@@ -22,7 +23,6 @@ interface TabContextMenuProps {
 }
 
 export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
-  const closeTab = useWorkspace((s) => s.closeTab);
   const closeOthers = useWorkspace((s) => s.closeOthers);
   const closeToRight = useWorkspace((s) => s.closeToRight);
   const closeAll = useWorkspace((s) => s.closeAll);
@@ -59,17 +59,9 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
     return useWorkspace.getState().openTabs;
   };
 
-  /** 关闭单个，未保存时确认 */
+  /** 关闭单个：未保存时进入「保存 / 丢弃 / 取消 + 可选保留副本」决策 */
   const handleClose = async (t: OpenTab) => {
-    const fresh = freshTabs([t.path]).find((x) => x.path === t.path) ?? t;
-    if (fresh.dirty) {
-      const ok = await askConfirmation(
-        `「${baseName(fresh.path)}」有未保存的修改，确定关闭吗？`,
-        { title: "未保存修改确认", kind: "warning" },
-      );
-      if (!ok) return;
-    }
-    closeTab(fresh.path);
+    await closeTabWithConfirm(t.path);
     onClose();
   };
 

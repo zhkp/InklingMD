@@ -178,8 +178,12 @@ export interface TabsSlice {
     filePath: string,
     options?: { interactive?: boolean; markBackgroundConflict?: boolean },
   ) => Promise<void>;
-  /** 关闭标签页（若关闭的是活跃 tab，自动激活相邻 tab） */
-  closeTab: (filePath: string) => void;
+  /**
+   * 关闭标签页（若关闭的是活跃 tab，自动激活相邻 tab）。
+   *
+   * `keepDraft`：保留刚写好的 `pinned` 副本，不清草稿（#409 §7.2 close-keep-draft）。
+   */
+  closeTab: (filePath: string, options?: { keepDraft?: boolean }) => void;
   /** 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责） */
   closeOthers: (keepPath: string) => void;
   /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身） */
@@ -1019,14 +1023,16 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       void get().verifyTabOnDisk(filePath);
     },
 
-    closeTab: (filePath) => {
+    closeTab: (filePath, options) => {
       // 只 flush 被关闭的文档：其他 tab（含分屏）的待发编辑与本次关闭无关
       flushMarkdownPublishersForPath(filePath);
       const { openTabs, activeTabPath } = get();
       const idx = openTabs.findIndex((t) => t.path === filePath);
       if (idx === -1) return;
-      // #365：关闭即清掉草稿（用户已明确不要这个 tab）
-      void clearDraft(filePath);
+      // #365：关闭即清掉草稿（用户已明确不要这个 tab）；
+      // #409 §7.2：`keepDraft` 是「关闭但保留副本」——副本刚由 keepDraftOnClose 写好，
+      // 这里再删就把用户刚要求的副本删了。
+      if (!options?.keepDraft) void clearDraft(filePath);
       // #364：关闭即移除订阅键条目（否则 pathRevs 只增不减）
       dropPathRev(filePath);
       const nextTabs = openTabs.filter((t) => t.path !== filePath);
@@ -1802,7 +1808,11 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
         // 或回执不可信时不删：那份草稿是这段新输入唯一的崩溃副本
         const savedTabNow = get().openTabs.find((t) => t.path === savePath);
         if (!savedTabNow?.dirty && !receiptUntrusted) {
-          await clearDraft(activeTabPath);
+          // 内容已安全落盘：连 pinned 保留副本也一起清（它只剩旧内容）
+          await clearDraft(activeTabPath, { force: true });
+          // 另存为 / 未命名转正：目标路径上若还留着旧的 pinned 副本，
+          // 它记的是被这次保存覆盖掉的内容，不清掉下次启动会提示一份过期副本
+          if (pathChanged) await clearDraft(savePath, { force: true });
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);

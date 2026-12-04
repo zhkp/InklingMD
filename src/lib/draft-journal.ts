@@ -118,6 +118,19 @@ export function __setDraftMaxBytes(next: number | null): void {
   oversizeNotified.clear();
 }
 
+/**
+ * 草稿在恢复面板里的标题：未命名 tab 用「未命名 N」（与标签栏同一口径），
+ * 否则取文件名。所有写盘路径（防抖 / flush / 关闭保留）共用，避免同一份内容
+ * 在不同来源的副本里显示成 `untitled-1`。
+ */
+export function draftTitle(tab: { path: string; isUntitled: boolean }): string {
+  if (tab.isUntitled) {
+    const n = /(\d+)$/.exec(tab.path)?.[1];
+    return n ? `未命名 ${n}` : "未命名";
+  }
+  return tab.path.split(/[\\/]/).pop() ?? tab.path;
+}
+
 export interface DraftFile {
   version: 1;
   draftId: string;
@@ -178,8 +191,9 @@ const timers = new Map<string, number>();
 /**
  * 单测注入点：默认走 Tauri IPC，测试里可以替换成内存实现。
  *
- * 这里**不放读取**：草稿读取由 `session-recovery` 的 `defaultIo.readTextFile` 走
- * `read_recovery_file`（12MB + 恢复区守卫）；本模块只负责写 / 清。
+ * 本模块只负责写 / 清；`readFile` 仅用于判断「盘上这份是不是用户显式保留的副本」
+ * （pinned），不承担恢复面板的草稿读取——那由 `session-recovery` 的
+ * `defaultIo.readTextFile` 走 `read_recovery_file`（12MB + 恢复区守卫）。
  */
 export interface JournalIo {
   writeTextFile(
@@ -189,6 +203,12 @@ export interface JournalIo {
   ): Promise<void>;
   appDataDir(): Promise<string>;
   removeFile(path: string): Promise<void>;
+  /**
+   * 读回草稿（只为判断 `pinned`：清理时不能误删用户显式保留的副本）。
+   *
+   * 可选：只有测试会替换 IO，未提供时按「没有 pinned 标记」处理（生产实现一定有）。
+   */
+  readFile?(path: string): Promise<string>;
 }
 
 const defaultIo: JournalIo = {
@@ -208,7 +228,16 @@ const defaultIo: JournalIo = {
     // 写错只会静默失败，草稿永远删不掉
     await invoke("delete_path", { path });
   },
+  async readFile(path) {
+    const { readRecoveryFile } = await import("./fs");
+    return readRecoveryFile(path);
+  },
 };
+
+/** 本次会话里被显式保留（pinned）的 path：普通写盘不得把它降级回 false */
+const pinnedPaths = new Set<string>();
+/** 已经读过盘上 pinned 标记的 path（每个会话只多付一次读） */
+const pinnedChecked = new Set<string>();
 
 let io: JournalIo = defaultIo;
 
@@ -219,6 +248,8 @@ export function __setJournalIo(next: JournalIo | null): void {
   lastDraftWriteOutcome.clear();
   lastDraftWriteOk.clear();
   oversizeNotified.clear();
+  pinnedPaths.clear();
+  pinnedChecked.clear();
   quotaSaturated = false;
   onDiskDraftFiles = null;
   quotaSaturatedNotified.clear();
@@ -283,7 +314,7 @@ export function scheduleDraft(tab: {
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
 export async function writeDraftNow(
   tab: { path: string; isUntitled: boolean; title?: string; content: string },
-  options: { durability?: "sync" | "none" } = {},
+  options: { durability?: "sync" | "none"; pinned?: boolean } = {},
 ): Promise<boolean> {
   if (!isTauri()) return false;
   // 快路径：UTF-8 字节数恒 ≥ UTF-16 字符数，字符数已经超上限就不必真的序列化
@@ -294,15 +325,30 @@ export async function writeDraftNow(
     // 放进 try 内，让这种路径只表现为「这条草稿没写成」，而不是让 flushAllDrafts 整体 reject。
     const key = draftFileKey(tab.path);
     const now = Date.now();
+    // 盘上那份若是用户显式保留的副本，普通写盘不能把它降级回 pinned:false——
+    // 否则一次 1.2s 防抖写就会让它重新受 TTL / 32MB 淘汰支配。每个会话每条 path 只读一次。
+    let pinned = options.pinned ?? pinnedPaths.has(tab.path);
+    if (!pinned && !pinnedChecked.has(tab.path)) {
+      const found = await isDraftPinned(tab.path);
+      if (found === true) {
+        pinned = true;
+        pinnedPaths.add(tab.path);
+        pinnedChecked.add(tab.path);
+      } else if (found === false) {
+        pinnedChecked.add(tab.path);
+      }
+      // found === null（这次没读到）：不入「已检查」，下一次写还要再确认
+    }
     const draft: DraftFile = {
       version: 1,
       draftId: key,
       sessionId,
       tabPath: tab.path,
       isUntitled: tab.isUntitled,
-      title: tab.title ?? tab.path.split(/[\\/]/).pop() ?? tab.path,
+      title: tab.title ?? draftTitle(tab),
       content: tab.content,
-      pinned: false,
+      // #409 §7.2：关闭时显式保留的副本要打上 pinned —— TTL 清理与 32MB 淘汰都豁免它
+      pinned,
       updatedAt: now,
     };
     const payload = JSON.stringify(draft);
@@ -368,13 +414,49 @@ function rejectQuotaSaturated(tabPath: string): false {
   return false;
 }
 
-/** 保存成功 / 关闭 tab / 重载磁盘：删掉对应草稿 */
-export async function clearDraft(tabPath: string): Promise<void> {
+/**
+ * 盘上这份草稿是否被用户显式保留（pinned）。
+ *
+ * 三态：`true` / `false` / `null`（读不出来）。调用方必须区分「确认没写过」与
+ * 「这次没读到」——后者不能当成「没有副本」，否则一次瞬时 IO 失败就能把
+ * pinned 副本降级或删掉。
+ */
+async function isDraftPinned(tabPath: string): Promise<boolean | null> {
+  if (!io.readFile) return null;
+  try {
+    const dir = await recoveryDir();
+    const raw = await io.readFile(draftPath(dir, tabPath));
+    const parsed = JSON.parse(raw) as { pinned?: unknown };
+    return parsed?.pinned === true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 删掉对应草稿（保存成功 / 关闭 tab / 重载磁盘 / 正常退出）。
+ *
+ * `force`：内容已经安全落盘（保存成功），副本确实没有价值了，pinned 也一并清。
+ * 不传时 **pinned 副本会被跳过**——它是用户关闭时明确要求保留的内容，
+ * 「正常退出清掉已保存 tab 的草稿」不能顺手把别人要留的副本删了。
+ */
+export async function clearDraft(
+  tabPath: string,
+  options: { force?: boolean } = {},
+): Promise<void> {
   if (!isTauri()) return;
   const timer = timers.get(tabPath);
   if (timer !== undefined) {
     window.clearTimeout(timer);
     timers.delete(tabPath);
+  }
+  if (
+    !options.force &&
+    (pinnedPaths.has(tabPath) ||
+      (!pinnedChecked.has(tabPath) && (await isDraftPinned(tabPath)) === true))
+  ) {
+    // 保留副本只有「保存成功」或用户在恢复面板显式丢弃才能清
+    return;
   }
   if (!journaled.has(tabPath)) {
     // 超限 / 饱和路径从未写成功过：journaled 里没有它，但提示历史仍要清——否则关掉重开
@@ -395,9 +477,37 @@ export async function clearDraft(tabPath: string): Promise<void> {
     // 副本确实删掉了才重置提示历史：删失败时盘上还留着旧副本，不能假装「没有副本」
     oversizeNotified.delete(tabPath);
     quotaSaturatedNotified.delete(tabPath);
+    // 副本真的没了：pinned 追踪同步清掉，重开同一路径时按「没有保留副本」处理
+    pinnedPaths.delete(tabPath);
+    pinnedChecked.delete(tabPath);
   } catch {
     // 删不掉就留着：启动时的清理器（PR-5b）会按 TTL 处理
   }
+}
+
+/**
+ * 关闭标签页但保留副本（#409 §7.2 `close-keep-draft`）。
+ *
+ * 顺序：先取消该 path 的防抖写（否则 1.2s 后一次普通写会把 `pinned` 覆盖回 false），
+ * 再**同步落盘**并打上 `pinned`。返回是否真的写成功——失败时调用方不能关 tab，
+ * 不能承诺一个没落盘的副本。
+ */
+export async function keepDraftOnClose(tab: {
+  path: string;
+  isUntitled: boolean;
+  title?: string;
+  content: string;
+}): Promise<boolean> {
+  // 浏览器 / 预览环境没有文件型草稿通道：没有副本可留，也不该因此挡住关闭
+  if (!isTauri()) return true;
+  const timer = timers.get(tab.path);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    timers.delete(tab.path);
+  }
+  const ok = await writeDraftNow(tab, { durability: "sync", pinned: true });
+  if (ok) pinnedPaths.add(tab.path);
+  return ok;
 }
 
 /** 取消所有已排队的草稿写入（退出前先调，避免同一次输入写两遍） */

@@ -89,12 +89,20 @@ export function useStartupRecovery(): void {
             .slice(0, 5)
             .map((d) => `· ${d.title}`)
             .join("\n");
+          // 全是「关闭时显式保留」的副本：不能再说「上次未正常退出」——
+          // 那是完全正常的退出，用户只是要求留一份内容。
+          const pinnedOnly = drafts.every((d) => d.pinned);
+          const intro = pinnedOnly
+            ? `有 ${drafts.length} 份你关闭时保留的恢复副本：`
+            : `上次未正常退出，发现 ${drafts.length} 份未保存内容：`;
           choice = await message(
-            `上次未正常退出，发现 ${drafts.length} 份未保存内容：\n${files}${
-              drafts.length > 5 ? "\n…" : ""
-            }\n\n恢复会把这些内容作为「未保存」标签打开，不会直接写盘。`,
+            `${intro}\n${files}${drafts.length > 5 ? "\n…" : ""}\n\n${
+              pinnedOnly
+                ? "恢复会把内容作为「未保存」标签打开；丢弃会永久移除这些保留副本。"
+                : "恢复会把这些内容作为「未保存」标签打开，不会直接写盘。"
+            }`,
             {
-              title: "恢复未保存内容",
+              title: pinnedOnly ? "保留的恢复副本" : "恢复未保存内容",
               kind: "warning",
               buttons: { yes: RECOVER, no: DISCARD, cancel: LATER },
             },

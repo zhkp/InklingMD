@@ -218,6 +218,18 @@ describe("#365 崩溃检测", () => {
     expect(await findRecoverableDrafts()).toEqual([]);
   });
 
+  it("正常退出也返回 pinned 副本（关闭时显式保留的内容不能消失）", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    seedDraft("/w/kept.md", { content: "留一份", pinned: true });
+    // 同目录下还有一份非 pinned 的崩溃残留：正常退出后不该再打扰用户
+    seedDraft("/w/crash.md", { content: "旧的" });
+
+    const drafts = await findRecoverableDrafts();
+
+    expect(drafts.map((d) => d.tabPath)).toEqual(["/w/kept.md"]);
+    expect(drafts[0].pinned).toBe(true);
+  });
+
   it("上次非正常退出 → 返回草稿（含正文与 title），按 updatedAt 倒序", async () => {
     files.set(SESSION, JSON.stringify({ version: 1, cleanExit: false }));
     seedDraft("/w/old.md", { content: "旧", updatedAt: 1_000 });

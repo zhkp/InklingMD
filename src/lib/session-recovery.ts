@@ -472,16 +472,22 @@ export async function listDrafts(): Promise<RecoverableDraft[]> {
 /**
  * 找出「值得提示恢复」的草稿。
  *
- * 上次正常退出（`cleanExit === true`）→ 返回空：正常退出时草稿已被 markCleanExit 清掉，
- * 残留的只可能是删除失败的，不应该拿它打扰用户。
+ * 上次正常退出（`cleanExit === true`）→ 只返回 `pinned` 副本：正常退出时草稿已被
+ * markCleanExit 清掉，残留的崩溃副本只可能是删除失败的，不该拿它打扰用户；
+ * 但「关闭时显式保留」的副本必须一直可见（#409 §7.2），否则用户关掉 tab 后
+ * 重启就再也找不到自己要求保留的内容。
  */
 export async function findRecoverableDrafts(
   previousMarker?: SessionMarker | null,
 ): Promise<RecoverableDraft[]> {
   // 传进来就用它（启动流程里 `beginSession()` 已经把标记覆盖成 false 了）
   const marker = previousMarker ?? (await readSessionMarker());
-  if (marker?.cleanExit !== false) return [];
-  return listDrafts();
+  const drafts = await listDrafts();
+  // 上次正常退出：崩溃副本已被清掉，残留的只可能是删除失败的，不该拿它打扰用户；
+  // 但「关闭时显式保留」的 pinned 副本必须一直可见（#409 §7.2），
+  // 否则用户关掉 tab 后重启就再也找不到自己要求保留的内容。
+  if (marker?.cleanExit !== false) return drafts.filter((draft) => draft.pinned);
+  return drafts;
 }
 
 export async function discardDrafts(drafts: RecoverableDraft[]): Promise<number> {

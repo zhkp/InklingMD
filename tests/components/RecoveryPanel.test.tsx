@@ -6,7 +6,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { RecoveryPanel } from "../../src/components/Recovery/RecoveryPanel";
 import type { RecoverableDraft } from "../../src/lib/session-recovery";
 
-function draft(tabPath: string, content: string, updatedAt = Date.now()): RecoverableDraft {
+function draft(
+  tabPath: string,
+  content: string,
+  updatedAt = Date.now(),
+  pinned = false,
+): RecoverableDraft {
   return {
     draftId: tabPath,
     sessionId: "s1",
@@ -14,7 +19,7 @@ function draft(tabPath: string, content: string, updatedAt = Date.now()): Recove
     isUntitled: false,
     title: tabPath.split("/").pop() ?? tabPath,
     content,
-    pinned: false,
+    pinned,
     updatedAt,
   };
 }
@@ -88,5 +93,21 @@ describe("RecoveryPanel", () => {
 
     expect((screen.getByText("恢复选中") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText("丢弃选中") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("保留的副本与崩溃残留分成两组（后者会过期，前者不会）", () => {
+    render(
+      <RecoveryPanel
+        drafts={[draft("/w/kept.md", "保留", 1, true), draft("/w/crash.md", "崩溃", 2, false)]}
+        onRestore={vi.fn()}
+        onDiscard={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("保留的副本（1）")).toBeTruthy();
+    expect(screen.getByText("崩溃残留（1）")).toBeTruthy();
+    expect(screen.getByText("kept.md")).toBeTruthy();
+    expect(screen.getByText("crash.md")).toBeTruthy();
   });
 });

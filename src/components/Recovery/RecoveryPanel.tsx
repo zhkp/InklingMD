@@ -46,6 +46,28 @@ export function RecoveryPanel({
     [drafts, checked],
   );
 
+  // #409 §7.2：关闭时显式保留的副本单独成组——它们不会因 7 天 TTL 或 32MB 配额被清掉，
+  // 与「崩溃残留」是两种语义，混在一起用户会以为它们也会自动消失。
+  const pinnedDrafts = useMemo(() => drafts.filter((d) => d.pinned), [drafts]);
+  const crashDrafts = useMemo(() => drafts.filter((d) => !d.pinned), [drafts]);
+
+  const renderDraft = (draft: RecoverableDraft) => (
+    <label className="settings-row" key={draft.tabPath}>
+      <div className="settings-label">
+        <span className="settings-name">{draft.title || draft.tabPath}</span>
+        <span className="settings-desc">
+          {fmtTime(draft.updatedAt)} · {fmtSize(draft.content)} · {draft.tabPath}
+        </span>
+      </div>
+      <input
+        type="checkbox"
+        className="settings-toggle"
+        checked={checked.has(draft.tabPath)}
+        onChange={() => toggle(draft.tabPath)}
+      />
+    </label>
+  );
+
   const toggle = (path: string) => {
     setChecked((prev) => {
       const next = new Set(prev);
@@ -97,22 +119,32 @@ export function RecoveryPanel({
                 </button>
               </div>
 
-              {drafts.map((draft) => (
-                <label className="settings-row" key={draft.tabPath}>
-                  <div className="settings-label">
-                    <span className="settings-name">{draft.title || draft.tabPath}</span>
-                    <span className="settings-desc">
-                      {fmtTime(draft.updatedAt)} · {fmtSize(draft.content)} · {draft.tabPath}
-                    </span>
+              {pinnedDrafts.length > 0 && (
+                <>
+                  <div className="settings-row">
+                    <div className="settings-label">
+                      <span className="settings-name">保留的副本（{pinnedDrafts.length}）</span>
+                      <span className="settings-desc">
+                        关闭标签页时选择「保留副本」留下，不会因超期或空间不足被自动清理。
+                      </span>
+                    </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    className="settings-toggle"
-                    checked={checked.has(draft.tabPath)}
-                    onChange={() => toggle(draft.tabPath)}
-                  />
-                </label>
-              ))}
+                  {pinnedDrafts.map(renderDraft)}
+                </>
+              )}
+              {crashDrafts.length > 0 && (
+                <>
+                  <div className="settings-row">
+                    <div className="settings-label">
+                      <span className="settings-name">崩溃残留（{crashDrafts.length}）</span>
+                      <span className="settings-desc">
+                        上次非正常退出留下的副本，已处理且超过 7 天的会被清理。
+                      </span>
+                    </div>
+                  </div>
+                  {crashDrafts.map(renderDraft)}
+                </>
+              )}
 
               <div className="settings-row">
                 <div className="settings-label">
