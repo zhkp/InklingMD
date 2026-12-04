@@ -949,6 +949,9 @@ function collectLinkCandidates(
     if (after === "(") {
       const destEnd = findInlineDestinationEnd(raw, textEnd + 2, end, scan);
       if (destEnd >= 0) consumedTo = destEnd;
+      // 行内目标解析失败不使开括号失效：`](` 未完成时 `[x]` 仍可回落短式引用
+      // （CommonMark `[foo](not a link)` + `[foo]: /url` → 链接 `foo` + 字面量 `(not a link)`）。
+      else if (hasInnerLabel()) consumedTo = textEnd;
     } else if (after === "[") {
       const labelEnd = scan.bracketPairs.get(textEnd + 1);
       if (labelEnd !== undefined) {
