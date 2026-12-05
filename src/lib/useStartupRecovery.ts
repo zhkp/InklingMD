@@ -26,6 +26,7 @@ import {
   findRecoverableDrafts,
   markDraftsHandled,
 } from "./session-recovery";
+import { getNewWindowFilePath } from "./newWindow";
 
 export const RECOVER = "恢复";
 export const DISCARD = "丢弃";
@@ -49,6 +50,10 @@ async function reportPortableMigration(migration: PortableMigration): Promise<vo
 export function useStartupRecovery(): void {
   useEffect(() => {
     if (!isTauri()) return;
+    // 「在新窗口打开」派生的窗口不弹全局恢复提示：它的 label 每次都不同，而弹窗会列出
+    // 并允许丢弃其它窗口的保留副本——一次误点就删掉主窗口要留的内容。
+    // 会话标记仍要写、清理仍要做，只是不展示/不处理跨窗口副本。
+    const derivedWindow = getNewWindowFilePath() !== null;
     let cancelled = false;
     /** 本次被恢复的 path：TTL 清理要放过它们 */
     const restored: string[] = [];
@@ -78,7 +83,7 @@ export function useStartupRecovery(): void {
       });
       if (migration) await reportPortableMigration(migration);
 
-      const drafts = await findRecoverableDrafts(previous);
+      const drafts = derivedWindow ? [] : await findRecoverableDrafts(previous);
       if (cancelled) return;
 
       if (drafts.length > 0) {

@@ -33,16 +33,19 @@ export function RecoveryPanel({
   onClose: () => void;
 }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  // 选择键必须带 windowLabel：同一 path 在两个窗口各保留一份副本时，只按 tabPath
+  // 会让两行联动（勾一个等于勾另一个），丢弃时把两份内容一起删掉。
+  const keyOf = (draft: RecoverableDraft) => `${draft.windowLabel ?? ""}\u0000${draft.tabPath}`;
   // 草稿列表刷新后，把已不在列表里的选择剔掉（避免「恢复」到已删除的条目）
   useEffect(() => {
     setChecked((prev) => {
-      const alive = new Set(drafts.map((d) => d.tabPath));
-      return new Set([...prev].filter((path) => alive.has(path)));
+      const alive = new Set(drafts.map(keyOf));
+      return new Set([...prev].filter((key) => alive.has(key)));
     });
   }, [drafts]);
 
   const selected = useMemo(
-    () => drafts.filter((d) => checked.has(d.tabPath)),
+    () => drafts.filter((d) => checked.has(keyOf(d))),
     [drafts, checked],
   );
 
@@ -52,7 +55,7 @@ export function RecoveryPanel({
   const crashDrafts = useMemo(() => drafts.filter((d) => !d.pinned), [drafts]);
 
   const renderDraft = (draft: RecoverableDraft) => (
-    <label className="settings-row" key={draft.tabPath}>
+    <label className="settings-row" key={keyOf(draft)}>
       <div className="settings-label">
         <span className="settings-name">{draft.title || draft.tabPath}</span>
         <span className="settings-desc">
@@ -62,17 +65,17 @@ export function RecoveryPanel({
       <input
         type="checkbox"
         className="settings-toggle"
-        checked={checked.has(draft.tabPath)}
-        onChange={() => toggle(draft.tabPath)}
+        checked={checked.has(keyOf(draft))}
+        onChange={() => toggle(keyOf(draft))}
       />
     </label>
   );
 
-  const toggle = (path: string) => {
+  const toggle = (key: string) => {
     setChecked((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -111,7 +114,7 @@ export function RecoveryPanel({
                     setChecked(
                       checked.size === drafts.length
                         ? new Set()
-                        : new Set(drafts.map((d) => d.tabPath)),
+                        : new Set(drafts.map(keyOf)),
                     )
                   }
                 >

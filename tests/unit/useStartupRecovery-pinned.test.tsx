@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   markDraftsHandled: vi.fn(async () => {}),
   message: vi.fn(async (..._args: unknown[]) => "稍后"),
   takePortableMigration: vi.fn(async () => null),
+  newWindowPath: vi.fn((): string | null => null),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
@@ -30,6 +31,9 @@ vi.mock("../../src/lib/session-recovery", () => ({
 vi.mock("../../src/lib/appDataRoot", () => ({
   portableMigrationMessage: () => ({ text: "", kind: "info" }),
   takePortableMigration: mocks.takePortableMigration,
+}));
+vi.mock("../../src/lib/newWindow", () => ({
+  getNewWindowFilePath: mocks.newWindowPath,
 }));
 
 import { useStartupRecovery } from "../../src/lib/useStartupRecovery";
@@ -50,6 +54,8 @@ function draft(title: string, pinned: boolean) {
 beforeEach(() => {
   mocks.message.mockClear().mockResolvedValue("稍后");
   mocks.findRecoverableDrafts.mockReset().mockResolvedValue([]);
+  mocks.beginSession.mockClear();
+  mocks.newWindowPath.mockReset().mockReturnValue(null);
 });
 
 describe("#409 启动恢复弹窗文案", () => {
@@ -62,6 +68,17 @@ describe("#409 启动恢复弹窗文案", () => {
     expect(String(text)).toContain("保留的恢复副本");
     expect(String(text)).not.toContain("未正常退出");
     expect((options as { title?: string }).title).toBe("保留的恢复副本");
+  });
+
+  it("「在新窗口打开」派生的窗口不弹恢复提示（不能让它列/丢主窗口的副本）", async () => {
+    mocks.newWindowPath.mockReturnValue("/w/opened.md");
+    mocks.findRecoverableDrafts.mockResolvedValue([draft("kept.md", true)]);
+    renderHook(() => useStartupRecovery());
+
+    // 会话标记照写（该窗口仍要有崩溃检测），但绝不弹全局恢复弹窗
+    await waitFor(() => expect(mocks.beginSession).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.cleanupExpiredDrafts).toHaveBeenCalled());
+    expect(mocks.message).not.toHaveBeenCalled();
   });
 
   it("混合场景仍按崩溃口径提示（并列出保留副本）", async () => {

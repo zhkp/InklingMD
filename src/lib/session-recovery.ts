@@ -462,7 +462,10 @@ async function listDraftsDetailed(
         console.warn("[recovery] 草稿缺少 sessionId，无法归属会话，本次枚举不可信:", name);
       }
       out.push({
-        draftId: parsed.draftId ?? name.replace(/\.json$/, ""),
+        // 文件名就是唯一身份：未命名 tab 的键带随机后缀，与 `tabPath` 不一致，
+        // 以文件内 `draftId` 为准也可能被旧数据写坏（历史测试 / 手工副本），
+        // 而枚举到的文件名一定是真实可删的那一个。
+        draftId: name.replace(/\.json$/, ""),
         sessionId,
         tabPath: parsed.tabPath,
         isUntitled: !!parsed.isUntitled,
@@ -566,7 +569,9 @@ export async function discardDrafts(drafts: RecoverableDraft[]): Promise<number>
         ? pathsForLabel(base, draft.windowLabel).drafts
         : ownDraftsDir;
     try {
-      await io.deletePath(`${draftsDir}${sep}${draftFileKey(draft.tabPath)}.json`);
+      // 文件名以 `draftId`（枚举时读到的文件名）为准：未命名 tab 的键带随机后缀，
+      // 再按 tabPath 反推会删错文件 / 删不掉
+      await io.deletePath(`${draftsDir}${sep}${draft.draftId}.json`);
       deleted += 1;
     } catch {
       // 删不掉就留着：下次启动还会提示，不会静默丢内容
@@ -789,10 +794,14 @@ export async function cleanupExpiredDrafts(
             if (typeof p !== "string" || p.length === 0) {
               throw new TypeError(`invalid draft path: ${String(p)}`);
             }
-            return `${draftFileKey(p)}.json`;
+            return draftFileKey(p);
           });
-          // 该会话还有草稿在磁盘上（删除失败 / 本次刚恢复 / pinned / 未 handled）→ 账本必须留着
-          stillPresent = keys.some((k) => present.has(k));
+          // 该会话还有草稿在磁盘上（删除失败 / 本次刚恢复 / pinned / 未 handled）→ 账本必须留着。
+          // 未命名 tab 的文件名在键后带随机后缀，按前缀匹配，否则会漏判「副本还在」
+          const names = [...present];
+          stillPresent = keys.some(
+            (k) => present.has(`${k}.json`) || names.some((n) => n.startsWith(`${k}-`)),
+          );
         } catch (err) {
           // 坏归档里的路径算不出文件名（如孤立代理项、非字符串或空字符串）：不回收，等人工处理
           console.warn("[recovery] 归档 draftPaths 无法映射为文件名，跳过回收:", file, err);
@@ -964,15 +973,9 @@ export async function enforceDraftQuota(): Promise<number> {
       // 本次会话的副本永不淘汰（窗口自己的活草稿）
       if (!draft.sessionId || draft.sessionId === current || draft.pinned) continue;
       if (!handledBySession.get(draft.sessionId)?.has(draft.tabPath)) continue;
-      let key: string;
-      try {
-        key = draftFileKey(draft.tabPath);
-      } catch (err) {
-        // 坏路径算不出文件名：跳过，不因为一条坏数据中断整轮淘汰
-        console.warn("[recovery] 草稿路径无法映射为文件名，跳过总量淘汰:", draft.tabPath, err);
-        continue;
-      }
-      const fileName = `${key}.json`;
+      // 文件名以枚举读到的 `draftId` 为准：未命名 tab 的键带随机后缀，按 tabPath
+      // 反推会漏掉这些副本（它们也不该被当候选淘汰，但缺 size 时不能兜 0）
+      const fileName = `${draft.draftId}.json`;
       const size = sizes.get(fileName);
       if (size === undefined) continue;
       candidates.push({

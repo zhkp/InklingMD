@@ -95,6 +95,30 @@ describe("RecoveryPanel", () => {
     expect((screen.getByText("丢弃选中") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("同一路径、不同窗口的两份副本可分别勾选，丢弃只删所选那份", () => {
+    const onDiscard = vi.fn();
+    const mainDraft = { ...draft("/w/a.md", "主窗口保留"), windowLabel: "main" };
+    const otherDraft = { ...draft("/w/a.md", "副窗口保留"), windowLabel: "other" };
+    render(
+      <RecoveryPanel
+        drafts={[mainDraft, otherDraft]}
+        onRestore={vi.fn()}
+        onDiscard={onDiscard}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const boxes = screen.getAllByRole("checkbox");
+    fireEvent.click(boxes[0]);
+    fireEvent.click(screen.getByText("丢弃选中"));
+
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    const selected = onDiscard.mock.calls[0][0] as RecoverableDraft[];
+    // 只勾一份就只该删一份（按 tabPath 做键会把另一窗口的副本一起删掉）
+    expect(selected).toHaveLength(1);
+    expect(selected[0].windowLabel).toBe("main");
+  });
+
   it("保留的副本与崩溃残留分成两组（后者会过期，前者不会）", () => {
     render(
       <RecoveryPanel
