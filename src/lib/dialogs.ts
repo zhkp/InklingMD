@@ -42,3 +42,35 @@ export async function askConfirmation(
   }
   return window.confirm(message);
 }
+
+export type CloseUnsavedChoice = "save" | "discard" | "cancel";
+
+/**
+ * 关闭未保存标签页的三选一：保存并关闭 / 丢弃修改 / 取消。
+ *
+ * Tauri 用原生 `message` 的自定义按钮；Web 端没有「丢弃并关闭」的独立通道，
+ * `window.confirm` 的「确定」按「保存并关闭」处理（保存失败时 tab 仍保持打开，
+ * 不会静默丢内容）。弹窗异常一律按取消。
+ */
+export async function askCloseUnsaved(
+  text: string,
+  options: { title?: string; save: string; discard: string; cancel: string },
+): Promise<CloseUnsavedChoice> {
+  if (isTauri()) {
+    try {
+      const { message } = await import("@tauri-apps/plugin-dialog");
+      const choice = await message(text, {
+        title: options.title ?? "关闭标签页",
+        kind: "warning",
+        buttons: { yes: options.save, no: options.discard, cancel: options.cancel },
+      });
+      // 平台可能回传按钮文字或 Yes/No；其余一律当作「取消」
+      if (choice === options.save || choice === "Yes") return "save";
+      if (choice === options.discard || choice === "No") return "discard";
+      return "cancel";
+    } catch {
+      return "cancel";
+    }
+  }
+  return window.confirm(text) ? "save" : "cancel";
+}

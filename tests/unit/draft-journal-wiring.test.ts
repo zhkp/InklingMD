@@ -214,8 +214,13 @@ describe("#365 草稿元信息与清理时机", () => {
 
     await flushAllDrafts({ durability: "sync" });
 
+    // 未命名 tab 的草稿键在 base 后带随机后缀（与可复用的 `untitled-N` 解耦）
     const key = draftFileKey("untitled-1");
-    const draft = JSON.parse(files.get(`/appdata/recovery/main/drafts/${key}.json`)!);
+    const file = [...files.keys()].find(
+      (k) => k.startsWith("/appdata/recovery/main/drafts/") && k.slice(k.lastIndexOf("/") + 1).startsWith(`${key}-`),
+    );
+    expect(file).toBeDefined();
+    const draft = JSON.parse(files.get(file!)!);
     expect(draft.isUntitled).toBe(true);
     expect(draft.content).toBe("草稿正文 2");
   });
