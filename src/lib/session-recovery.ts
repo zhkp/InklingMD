@@ -92,6 +92,13 @@ export interface CrashedSession {
    * 那份快照本身就可能漏掉草稿，残留检查放行反而是漏洞）。
    */
   draftsEnumerated?: boolean;
+  /**
+   * 该会话结束时打开的 tab（来自当时的 `session.tabs`）。
+   *
+   * 缺字段 = 旧版本归档或那次没写成功，**不得据此判孤儿**；有字段时可以证明
+   * 「这条草稿的 tab 在会话结束时已经关了」——那种残留只可能是删除失败。
+   */
+  tabs?: SessionTab[];
 }
 
 interface RecoveryDirEntry {
@@ -308,6 +315,13 @@ async function crashedFiles(
             draftPaths: validDraftPaths ?? [],
             handledDraftIds: Array.isArray(raw.handledDraftIds) ? raw.handledDraftIds : [],
             fullyHandled: !!raw.fullyHandled,
+            // 只保留结构可信的条目：坏数据当「没有 tab 账」处理，宁可不判孤儿
+            tabs: Array.isArray(raw.tabs)
+              ? raw.tabs.filter(
+                  (tab): tab is SessionTab =>
+                    !!tab && typeof (tab as { path?: unknown }).path === "string",
+                )
+              : undefined,
             draftsEnumerated: validDraftPaths
               ? typeof raw.draftsEnumerated === "boolean"
                 ? raw.draftsEnumerated
@@ -373,6 +387,8 @@ export async function archivePreviousSession(
     draftPaths,
     draftsEnumerated,
     handledDraftIds: [],
+    // 会话结束时的 tab 账跟着归档走：孤儿判定唯一的「这个 tab 当时没开」证据
+    ...(Array.isArray(previous.tabs) ? { tabs: previous.tabs } : {}),
     // 没有草稿可处理、且枚举可信的归档才算「处理完」，否则会永远留着或过早回收
     fullyHandled: draftsEnumerated && draftPaths.length === 0,
   };
@@ -802,7 +818,11 @@ export async function cleanupExpiredDrafts(
     // 「孤儿清理」需要 session.tabs 才能判定，本片不做——宁可占盘也不误删唯一副本
     if (!crash) return false;
     // 有归档：只在「用户已处理这条」时清
-    return (crash.handledDraftIds ?? []).includes(d.tabPath);
+    if ((crash.handledDraftIds ?? []).includes(d.tabPath)) return true;
+    // 归档带着那次会话的 tab 账、且这条草稿的 tab 不在其中 → 会话结束时这个 tab
+    // 已经关了（丢弃 / 保留后关闭），残留只可能是删除失败；保留的副本是 pinned，
+    // 上面已经滤掉。缺 tabs 的旧归档一律不动（无法证明）。
+    return Array.isArray(crash.tabs) && !crash.tabs.some((tab) => tab?.path === d.tabPath);
   });
   const removed = expired.length === 0 ? 0 : await discardDrafts(expired);
 
