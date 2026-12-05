@@ -6,11 +6,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace, type OpenTab } from "../../store/workspace";
-import { flushMarkdownPublishersForPath } from "../Editor/markdown-publisher";
 import { TabContextMenu } from "./TabContextMenu";
 import { IconX } from "../icons";
 import { baseName } from "../../lib/path-utils";
-import { askConfirmation } from "../../lib/dialogs";
+import { closeTabWithConfirm } from "../../lib/close-tab";
 import "./TabsBar.css";
 
 /** tab 显示名：未命名草稿显示「未命名 N」，普通文件显示文件名 */
@@ -91,7 +90,6 @@ export function TabsBar() {
   );
   const activeTabPath = useWorkspace((s) => s.activeTabPath);
   const switchTab = useWorkspace((s) => s.switchTab);
-  const closeTab = useWorkspace((s) => s.closeTab);
   const reorderTabs = useWorkspace((s) => s.reorderTabs);
   // tabsSig 仅作为重渲染触发器；实际渲染从 store 读取最新 openTabs
   void tabsSig;
@@ -143,20 +141,9 @@ export function TabsBar() {
   const pathDescriptions = tabPathDescriptions(openTabs);
 
   const handleClose = async (tab: OpenTab) => {
-    // 先 flush 防抖窗口内的发布，关闭决策看到真实 dirty 与内容，
-    // 否则窗口内关闭会静默丢弃未发布编辑（PR #34）。
-    // 只 flush 被关闭的文档：分屏/其他 tab 不该被顺带序列化（#431 评审 B7）。
-    flushMarkdownPublishersForPath(tab.path);
-    const fresh =
-      useWorkspace.getState().openTabs.find((t) => t.path === tab.path) ?? tab;
-    if (fresh.dirty) {
-      const ok = await askConfirmation(
-        `「${tabLabel(fresh)}」有未保存的修改，确定关闭吗？`,
-        { title: "未保存修改确认", kind: "warning" },
-      );
-      if (!ok) return;
-    }
-    closeTab(fresh.path);
+    // 关闭决策（保存 / 丢弃 / 取消 + 可选保留副本）统一走 closeTabWithConfirm：
+    // 它自己会先 flush 该文档的发布队列，看到真实 dirty 与内容（PR #34、#431 B7）
+    await closeTabWithConfirm(tab.path);
   };
 
   /** 激活 tab（点击 / Enter / Space 共用同一入口） */

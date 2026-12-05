@@ -33,24 +33,49 @@ export function RecoveryPanel({
   onClose: () => void;
 }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
+  // 选择键必须落到**枚举身份** `draftId`（= 文件名）：同一窗口复用 `untitled-N` 也能留下
+  // 两份不同副本，只按 tabPath 会让两行联动（勾一个等于勾另一个），丢弃时一起删掉。
+  const keyOf = (draft: RecoverableDraft) => `${draft.windowLabel ?? ""}\u0000${draft.draftId}`;
   // 草稿列表刷新后，把已不在列表里的选择剔掉（避免「恢复」到已删除的条目）
   useEffect(() => {
     setChecked((prev) => {
-      const alive = new Set(drafts.map((d) => d.tabPath));
-      return new Set([...prev].filter((path) => alive.has(path)));
+      const alive = new Set(drafts.map(keyOf));
+      return new Set([...prev].filter((key) => alive.has(key)));
     });
   }, [drafts]);
 
   const selected = useMemo(
-    () => drafts.filter((d) => checked.has(d.tabPath)),
+    () => drafts.filter((d) => checked.has(keyOf(d))),
     [drafts, checked],
   );
 
-  const toggle = (path: string) => {
+  // #409 §7.2：关闭时显式保留的副本单独成组——它们不会因 7 天 TTL 或 32MB 配额被清掉，
+  // 与「崩溃残留」是两种语义，混在一起用户会以为它们也会自动消失。
+  const pinnedDrafts = useMemo(() => drafts.filter((d) => d.pinned), [drafts]);
+  const crashDrafts = useMemo(() => drafts.filter((d) => !d.pinned), [drafts]);
+
+  const renderDraft = (draft: RecoverableDraft) => (
+    <label className="settings-row" key={keyOf(draft)}>
+      <div className="settings-label">
+        <span className="settings-name">{draft.title || draft.tabPath}</span>
+        <span className="settings-desc">
+          {fmtTime(draft.updatedAt)} · {fmtSize(draft.content)} · {draft.tabPath}
+        </span>
+      </div>
+      <input
+        type="checkbox"
+        className="settings-toggle"
+        checked={checked.has(keyOf(draft))}
+        onChange={() => toggle(keyOf(draft))}
+      />
+    </label>
+  );
+
+  const toggle = (key: string) => {
     setChecked((prev) => {
       const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
   };
@@ -89,7 +114,7 @@ export function RecoveryPanel({
                     setChecked(
                       checked.size === drafts.length
                         ? new Set()
-                        : new Set(drafts.map((d) => d.tabPath)),
+                        : new Set(drafts.map(keyOf)),
                     )
                   }
                 >
@@ -97,22 +122,32 @@ export function RecoveryPanel({
                 </button>
               </div>
 
-              {drafts.map((draft) => (
-                <label className="settings-row" key={draft.tabPath}>
-                  <div className="settings-label">
-                    <span className="settings-name">{draft.title || draft.tabPath}</span>
-                    <span className="settings-desc">
-                      {fmtTime(draft.updatedAt)} · {fmtSize(draft.content)} · {draft.tabPath}
-                    </span>
+              {pinnedDrafts.length > 0 && (
+                <>
+                  <div className="settings-row">
+                    <div className="settings-label">
+                      <span className="settings-name">保留的副本（{pinnedDrafts.length}）</span>
+                      <span className="settings-desc">
+                        关闭标签页时选择「保留副本」留下，不会因超期或空间不足被自动清理。
+                      </span>
+                    </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    className="settings-toggle"
-                    checked={checked.has(draft.tabPath)}
-                    onChange={() => toggle(draft.tabPath)}
-                  />
-                </label>
-              ))}
+                  {pinnedDrafts.map(renderDraft)}
+                </>
+              )}
+              {crashDrafts.length > 0 && (
+                <>
+                  <div className="settings-row">
+                    <div className="settings-label">
+                      <span className="settings-name">崩溃残留（{crashDrafts.length}）</span>
+                      <span className="settings-desc">
+                        上次非正常退出留下的副本，已处理且超过 7 天的会被清理。
+                      </span>
+                    </div>
+                  </div>
+                  {crashDrafts.map(renderDraft)}
+                </>
+              )}
 
               <div className="settings-row">
                 <div className="settings-label">
