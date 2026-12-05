@@ -230,6 +230,58 @@ describe("#365 崩溃检测", () => {
     expect(drafts[0].pinned).toBe(true);
   });
 
+  it("副窗口保留的副本：正常退出也能看到，且能按来源 label 丢弃", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = draftFile("/w/b.md").split("/").pop()!;
+    const otherPath = `/appdata/recovery/other/drafts/${key}`;
+    files.set(
+      otherPath,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-other",
+        tabPath: "/w/b.md",
+        isUntitled: false,
+        title: "b.md",
+        content: "副窗口保留的内容",
+        pinned: true,
+        updatedAt: 5,
+      }),
+    );
+
+    const drafts = await findRecoverableDrafts();
+    const kept = drafts.find((d) => d.tabPath === "/w/b.md");
+
+    // 主窗口看不到它 = 用户永远找不回，却照样占着 32MB
+    expect(kept?.pinned).toBe(true);
+    expect(kept?.windowLabel).toBe("other");
+
+    expect(await discardDrafts([kept!])).toBe(1);
+    // 删的是 other 窗口目录下那份，不是主窗口同名文件
+    expect(files.has(otherPath)).toBe(false);
+  });
+
+  it("别的窗口的非 pinned 残留不会混进主窗口的恢复列表", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = draftFile("/w/c.md").split("/").pop()!;
+    files.set(
+      `/appdata/recovery/other/drafts/${key}`,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-other",
+        tabPath: "/w/c.md",
+        isUntitled: false,
+        title: "c.md",
+        content: "旧的",
+        pinned: false,
+        updatedAt: 5,
+      }),
+    );
+
+    expect(await findRecoverableDrafts()).toEqual([]);
+  });
+
   it("上次非正常退出 → 返回草稿（含正文与 title），按 updatedAt 倒序", async () => {
     files.set(SESSION, JSON.stringify({ version: 1, cleanExit: false }));
     seedDraft("/w/old.md", { content: "旧", updatedAt: 1_000 });

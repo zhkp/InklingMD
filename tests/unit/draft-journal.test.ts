@@ -924,6 +924,41 @@ describe("#409 关闭保留副本（pinned close-keep-draft）", () => {
     expect(writes.at(-1)?.options?.durability).toBe("sync");
   });
 
+  it("在途的普通防抖写不会覆盖关闭时的 pinned 写（按 path 串行）", async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstCall = true;
+    const baseIo = makeIo();
+    __setJournalIo({
+      ...baseIo,
+      writeTextFile: async (path, content, options) => {
+        // 第一次普通写卡住：模拟 1.2s 防抖写已在途
+        if (firstCall) {
+          firstCall = false;
+          await gate;
+        }
+        files.set(path, content);
+        writes.push({ path, options });
+      },
+    });
+
+    const plain = writeDraftNow({ path: "/w/a.md", isUntitled: false, content: "旧内容" });
+    // 关闭并保留：必须等前一次写完成后再写 pinned，否则完成顺序可能反过来
+    const pinnedWrite = keepDraftOnClose({
+      path: "/w/a.md",
+      isUntitled: false,
+      content: "关闭时内容",
+    });
+    releaseFirst();
+    await Promise.all([plain, pinnedWrite]);
+
+    const draft = JSON.parse(files.get(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)!);
+    expect(draft.pinned).toBe(true);
+    expect(draft.content).toBe("关闭时内容");
+  });
+
   it("保留后的副本仍能被保存成功清掉（force：内容已落盘，副本只剩旧内容）", async () => {
     await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" });
     const file = `${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`;

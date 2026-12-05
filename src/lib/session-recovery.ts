@@ -52,6 +52,13 @@ export interface RecoverableDraft {
   content: string;
   pinned: boolean;
   updatedAt: number;
+  /**
+   * 这份副本写在哪个窗口 label 的 `recovery/<label>/drafts/` 下。
+   *
+   * 副窗口的 label 随机且不复用（`newWindow`），它的草稿必须按 label 定位目录才能
+   * 列出 / 丢弃；缺省（或等于当前 label）时按当前窗口处理。
+   */
+  windowLabel?: string;
 }
 
 /** 归档的一次「未正常退出」会话（`recovery/<label>/crashed-<startedAt>.json`） */
@@ -353,13 +360,18 @@ export async function archivePreviousSession(
  * 可写的草稿由 `cleanupExpiredDrafts` 的 `!crash` 分支永久保留（孤儿清理尚未实现）。
  */
 export async function markDraftsHandled(
-  drafts: Array<Pick<RecoverableDraft, "sessionId" | "tabPath">>,
+  drafts: Array<Pick<RecoverableDraft, "sessionId" | "tabPath"> & { windowLabel?: string }>,
   now = Date.now(),
 ): Promise<void> {
   if (drafts.length === 0) return;
+  await ensureWindowLabel();
+  const currentLabel = currentWindowLabel();
   const bySession = new Map<string, string[]>();
   for (const draft of drafts) {
     if (!draft.sessionId) continue;
+    // 别的窗口的归档在它自己的 label 目录下：本次只删文件，不动那份账本
+    //（那个窗口的账本在它下次启动时仍会做残留检查，不会误删未处理的内容）
+    if (draft.windowLabel && draft.windowLabel !== currentLabel) continue;
     bySession.set(draft.sessionId, [...(bySession.get(draft.sessionId) ?? []), draft.tabPath]);
   }
   if (bySession.size === 0) return;
@@ -405,8 +417,12 @@ export async function markDraftsHandled(
  * 账本被回收后漏掉的那份草稿永远没有会话归属。
  *
  * `draftsDirOverride` 供跨窗口配额枚举其它 label 的 `drafts/`；不传则用当前窗口路径。
+ * `labelOverride` 用于把来源窗口记进 `windowLabel`（丢弃时要按它定位目录）。
  */
-async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
+async function listDraftsDetailed(
+  draftsDirOverride?: string,
+  labelOverride?: string,
+): Promise<{
   drafts: RecoverableDraft[];
   enumerated: boolean;
 }> {
@@ -454,6 +470,7 @@ async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
         content: parsed.content,
         pinned: !!parsed.pinned,
         updatedAt: Number(parsed.updatedAt ?? 0),
+        windowLabel: labelOverride ?? currentWindowLabel(),
       });
     } catch (err) {
       // 单条损坏不影响其它：跳过，但这次枚举不再完整（要有诊断线索，不能静默）
@@ -464,9 +481,54 @@ async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
   return { drafts: out.sort((a, b) => b.updatedAt - a.updatedAt), enumerated };
 }
 
-/** 读出所有草稿（含内容）；只有上次非正常退出时才有意义 */
+/** 读出所有草稿（含内容）；只有上次非正常退出时才有意义（仅当前窗口 label） */
 export async function listDrafts(): Promise<RecoverableDraft[]> {
   return (await listDraftsDetailed()).drafts;
+}
+
+/**
+ * 列出其它窗口 label 下「已保留」的副本。
+ *
+ * 副窗口（`newWindow`）的 label 随机且不复用，它的 pinned 副本不会出现在主窗口的
+ * `listDrafts()` 里，也没法丢弃——却照样计入 32MB 总量。这里把它们带 label 一起捞出来，
+ * 启动提示与设置面板才能显示，丢弃时也能定位到各自目录。
+ */
+async function listPinnedDraftsFromOtherWindows(): Promise<RecoverableDraft[]> {
+  if (!isTauri()) return [];
+  let base: string;
+  try {
+    base = await io.appDataDir();
+  } catch (err) {
+    console.warn("[recovery] 读取应用数据目录失败，跳过其它窗口的保留副本:", err);
+    return [];
+  }
+  await ensureWindowLabel();
+  const current = currentWindowLabel();
+  let labels: string[];
+  try {
+    labels = (await io.listDir(recoveryRootFrom(base)))
+      .filter((entry) => entry.isDir)
+      .map((entry) => entry.name);
+  } catch {
+    // 根目录不存在（从没写过草稿）：没有别的窗口
+    return [];
+  }
+  const out: RecoverableDraft[] = [];
+  for (const label of labels) {
+    if (label === current) continue;
+    const { drafts } = await listDraftsDetailed(pathsForLabel(base, label).drafts, label);
+    out.push(...drafts.filter((draft) => draft.pinned));
+  }
+  return out;
+}
+
+/** 设置面板 / 启动提示用：当前窗口的全部草稿 + 其它窗口的 pinned 副本 */
+export async function listDraftsForUi(): Promise<RecoverableDraft[]> {
+  const [own, pinnedElsewhere] = await Promise.all([
+    listDrafts(),
+    listPinnedDraftsFromOtherWindows(),
+  ]);
+  return [...own, ...pinnedElsewhere].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 /**
@@ -482,7 +544,8 @@ export async function findRecoverableDrafts(
 ): Promise<RecoverableDraft[]> {
   // 传进来就用它（启动流程里 `beginSession()` 已经把标记覆盖成 false 了）
   const marker = previousMarker ?? (await readSessionMarker());
-  const drafts = await listDrafts();
+  // 副窗口留下的 pinned 副本也要能看到，否则「关闭时保留」在那边等于石沉大海
+  const drafts = await listDraftsForUi();
   // 上次正常退出：崩溃副本已被清掉，残留的只可能是删除失败的，不该拿它打扰用户；
   // 但「关闭时显式保留」的 pinned 副本必须一直可见（#409 §7.2），
   // 否则用户关掉 tab 后重启就再也找不到自己要求保留的内容。
@@ -492,10 +555,16 @@ export async function findRecoverableDrafts(
 
 export async function discardDrafts(drafts: RecoverableDraft[]): Promise<number> {
   if (!isTauri()) return 0;
-  const sep = sepOf(await io.appDataDir());
-  const { drafts: draftsDir } = await sessionPaths();
+  const base = await io.appDataDir();
+  const sep = sepOf(base);
+  const { drafts: ownDraftsDir } = await sessionPaths();
   let deleted = 0;
   for (const draft of drafts) {
+    // 其它窗口的副本按它自己的 label 定位目录，否则删的是当前窗口的同名文件
+    const draftsDir =
+      draft.windowLabel && draft.windowLabel !== currentWindowLabel()
+        ? pathsForLabel(base, draft.windowLabel).drafts
+        : ownDraftsDir;
     try {
       await io.deletePath(`${draftsDir}${sep}${draftFileKey(draft.tabPath)}.json`);
       deleted += 1;

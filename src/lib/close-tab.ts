@@ -34,6 +34,9 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
   }
 
   const name = baseName(filePath);
+  // 另存为 / 未命名转正会把路径换掉：保存后不能再用旧 path 找这个 tab（会误判成「已关闭」
+  // 而留在原地）。docId 是运行期身份，换路径时保留，用它重新定位。
+  const docId = tab.docId;
   // 关窗 / Esc / 弹窗异常 / 平台返回未知值：一律按「取消」处理，绝不因为对话框报错丢内容
   let choice: "save" | "discard" | "cancel" = "cancel";
   try {
@@ -55,9 +58,14 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
       // 保存失败：保持打开，错误已由 store 标记在 tab 上
       return false;
     }
-    const fresh = useWorkspace.getState().openTabs.find((t) => t.path === filePath);
-    if (!fresh || fresh.dirty) return false;
-    useWorkspace.getState().closeTab(filePath);
+    const tabs = useWorkspace.getState().openTabs;
+    const fresh =
+      (docId ? tabs.find((t) => t.docId === docId) : undefined) ??
+      tabs.find((t) => t.path === filePath);
+    // 找不到 = 保存期间已被合并 / 关闭：没有内容要丢，直接放行
+    if (!fresh) return true;
+    if (fresh.dirty) return false;
+    useWorkspace.getState().closeTab(fresh.path);
     return true;
   }
 

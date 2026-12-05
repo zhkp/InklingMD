@@ -140,6 +140,34 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     expect(mocks.closeTab).toHaveBeenCalledWith("/w/a.md");
   });
 
+  it("另存为改变路径后按 docId 找到 tab 并关闭（不能留在原地）", async () => {
+    install([tab({ path: "untitled-1", isUntitled: true, docId: "doc-7" })]);
+    mocks.askCloseUnsaved.mockResolvedValue("save");
+    // 另存为：路径从 untitled-1 换成真实路径，docId 保留（store 的行为）
+    mocks.saveTab.mockImplementation(async () => {
+      useWorkspace.setState({
+        openTabs: [
+          tab({ path: "/w/saved.md", isUntitled: false, dirty: false, docId: "doc-7" }),
+        ],
+        activeTabPath: "/w/saved.md",
+      } as never);
+    });
+
+    await expect(closeTabWithConfirm("untitled-1")).resolves.toBe(true);
+    expect(mocks.closeTab).toHaveBeenCalledWith("/w/saved.md");
+  });
+
+  it("保存期间 tab 已被合并 / 关闭：放行 true，不误报失败", async () => {
+    install([tab({ docId: "doc-8" })]);
+    mocks.askCloseUnsaved.mockResolvedValue("save");
+    mocks.saveTab.mockImplementation(async () => {
+      useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
+    });
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+  });
+
   it("选「保存并关闭」但保存后仍 dirty（写盘失败）→ 不关闭", async () => {
     install([tab()]);
     mocks.askCloseUnsaved.mockResolvedValue("save");

@@ -250,6 +250,7 @@ export function __setJournalIo(next: JournalIo | null): void {
   oversizeNotified.clear();
   pinnedPaths.clear();
   pinnedChecked.clear();
+  writeChains.clear();
   quotaSaturated = false;
   onDiskDraftFiles = null;
   quotaSaturatedNotified.clear();
@@ -311,10 +312,35 @@ export function scheduleDraft(tab: {
   timers.set(key, timer);
 }
 
+/**
+ * 同一 path 的草稿写必须串行：1.2s 防抖写可能已在途，而关闭时的 pinned 写若并发执行，
+ * 完成顺序可能反过来，把盘上那份覆盖回 `pinned:false` + 旧正文（副本就丢了）。
+ * `clearDraft` 也进同一条链，避免「删除之后在途写把副本复活」。
+ */
+const writeChains = new Map<string, Promise<unknown>>();
+
+function enqueueDraftWrite<T>(tabPath: string, task: () => Promise<T>): Promise<T> {
+  const prev = writeChains.get(tabPath);
+  // 前一次失败也要继续（失败语义由任务自己的返回值表达）
+  const run = prev ? prev.then(task, task) : task();
+  writeChains.set(
+    tabPath,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
-export async function writeDraftNow(
+export function writeDraftNow(
   tab: { path: string; isUntitled: boolean; title?: string; content: string },
   options: { durability?: "sync" | "none"; pinned?: boolean } = {},
+): Promise<boolean> {
+  return enqueueDraftWrite(tab.path, () => writeDraftNowUnlocked(tab, options));
+}
+
+async function writeDraftNowUnlocked(
+  tab: { path: string; isUntitled: boolean; title?: string; content: string },
+  options: { durability?: "sync" | "none"; pinned?: boolean },
 ): Promise<boolean> {
   if (!isTauri()) return false;
   // 快路径：UTF-8 字节数恒 ≥ UTF-16 字符数，字符数已经超上限就不必真的序列化
@@ -440,9 +466,17 @@ async function isDraftPinned(tabPath: string): Promise<boolean | null> {
  * 不传时 **pinned 副本会被跳过**——它是用户关闭时明确要求保留的内容，
  * 「正常退出清掉已保存 tab 的草稿」不能顺手把别人要留的副本删了。
  */
-export async function clearDraft(
+export function clearDraft(
   tabPath: string,
   options: { force?: boolean } = {},
+): Promise<void> {
+  // 与写盘同一个链：删完再让在途写执行会把副本复活
+  return enqueueDraftWrite(tabPath, () => clearDraftUnlocked(tabPath, options));
+}
+
+async function clearDraftUnlocked(
+  tabPath: string,
+  options: { force?: boolean },
 ): Promise<void> {
   if (!isTauri()) return;
   const timer = timers.get(tabPath);

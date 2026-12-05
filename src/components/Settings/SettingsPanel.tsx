@@ -10,7 +10,7 @@ import { RecoveryPanel } from "../Recovery/RecoveryPanel";
 import {
   applyRecovery,
   discardDrafts,
-  listDrafts,
+  listDraftsForUi,
   markDraftsHandled,
   type RecoverableDraft,
 } from "../../lib/session-recovery";
@@ -151,7 +151,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             </div>
             <button
               onClick={async () => {
-                setRecoveryDrafts(await listDrafts());
+                setRecoveryDrafts(await listDraftsForUi());
                 setRecoveryOpen(true);
               }}
             >
@@ -174,7 +174,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             onDiscard={async (selected) => {
               await discardDrafts(selected);
               await markDraftsHandled(selected);
-              setRecoveryDrafts(await listDrafts());
+              setRecoveryDrafts(await listDraftsForUi());
             }}
           />
         )}
