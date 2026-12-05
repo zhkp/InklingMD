@@ -55,8 +55,8 @@ export function trackSessionTabs(
 /**
  * 当前 tab 列表的元数据快照。
  *
- * 数组顺序 = **MRU 激活顺序倒序**（`lastAccess` 越大越靠前），即设计里的 `tabOrder`；
- * 不是屏幕上的左右顺序。同时间戳时按 `openTabs` 顺序稳定排列。
+ * 数组顺序 = 设计 §8.1 的 `tabOrder`：**按激活时间升序，末尾为最近使用**
+ * （不是屏幕上的左右顺序）。同时间戳时按 `openTabs` 顺序稳定排列。
  */
 export function snapshotSessionTabs(now = Date.now()): SessionTab[] {
   const state = useWorkspace.getState();
@@ -67,7 +67,7 @@ export function snapshotSessionTabs(now = Date.now()): SessionTab[] {
       index,
       access: accessTimes.get(tab.path) ?? startedAt ?? now,
     }))
-    .sort((a, b) => b.access - a.access || a.index - b.index)
+    .sort((a, b) => a.access - b.access || a.index - b.index)
     .map((entry) => entry.tab);
   return ordered.map((tab) => ({
     path: tab.path,

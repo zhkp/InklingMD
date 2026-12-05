@@ -14,6 +14,7 @@ import { clearCursorCheckpoints, flushCursorCheckpoint } from "./cursor-checkpoi
 import {
   endSessionTabsWrites,
   enforceDraftQuota,
+  resumeSessionTabsWrites,
   writeSessionMarkerFile,
 } from "./session-recovery";
 import { snapshotSessionTabs } from "./session-tabs";
@@ -152,7 +153,10 @@ export async function markCleanExit(): Promise<boolean> {
   // #409 项 6：已保存 tab 的光标 checkpoint 一并清掉——下次打开是新读一遍文件，
   // 旧位置没有恢复价值；dirty tab 仍要留着（恢复正文时连光标一起还原）
   await clearCursorCheckpoints(savedPaths);
-  return writeSessionMarker(true);
+  const ok = await writeSessionMarker(true);
+  // 写失败可能被上层当作「取消退出」继续编辑：恢复写账，别让本次会话的 tabs 停更
+  if (!ok) resumeSessionTabsWrites();
+  return ok;
 }
 
 /**
@@ -162,5 +166,9 @@ export async function markCleanExit(): Promise<boolean> {
 export async function markUncleanExit(): Promise<boolean> {
   endSessionTabsWrites();
   // 这条标记的唯一作用就是「上次异常退出，请恢复」；丢了等价于没有恢复提示 → 必须落盘
-  return writeSessionMarker(false, "sync");
+  const ok = await writeSessionMarker(false, "sync");
+  // 写失败时 useExitHandler 会取消退出、继续编辑：此时必须恢复写账，
+  // 否则本次会话后续编辑不再更新 session.tabs
+  if (!ok) resumeSessionTabsWrites();
+  return ok;
 }

@@ -81,4 +81,34 @@ describe("#409 关闭标签页：keepDraft", () => {
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
     expect(useWorkspace.getState().activeTabPath).toBeNull();
   });
+
+  it("批量关闭按「丢弃」清草稿与 cursor：不留会被孤儿规则回收的副本", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/keep.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeOthers("/w/keep.md");
+
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md", { releaseOnKeep: true });
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/b.md", { releaseOnKeep: true });
+    // 保留的那个 tab 不能动
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/keep.md", expect.anything());
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/a.md"]);
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/b.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/keep.md"]);
+  });
+
+  it("closeAll 同样逐个清草稿与 cursor", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeAll();
+
+    expect(clearDraftMock).toHaveBeenCalledTimes(2);
+    expect(clearCursorMock).toHaveBeenCalledTimes(2);
+    expect(useWorkspace.getState().openTabs).toHaveLength(0);
+  });
 });

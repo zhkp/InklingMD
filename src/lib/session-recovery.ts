@@ -200,8 +200,8 @@ interface SessionMarker {
   cleanExit?: boolean;
   savedAt?: number;
   /**
-   * 本次会话打开过的 tab（数组顺序 = 最近激活时间倒序，即 MRU / tabOrder；
-   * 含 isDirty / docId / lastAccess）。写入侧见 `updateSessionTabs`；
+   * 本次会话打开过的 tab（数组顺序 = 设计 §8.1 的 `tabOrder`：按激活时间升序，
+   * **末尾为最近使用**；含 isDirty / docId / lastAccess）。写入侧见 `updateSessionTabs`；
    * 缺字段的旧标记按「未知」处理，不得据此判孤儿。
    */
   tabs?: SessionTab[];
@@ -238,6 +238,16 @@ let sessionTabsEnded = false;
 
 export function endSessionTabsWrites(): void {
   sessionTabsEnded = true;
+}
+
+/**
+ * 退出写失败、用户取消退出继续编辑时恢复写账。
+ *
+ * 不恢复的话本次会话的 `session.tabs` 从此停更：之后再崩溃，归档只能用旧账
+ * （账龄守卫会兜住误删，但「账如实反映会话」失效）。
+ */
+export function resumeSessionTabsWrites(): void {
+  sessionTabsEnded = false;
 }
 
 /** 仅供测试：重置写入链与退出标志 */

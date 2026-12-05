@@ -121,6 +121,27 @@ describe("#365 默认 IO 的命令名", () => {
   });
 });
 
+describe("#409 草稿身份（docId）", () => {
+  it("编辑防抖写出的草稿带上 docId（改名后孤儿判定靠它认同一份文档）", async () => {
+    vi.useFakeTimers();
+    try {
+      useWorkspace.setState({
+        openTabs: [tab("/w/a.md", { docId: "doc-a", content: "" })],
+        activeTabPath: "/w/a.md",
+      } as never);
+      useWorkspace.getState().setContent("改过的正文");
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      const call = invokeMock.mock.calls.filter((c) => c[0] === "write_recovery_file").pop();
+      const payload = JSON.parse(String((call?.[1] as { content?: string })?.content));
+      expect(payload.docId).toBe("doc-a");
+      expect(payload.content).toBe("改过的正文");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("#365 多窗口隔离", () => {
   it("窗口 label 来自 getCurrentWindow()，草稿落在 recovery/<label>/ 下", async () => {
     await ensureWindowLabel();
