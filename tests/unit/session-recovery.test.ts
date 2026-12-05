@@ -280,6 +280,89 @@ describe("#365 崩溃检测", () => {
     expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
   });
 
+  it("恢复后不编辑直接保存：保留副本同样被清掉（journaled 不能是唯一判据）", async () => {
+    const base = draftFile("untitled-8").split("/").pop()!.replace(/\.json$/, "");
+    const key = `${base}-noedit1`;
+    const file = `${DRAFTS}/${key}.json`;
+    files.set(
+      file,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-old",
+        tabPath: "untitled-8",
+        isUntitled: true,
+        title: "未命名 8",
+        content: "保留的旧内容",
+        pinned: true,
+        updatedAt: 1,
+      }),
+    );
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    await applyRecovery(await listDrafts());
+
+    // 用户没编辑，直接 Ctrl+S：内容已落盘，副本应被清掉
+    await clearDraft("untitled-8", { force: true });
+    expect(files.has(file)).toBe(false);
+  });
+
+  it("恢复其它窗口 label 的副本：收编到当前 label，保存成功两个目录都不再有它", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = `${draftFile("/w/b.md").split("/").pop()!.replace(/\.json$/, "")}-foreign1`;
+    const foreignFile = `/appdata/recovery/other/drafts/${key}.json`;
+    const foreignContent = JSON.stringify({
+      version: 1,
+      draftId: key,
+      sessionId: "s-other",
+      tabPath: "/w/b.md",
+      isUntitled: false,
+      title: "b.md",
+      content: "副窗口保留的内容",
+      pinned: true,
+      updatedAt: 1,
+    });
+    files.set(foreignFile, foreignContent);
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    const drafts = await findRecoverableDrafts();
+    const foreign = drafts.find((d) => d.tabPath === "/w/b.md")!;
+    await applyRecovery([foreign]);
+
+    // 收编：内容搬到当前 label（同键），源文件删除
+    expect(files.has(foreignFile)).toBe(false);
+    expect(files.get(`${DRAFTS}/${key}.json`)).toBe(foreignContent);
+
+    await clearDraft("/w/b.md", { force: true });
+    expect([...files.keys()].filter((k) => k.endsWith(`${key}.json`))).toHaveLength(0);
+  });
+
   it("副窗口保留的副本：正常退出也能看到，且能按来源 label 丢弃", async () => {
     files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
     const key = draftFile("/w/b.md").split("/").pop()!;

@@ -606,7 +606,10 @@ export async function applyRecovery(
       if (mergeDraftIntoExistingTab(draft, cursor) === "merged") {
         mergedPaths.push(draft.tabPath);
         // 这份 tab 之后写到哪个草稿文件，必须仍是这份副本（否则它永远清不掉）
-        adoptDraft(draft.tabPath, draft.draftId, { pinned: draft.pinned });
+        await adoptDraft(draft.tabPath, draft.draftId, {
+          pinned: draft.pinned,
+          windowLabel: draft.windowLabel,
+        });
       }
       continue;
     }
@@ -629,8 +632,12 @@ export async function applyRecovery(
         // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
       }
     }
-    // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它
-    adoptDraft(draft.tabPath, draft.draftId, { pinned: draft.pinned });
+    // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它；
+    // 其它窗口的副本会被收编到当前 label
+    await adoptDraft(draft.tabPath, draft.draftId, {
+      pinned: draft.pinned,
+      windowLabel: draft.windowLabel,
+    });
     // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
     const cursor = await readCursorCheckpoint(draft.tabPath);
     restored.push({

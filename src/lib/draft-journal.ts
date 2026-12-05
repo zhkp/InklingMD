@@ -252,6 +252,7 @@ export function __setJournalIo(next: JournalIo | null): void {
   pinnedChecked.clear();
   writeChains.clear();
   draftKeys.clear();
+  adoptedSources.clear();
   quotaSaturated = false;
   onDiskDraftFiles = null;
   quotaSaturatedNotified.clear();
@@ -289,6 +290,33 @@ async function recoveryDir(): Promise<string> {
 function draftFilePath(dir: string, key: string): string {
   const sep = dir.includes("\\") ? "\\" : "/";
   return `${dir}${sep}drafts${sep}${key}.json`;
+}
+
+/** 在已含 `drafts` 的目录里拼文件名（`draftFilePath` 会再加一层 `drafts`，不能混用） */
+function draftFileIn(draftsDir: string, key: string): string {
+  const sep = draftsDir.includes("\\") ? "\\" : "/";
+  return `${draftsDir}${sep}${key}.json`;
+}
+
+/** 指定窗口 label 的 `drafts/` 目录（跨 label 收编副本用） */
+async function draftsDirFor(label: string): Promise<string> {
+  const base = await io.appDataDir();
+  const sep = base.includes("\\") ? "\\" : "/";
+  return `${base.replace(/[\\/]+$/, "")}${sep}recovery${sep}${label}${sep}drafts`;
+}
+
+/** 收编失败时记下源 label：后续 force 清理再试一次，避免副本永远留在别人目录里 */
+const adoptedSources = new Map<string, { label: string; draftId: string }>();
+
+async function deleteAdoptedSource(tabPath: string): Promise<void> {
+  const src = adoptedSources.get(tabPath);
+  if (!src) return;
+  adoptedSources.delete(tabPath);
+  try {
+    await io.removeFile(draftFileIn(await draftsDirFor(src.label), src.draftId));
+  } catch {
+    // 删不掉就留着：下次启动仍会提示，不会静默丢内容
+  }
 }
 
 /**
@@ -553,6 +581,7 @@ async function clearDraftUnlocked(
     // 副本真的没了：pinned 追踪同步清掉，重开同一路径时按「没有保留副本」处理
     pinnedPaths.delete(tabPath);
     pinnedChecked.delete(tabPath);
+    await deleteAdoptedSource(tabPath);
   } catch {
     // 删不掉就留着：启动时的清理器（PR-5b）会按 TTL 处理
   }
@@ -566,16 +595,38 @@ async function clearDraftUnlocked(
  * 新文件——原保留副本会永远留在盘上（pinned 豁免 TTL / 配额，每次启动都提示）。
  * 绑定后：编辑写回同一文件，保存成功能把这份副本一并清掉。
  */
-export function adoptDraft(
+export async function adoptDraft(
   tabPath: string,
   draftId: string,
-  options: { pinned?: boolean } = {},
-): void {
+  options: { pinned?: boolean; windowLabel?: string } = {},
+): Promise<void> {
   if (!draftId) return;
   draftKeys.set(tabPath, draftId);
   pinnedChecked.delete(tabPath);
+  // 盘上确实有这份副本：必须登记，否则恢复后**不编辑直接保存**时
+  // `clearDraft(force)` 会以「本会话没写过」为由早退，副本永远留在盘上
+  journaled.add(tabPath);
+  lastDraftWriteOk.set(tabPath, true);
   if (options.pinned) pinnedPaths.add(tabPath);
   else pinnedPaths.delete(tabPath);
+
+  // 其它窗口 label 的副本：收编到当前 label（同键），再删源文件。
+  // 否则后续写入 / force 清理都只作用于当前目录，源副本永远清不掉、每次启动都提示。
+  await ensureWindowLabel();
+  const label = options.windowLabel;
+  if (!label || label === windowLabel) return;
+  const srcFile = draftFileIn(await draftsDirFor(label), draftId);
+  const dstFile = draftFilePath(await recoveryDir(), draftId);
+  try {
+    if (io.readFile) {
+      const raw = await io.readFile(srcFile);
+      await io.writeTextFile(dstFile, raw, { createParents: true, durability: "none" });
+    }
+    await io.removeFile(srcFile);
+  } catch {
+    // 收编失败不影响恢复本身：源文件仍在，后续 force 清理会再试（见 clearDraftUnlocked）
+    adoptedSources.set(tabPath, { label, draftId });
+  }
 }
 
 /**
@@ -605,6 +656,8 @@ export async function keepDraftOnClose(tab: {
     pinnedPaths.delete(tab.path);
     pinnedChecked.delete(tab.path);
     draftKeys.delete(tab.path);
+    // 新 pinned 副本已经写下：源 label 里那份（若没收编成功）已被取代，删掉避免双份
+    await deleteAdoptedSource(tab.path);
   }
   return ok;
 }
