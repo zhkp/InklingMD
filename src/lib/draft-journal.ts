@@ -525,7 +525,7 @@ async function isDraftPinned(key: string): Promise<boolean | null> {
  */
 export function clearDraft(
   tabPath: string,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; releaseOnKeep?: boolean } = {},
 ): Promise<void> {
   // 取消防抖必须在入链之前同步做：链忙时若把取消推迟到任务内，已排队的定时器
   // 可能先到点，把写排到删除之后，被丢弃的副本会重新出现在盘上。
@@ -540,7 +540,7 @@ export function clearDraft(
 
 async function clearDraftUnlocked(
   tabPath: string,
-  options: { force?: boolean },
+  options: { force?: boolean; releaseOnKeep?: boolean },
 ): Promise<void> {
   if (!isTauri()) return;
   const timer = timers.get(tabPath);
@@ -555,6 +555,20 @@ async function clearDraftUnlocked(
       (!pinnedChecked.has(tabPath) && (await isDraftPinned(key)) === true))
   ) {
     // 保留副本只有「保存成功」或用户在恢复面板显式丢弃才能清
+    if (options.releaseOnKeep) {
+      // 关闭后这个 path 会被新文档复用（`untitled-N` 按第一个空闲编号）：per-path
+      // 登记若跟着留下，新文档会拿到旧键与残留的 pinned 标记，直接覆写这份副本。
+      // 文件本体保留，只释放内存登记。
+      draftKeys.delete(tabPath);
+      pinnedPaths.delete(tabPath);
+      pinnedChecked.delete(tabPath);
+      journaled.delete(tabPath);
+      lastDraftWriteOk.delete(tabPath);
+      // 源 label 的收编记录也要清：否则新文档将来的 force 清理会删掉别人的保留副本
+      adoptedSources.delete(tabPath);
+      oversizeNotified.delete(tabPath);
+      quotaSaturatedNotified.delete(tabPath);
+    }
     return;
   }
   if (!journaled.has(tabPath)) {

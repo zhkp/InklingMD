@@ -39,6 +39,7 @@ import {
   __setDraftTotalBytes,
   __setJournalIo,
   __setNoticeSink,
+  adoptDraft,
   clearDraft,
   keepDraftOnClose,
   currentSessionId,
@@ -986,6 +987,37 @@ describe("#409 关闭保留副本（pinned close-keep-draft）", () => {
     expect(JSON.parse(files.get(freshFile)!)).toMatchObject({
       pinned: false,
       content: "新草稿内容",
+    });
+  });
+
+  it("恢复出的保留副本被「丢弃关闭」后，复用同一 untitled 路径不会覆写它", async () => {
+    await keepDraftOnClose({ path: "untitled-1", isUntitled: true, content: "用户保留的旧内容" });
+    const all = () => [...files.keys()].filter((k) => k.startsWith(`${DRAFT_DIR}/`));
+    const keptFile = all()[0];
+    const keptId = keptFile.split("/").pop()!.replace(/\.json$/, "");
+
+    // 模拟恢复：把这份副本绑定到同一路径（与 applyRecovery 一致）
+    await adoptDraft("untitled-1", keptId, { pinned: true });
+
+    // 用户对该恢复出的 tab 选「丢弃关闭」：store 走非 force 的 clearDraft
+    await clearDraft("untitled-1", { releaseOnKeep: true });
+    expect(files.has(keptFile)).toBe(true);
+
+    // 新建 tab 复用 untitled-1 并写入
+    expect(await writeDraftNow({ path: "untitled-1", isUntitled: true, content: "新文档的内容" })).toBe(
+      true,
+    );
+
+    // 旧副本内容与 pinned 不变，新内容写在新键上
+    expect(JSON.parse(files.get(keptFile)!)).toMatchObject({
+      pinned: true,
+      content: "用户保留的旧内容",
+    });
+    expect(all()).toHaveLength(2);
+    const freshFile = all().find((k) => k !== keptFile)!;
+    expect(JSON.parse(files.get(freshFile)!)).toMatchObject({
+      pinned: false,
+      content: "新文档的内容",
     });
   });
 

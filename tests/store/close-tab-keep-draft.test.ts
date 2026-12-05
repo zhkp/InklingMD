@@ -49,12 +49,14 @@ beforeEach(() => {
 });
 
 describe("#409 关闭标签页：keepDraft", () => {
-  it("普通关闭仍然清掉草稿", () => {
+  it("普通关闭仍然清掉草稿，并释放该 path 的内存登记", () => {
     useWorkspace.setState({ openTabs: [tab("/w/a.md")], activeTabPath: "/w/a.md" } as never);
 
     useWorkspace.getState().closeTab("/w/a.md");
 
-    expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md");
+    // releaseOnKeep：副本被 pinned 保护留下时必须释放登记，否则 `untitled-N` 被复用时
+    // 新文档会拿着旧键覆写用户保留的副本
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md", { releaseOnKeep: true });
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
 

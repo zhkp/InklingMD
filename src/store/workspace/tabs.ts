@@ -1032,7 +1032,9 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       // #365：关闭即清掉草稿（用户已明确不要这个 tab）；
       // #409 §7.2：`keepDraft` 是「关闭但保留副本」——副本刚由 keepDraftOnClose 写好，
       // 这里再删就把用户刚要求的副本删了。
-      if (!options?.keepDraft) void clearDraft(filePath);
+      // `releaseOnKeep`：副本被 pinned 保护留下时，必须同时释放该 path 的内存登记——
+      // 关闭后 `untitled-N` 会被新文档复用，残留的键/pinned 标记会让新草稿覆写这份副本。
+      if (!options?.keepDraft) void clearDraft(filePath, { releaseOnKeep: true });
       // #364：关闭即移除订阅键条目（否则 pathRevs 只增不减）
       dropPathRev(filePath);
       const nextTabs = openTabs.filter((t) => t.path !== filePath);
