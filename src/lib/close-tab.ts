@@ -10,7 +10,7 @@
 import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
 import { useWorkspace } from "../store/workspace";
 import { draftTitle, keepDraftOnClose } from "./draft-journal";
-import { askConfirmation, showMessage } from "./dialogs";
+import { askCloseUnsaved, askConfirmation, showMessage } from "./dialogs";
 import { baseName } from "./path-utils";
 
 const SAVE = "保存并关闭";
@@ -34,22 +34,21 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
   }
 
   const name = baseName(filePath);
-  let choice: string;
+  // 关窗 / Esc / 弹窗异常 / 平台返回未知值：一律按「取消」处理，绝不因为对话框报错丢内容
+  let choice: "save" | "discard" | "cancel" = "cancel";
   try {
-    const { message } = await import("@tauri-apps/plugin-dialog");
-    choice = await message(`「${name}」有未保存的修改。`, {
+    choice = await askCloseUnsaved(`「${name}」有未保存的修改。`, {
       title: "关闭标签页",
-      kind: "warning",
-      buttons: { yes: SAVE, no: DISCARD, cancel: CANCEL },
+      save: SAVE,
+      discard: DISCARD,
+      cancel: CANCEL,
     });
   } catch {
-    // 弹窗异常一律按「取消关闭」处理：绝不因为对话框报错丢内容
     return false;
   }
-  // 关窗 / Esc / 平台返回未知值：除明确选择外一律不关
-  if (choice !== SAVE && choice !== "Yes" && choice !== DISCARD && choice !== "No") return false;
+  if (choice === "cancel") return false;
 
-  if (choice === SAVE || choice === "Yes") {
+  if (choice === "save") {
     try {
       await useWorkspace.getState().saveTab(filePath, { interactive: true });
     } catch {

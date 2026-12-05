@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenTab } from "../../src/store/workspace";
 
 const mocks = vi.hoisted(() => ({
-  message: vi.fn(),
+  askCloseUnsaved: vi.fn(),
   askConfirmation: vi.fn(),
   showMessage: vi.fn(async () => undefined),
   keepDraftOnClose: vi.fn(async () => true),
@@ -17,8 +17,8 @@ const mocks = vi.hoisted(() => ({
   saveTab: vi.fn(async () => undefined),
 }));
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message, ask: vi.fn() }));
 vi.mock("../../src/lib/dialogs", () => ({
+  askCloseUnsaved: mocks.askCloseUnsaved,
   askConfirmation: mocks.askConfirmation,
   showMessage: mocks.showMessage,
 }));
@@ -60,7 +60,7 @@ function install(tabs: OpenTab[]) {
 }
 
 beforeEach(() => {
-  mocks.message.mockReset();
+  mocks.askCloseUnsaved.mockReset();
   mocks.askConfirmation.mockReset();
   mocks.showMessage.mockReset();
   mocks.keepDraftOnClose.mockReset().mockResolvedValue(true);
@@ -75,13 +75,13 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     install([tab({ dirty: false })]);
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
-    expect(mocks.message).not.toHaveBeenCalled();
+    expect(mocks.askCloseUnsaved).not.toHaveBeenCalled();
     expect(mocks.closeTab).toHaveBeenCalledWith("/w/a.md");
   });
 
   it("关闭前先 flush 该文档的发布队列（否则 dirty 会读到旧值）", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("取消");
+    mocks.askCloseUnsaved.mockResolvedValue("cancel");
 
     await closeTabWithConfirm("/w/a.md");
     expect(mocks.flush).toHaveBeenCalledWith("/w/a.md");
@@ -89,7 +89,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("选「取消」→ 不关闭", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("取消");
+    mocks.askCloseUnsaved.mockResolvedValue("cancel");
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
     expect(mocks.closeTab).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("弹窗抛错 → 按取消处理，绝不关闭", async () => {
     install([tab()]);
-    mocks.message.mockRejectedValue(new Error("dialog unavailable"));
+    mocks.askCloseUnsaved.mockRejectedValue(new Error("dialog unavailable"));
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
     expect(mocks.closeTab).not.toHaveBeenCalled();
@@ -105,7 +105,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("平台返回未知值 / 空值 → 按取消处理，不落进丢弃分支", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue(null);
+    mocks.askCloseUnsaved.mockResolvedValue("cancel");
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
     expect(mocks.closeTab).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("未命名 tab 的副本标题是可读的「未命名 N」，不是 untitled-1", async () => {
     install([tab({ path: "untitled-1", isUntitled: true })]);
-    mocks.message.mockResolvedValue("丢弃修改");
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
     mocks.askConfirmation.mockResolvedValue(true);
 
     await closeTabWithConfirm("untitled-1");
@@ -129,7 +129,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("选「保存并关闭」→ 保存成功后才关", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("保存并关闭");
+    mocks.askCloseUnsaved.mockResolvedValue("save");
     // 保存成功后 tab 变干净
     mocks.saveTab.mockImplementation(async () => {
       useWorkspace.setState({ openTabs: [tab({ dirty: false })] } as never);
@@ -142,7 +142,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("选「保存并关闭」但保存后仍 dirty（写盘失败）→ 不关闭", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("保存并关闭");
+    mocks.askCloseUnsaved.mockResolvedValue("save");
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
     expect(mocks.closeTab).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("选「丢弃」但不要副本 → 直接关闭（不带 keepDraft）", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("丢弃修改");
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
     mocks.askConfirmation.mockResolvedValue(false);
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
@@ -160,7 +160,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("选「丢弃」并要求保留副本 → 先写 pinned 副本，再带 keepDraft 关闭", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("丢弃修改");
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
     mocks.askConfirmation.mockResolvedValue(true);
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
@@ -175,7 +175,7 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
 
   it("保留副本写不出来 → 提示且不关闭（不能承诺一个没落盘的副本）", async () => {
     install([tab()]);
-    mocks.message.mockResolvedValue("丢弃修改");
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
     mocks.askConfirmation.mockResolvedValue(true);
     mocks.keepDraftOnClose.mockResolvedValue(false);
 
