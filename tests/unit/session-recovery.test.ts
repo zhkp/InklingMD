@@ -1010,6 +1010,7 @@ describe("#365 TTL 清理", () => {
         handledDraftIds: [],
         fullyHandled: false,
         tabs: [{ path: "/w/open.md", isUntitled: false, dirty: true, lastAccess: 1 }],
+        tabsSavedAt: now,
       }),
     );
 
@@ -1035,6 +1036,88 @@ describe("#365 TTL 清理", () => {
         draftPaths: ["/w/legacy.md"],
         handledDraftIds: [],
         fullyHandled: false,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("账比草稿旧（防抖窗口内新开 tab 被漏记）：不判孤儿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/late.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/late.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        // 账里没有它，但账的写入时刻早于草稿：说明这 1s 内刚开过 tab，不能当「已关闭」
+        tabs: [],
+        tabsSavedAt: old - 1,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("改名：账里是同一份文档的新路径（docId 相同）→ 旧路径草稿不当孤儿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/old-name.md", { updatedAt: old, sessionId: "s0" });
+    // 草稿带 docId：改名只换 path
+    const draft = JSON.parse(files.get(file)!);
+    files.set(file, JSON.stringify({ ...draft, docId: "doc-a" }));
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/old-name.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        tabs: [
+          { path: "/w/new-name.md", docId: "doc-a", isUntitled: false, dirty: true, lastAccess: 1 },
+        ],
+        tabsSavedAt: now,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("tab 账含坏条目：整份作废，不删任何草稿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/a.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/a.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        // 一条坏条目 → 不能退化成「权威空账」
+        tabs: [{ path: "/w/b.md" }, { dirty: true }],
+        tabsSavedAt: now,
       }),
     );
 

@@ -87,6 +87,8 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
       // 未命名 tab 的 path 是 `untitled-N`：与崩溃副本共用同一套标题口径
       title: draftTitle({ path: filePath, isUntitled: untitled }),
       content: useWorkspace.getState().openTabs.find((t) => t.path === filePath)?.content ?? "",
+      // 草稿里带上文档身份：改名后孤儿判定靠它认「同一份文档」
+      docId: tab.docId,
     });
     if (!ok) {
       await showMessage(

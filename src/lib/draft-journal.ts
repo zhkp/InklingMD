@@ -136,6 +136,14 @@ export interface DraftFile {
   draftId: string;
   sessionId: string;
   tabPath: string;
+  /**
+   * 文档身份（`OpenTab.docId`）。
+   *
+   * 站内改名只改 path、保留 docId，而草稿文件名仍按 path 生成：孤儿判定若只按
+   * `tabPath` 认人，改名后的旧路径草稿会被当成「tab 已关闭」的残留删掉。写入时带上
+   * docId，读侧据此把「同一份文档的两个路径」认成同一个人。
+   */
+  docId?: string;
   isUntitled: boolean;
   title: string;
   content: string;
@@ -354,6 +362,7 @@ export function scheduleDraft(tab: {
   isUntitled: boolean;
   title?: string;
   content: string;
+  docId?: string;
 }): void {
   if (!isTauri()) return;
   const key = tab.path;
@@ -386,14 +395,14 @@ function enqueueDraftWrite<T>(tabPath: string, task: () => Promise<T>): Promise<
 
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
 export function writeDraftNow(
-  tab: { path: string; isUntitled: boolean; title?: string; content: string },
+  tab: { path: string; isUntitled: boolean; title?: string; content: string; docId?: string },
   options: { durability?: "sync" | "none"; pinned?: boolean } = {},
 ): Promise<boolean> {
   return enqueueDraftWrite(tab.path, () => writeDraftNowUnlocked(tab, options));
 }
 
 async function writeDraftNowUnlocked(
-  tab: { path: string; isUntitled: boolean; title?: string; content: string },
+  tab: { path: string; isUntitled: boolean; title?: string; content: string; docId?: string },
   options: { durability?: "sync" | "none"; pinned?: boolean },
 ): Promise<boolean> {
   if (!isTauri()) return false;
@@ -427,6 +436,8 @@ async function writeDraftNowUnlocked(
       draftId: key,
       sessionId,
       tabPath: tab.path,
+      // 改名后 path 会变、docId 不变：孤儿判定靠它把两条路径认成同一份文档
+      ...(tab.docId ? { docId: tab.docId } : {}),
       isUntitled: tab.isUntitled,
       title: tab.title ?? draftTitle(tab),
       content: tab.content,
@@ -655,6 +666,7 @@ export async function keepDraftOnClose(tab: {
   isUntitled: boolean;
   title?: string;
   content: string;
+  docId?: string;
 }): Promise<boolean> {
   // 浏览器 / 预览环境没有文件型草稿通道：没有副本可留，也不该因此挡住关闭
   if (!isTauri()) return true;

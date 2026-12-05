@@ -1,11 +1,11 @@
-// `session.tabs` 元数据（#409 项 4，写入侧）
+// `session.tabs` 元数据（#409 项 4）
 //
 // 恢复区 `session.json` 除了「上次是否正常退出」，还要如实记下本次会话打开了哪些 tab、
-// 顺序、是否 dirty、文档身份与最近激活时间——这些是后续「孤儿 draft 判定」（§8.3）与
-// cursor 正常退出清理（§8.3）的唯一依据。
+// 顺序、是否 dirty、文档身份与最近激活时间——「孤儿 draft 判定」（§8.3）与 cursor
+// 正常退出清理（§8.3）都依赖这份账。
 //
-// 本片只负责**把这份元数据写对**，不据此删除任何东西：读侧的孤儿判定留给下一片，
-// 避免在「先把账记准」之前动删除逻辑。
+// 读侧见 `cleanupExpiredDrafts` 的孤儿规则：归档拿着会话结束时的账，按 `path` **或**
+// `docId` 认人，并用账的写入时刻防「账比草稿旧」的误判。
 
 import { isTauri } from "@tauri-apps/api/core";
 import { currentSessionStartedAt } from "./draft-journal";
@@ -52,11 +52,24 @@ export function trackSessionTabs(
   lastActivePath = state.activeTabPath;
 }
 
-/** 当前 tab 列表的元数据快照（顺序 = `openTabs` 顺序，即 tabOrder） */
+/**
+ * 当前 tab 列表的元数据快照。
+ *
+ * 数组顺序 = **MRU 激活顺序倒序**（`lastAccess` 越大越靠前），即设计里的 `tabOrder`；
+ * 不是屏幕上的左右顺序。同时间戳时按 `openTabs` 顺序稳定排列。
+ */
 export function snapshotSessionTabs(now = Date.now()): SessionTab[] {
   const state = useWorkspace.getState();
   const startedAt = currentSessionStartedAt();
-  return state.openTabs.map((tab) => ({
+  const ordered = state.openTabs
+    .map((tab, index) => ({
+      tab,
+      index,
+      access: accessTimes.get(tab.path) ?? startedAt ?? now,
+    }))
+    .sort((a, b) => b.access - a.access || a.index - b.index)
+    .map((entry) => entry.tab);
+  return ordered.map((tab) => ({
     path: tab.path,
     // 运行期身份：另存为会换 path 但不换 docId，孤儿判定不能只按 path 认人
     ...(tab.docId ? { docId: tab.docId } : {}),

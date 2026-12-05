@@ -10,18 +10,16 @@
 // - `markUncleanExit()`：保留草稿，只把 `cleanExit` 写成 false —— 下次启动据此弹恢复。
 
 import { isTauri } from "@tauri-apps/api/core";
-import { appDataRoot } from "./appDataRoot";
-import { writeRecoveryFile } from "./fs";
 import { clearCursorCheckpoints, flushCursorCheckpoint } from "./cursor-checkpoint";
-import { enforceDraftQuota } from "./session-recovery";
+import {
+  endSessionTabsWrites,
+  enforceDraftQuota,
+  writeSessionMarkerFile,
+} from "./session-recovery";
 import { snapshotSessionTabs } from "./session-tabs";
 import { useWorkspace } from "../store/workspace";
 import {
   cancelPendingDrafts,
-  currentSessionId,
-  currentSessionStartedAt,
-  currentWindowLabel,
-  ensureWindowLabel,
   lastDraftWriteOk,
   lastDraftWriteOutcome,
   writeDraftNow,
@@ -72,6 +70,7 @@ export async function flushAllDrafts(
           isUntitled: !!tab.isUntitled,
           title: tab.path.split(/[\\/]/).pop(),
           content: tab.content,
+          docId: tab.docId,
         },
         { durability: options.durability ?? "none" },
       );
@@ -118,57 +117,16 @@ export function countDraftlessTabs(paths: readonly string[]): number {
   return paths.filter((path) => lastDraftWriteOk.get(path) !== true).length;
 }
 
-function sessionFilePath(dir: string): string {
-  const sep = dir.includes("\\") ? "\\" : "/";
-  return `${dir.replace(/[\\/]+$/, "")}${sep}session.json`;
-}
-
-async function recoveryDir(): Promise<string> {
-  // 必须先等 label 就绪：干净退出路径不会写任何草稿，ensureWindowLabel 没人调过，
-  // 直接用 currentWindowLabel() 会写进 recovery/main/ 并覆盖主窗口的标记
-  await ensureWindowLabel();
-  // #404：与 write_recovery_file 的守卫根同源（便携模式为 exe 同级 data/）
-  const base = await appDataRoot();
-  const sep = base.includes("\\") ? "\\" : "/";
-  return `${base.replace(/[\\/]+$/, "")}${sep}recovery${sep}${currentWindowLabel()}`;
-}
-
-async function writeSessionMarker(
+/**
+ * 写会话标记终态：与防抖写共用 `session-recovery` 的写入链，保证终态最后落盘。
+ *
+ * 退出这一刻的 tab 账必须跟着终态一起写：下次启动的孤儿判定只剩这份账。
+ */
+function writeSessionMarker(
   cleanExit: boolean,
   durability: "sync" | "none" = "none",
 ): Promise<boolean> {
-  if (!isTauri()) return true; // 浏览器 / E2E：没有 recovery 目录，视为成功
-  let file: string;
-  try {
-    file = sessionFilePath(await recoveryDir());
-  } catch {
-    // 取不到应用数据目录（headless / 测试环境）：不因为环境缺失就阻止用户退出
-    return true;
-  }
-  try {
-    // 标记本身丢了能重写，不需要掉电保证
-    // 与草稿走同一条恢复区通道（`write_recovery_file`）：同一个文件两种契约会让
-    // 耐久默认值/父目录语义分叉
-    await writeRecoveryFile(
-      file,
-      JSON.stringify({
-        version: 1,
-        windowLabel: currentWindowLabel(),
-        // 会话身份必须一起写：下次启动靠它把「这份标记」与「这批草稿」对上，
-        // 否则归档只能退化成 legacy-*，handled 永远匹配不到 → 草稿被当孤儿清掉
-        sessionId: currentSessionId(),
-        startedAt: currentSessionStartedAt(),
-        cleanExit,
-        // 退出这一刻的 tab 元数据必须同步写入：下次启动的孤儿判定只剩这份账
-        tabs: snapshotSessionTabs(),
-        savedAt: Date.now(),
-      }),
-      durability,
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  return writeSessionMarkerFile(cleanExit, durability, snapshotSessionTabs());
 }
 
 /**
@@ -179,6 +137,8 @@ async function writeSessionMarker(
  */
 export async function markCleanExit(): Promise<boolean> {
   if (!isTauri()) return true;
+  // 退出开始：停掉 1s 防抖写，避免它在终态之后用旧标记覆盖 `cleanExit:true`
+  endSessionTabsWrites();
   const { openTabs } = useWorkspace.getState();
   const savedPaths: string[] = [];
   for (const tab of openTabs) {
@@ -200,6 +160,7 @@ export async function markCleanExit(): Promise<boolean> {
  * 写失败时调用方**禁止 destroy**——否则内容与标记都没落盘。
  */
 export async function markUncleanExit(): Promise<boolean> {
+  endSessionTabsWrites();
   // 这条标记的唯一作用就是「上次异常退出，请恢复」；丢了等价于没有恢复提示 → 必须落盘
   return writeSessionMarker(false, "sync");
 }

@@ -3,9 +3,12 @@
 // 与草稿正文分开存：光标变化时只写一份很小的 `recovery/<label>/cursor.json`，
 // 不重刷整篇文档。5s 节流 + 失焦 / 页面隐藏 / 退出时立即落盘。
 //
-// 实现偏差（需在 PR 描述里声明）：设计把光标放在 `session.tabs`，
-// 本片用独立的 `cursor.json`；`session.tabs` 元数据（tabOrder / isDirty / draftId 等）
-// 与依赖它的孤儿判定都**未实现**，留给后续片。
+// 实现偏差（已在 #409 PR 描述登记）：设计把光标放在 `session.tabs`，这里用独立的
+// `cursor.json`；会话账（tabOrder / isDirty / docId / lastAccess）与依赖它的孤儿判定
+// 见 `session-tabs.ts` / `session-recovery.ts` 的 `cleanupExpiredDrafts`。
+//
+// 清理点：正常退出清「已保存 tab」的条目（`clearCursorCheckpoints`），关闭 / 重载
+// 单个 tab 时由 store 同步撤掉该 path 的条目，避免反复开关文档留下死条目。
 
 import { isTauri } from "@tauri-apps/api/core";
 import { currentWindowLabel, ensureWindowLabel } from "./draft-journal";

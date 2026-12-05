@@ -5,7 +5,10 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { clearDraftMock } = vi.hoisted(() => ({ clearDraftMock: vi.fn(async () => {}) }));
+const { clearDraftMock, clearCursorMock } = vi.hoisted(() => ({
+  clearDraftMock: vi.fn(async () => {}),
+  clearCursorMock: vi.fn(async () => true),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => true,
@@ -21,6 +24,10 @@ vi.mock("../../src/lib/fs", () => ({
 vi.mock("../../src/lib/draft-journal", () => ({
   clearDraft: clearDraftMock,
   scheduleDraft: vi.fn(),
+}));
+vi.mock("../../src/lib/cursor-checkpoint", () => ({
+  clearCursorCheckpoints: clearCursorMock,
+  scheduleCursorCheckpoint: vi.fn(),
 }));
 vi.mock("../../src/components/Editor/markdown-publisher", () => ({
   flushAllMarkdownPublishers: vi.fn(),
@@ -45,6 +52,7 @@ function tab(path: string): OpenTab {
 
 beforeEach(() => {
   clearDraftMock.mockClear();
+  clearCursorMock.mockClear();
   useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
 });
 
@@ -57,6 +65,8 @@ describe("#409 关闭标签页：keepDraft", () => {
     // releaseOnKeep：副本被 pinned 保护留下时必须释放登记，否则 `untitled-N` 被复用时
     // 新文档会拿着旧键覆写用户保留的副本
     expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md", { releaseOnKeep: true });
+    // #409 项 6：关闭即撤掉该 path 的 cursor checkpoint（否则反复开关文档留下死条目）
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/a.md"]);
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
 
@@ -66,6 +76,8 @@ describe("#409 关闭标签页：keepDraft", () => {
     useWorkspace.getState().closeTab("/w/a.md", { keepDraft: true });
 
     expect(clearDraftMock).not.toHaveBeenCalled();
+    // 保留副本的 path 不撤 cursor：用户可能靠副本找回位置
+    expect(clearCursorMock).not.toHaveBeenCalled();
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
     expect(useWorkspace.getState().activeTabPath).toBeNull();
   });

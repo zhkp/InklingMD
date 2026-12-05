@@ -81,7 +81,7 @@ afterEach(() => {
 });
 
 describe("#409 session.tabs 元数据", () => {
-  it("快照按 openTabs 顺序给出 tabOrder / dirty / docId / lastAccess", () => {
+  it("快照按 MRU 激活顺序给出 tabOrder / dirty / docId / lastAccess", () => {
     useWorkspace.setState({
       openTabs: [
         tab({ path: "/w/a.md", docId: "doc-a", dirty: true }),
@@ -91,15 +91,18 @@ describe("#409 session.tabs 元数据", () => {
     } as never);
     trackSessionTabs(useWorkspace.getState(), 1_000);
 
+    // 同一时间戳：按 openTabs 顺序稳定排列
     expect(snapshotSessionTabs(2_000)).toEqual([
       { path: "/w/a.md", docId: "doc-a", isUntitled: false, dirty: true, lastAccess: 1_000 },
       { path: "untitled-1", isUntitled: true, dirty: false, lastAccess: 1_000 },
     ]);
 
-    // 切到第二个 tab：只把新激活的那条推新，另一条保持原值
+    // 切到第二个 tab：只把新激活的那条推新，并按 MRU 排到最前
     useWorkspace.setState({ activeTabPath: "untitled-1" } as never);
     trackSessionTabs(useWorkspace.getState(), 3_000);
-    expect(snapshotSessionTabs(4_000).map((t) => t.lastAccess)).toEqual([1_000, 3_000]);
+    const afterSwitch = snapshotSessionTabs(4_000);
+    expect(afterSwitch.map((t) => t.path)).toEqual(["untitled-1", "/w/a.md"]);
+    expect(afterSwitch.map((t) => t.lastAccess)).toEqual([3_000, 1_000]);
 
     // 关闭第一条：追踪同步移除，不再出现在快照里
     useWorkspace.setState({
@@ -193,6 +196,52 @@ describe("#409 session.tabs 元数据", () => {
     expect(await readCursorCheckpoint("/w/a.md")).toBeNull();
     // dirty：恢复正文时要连光标一起还原，不能删
     expect(await readCursorCheckpoint("/w/b.md")).toMatchObject({ pos: 9, scrollTop: 90 });
+  });
+
+  it("退出与防抖写并发：终态最后落盘（cleanExit=true 且 tabs 是退出时的）", async () => {
+    h.files.set(
+      SESSION,
+      JSON.stringify({ version: 1, sessionId: currentSessionId(), startedAt: 42, cleanExit: false }),
+    );
+    useWorkspace.setState({
+      openTabs: [tab({ path: "/w/a.md", dirty: true })],
+      activeTabPath: "/w/a.md",
+    } as never);
+    trackSessionTabs(useWorkspace.getState(), 1_000);
+
+    // 在途的 1s 防抖写与退出同时开始：终态必须是最后落盘的那次
+    const inflight = updateSessionTabs(snapshotSessionTabs());
+    const exit = markCleanExit();
+    await Promise.all([inflight, exit]);
+
+    const marker = JSON.parse(h.files.get(SESSION)!);
+    expect(marker.cleanExit).toBe(true);
+    expect(marker.tabs.map((t: { path: string }) => t.path)).toEqual(["/w/a.md"]);
+  });
+
+  it("退出开始后到点的防抖写不再落盘（终态不会被旧标记覆盖）", async () => {
+    h.files.set(
+      SESSION,
+      JSON.stringify({ version: 1, sessionId: currentSessionId(), startedAt: 42, cleanExit: false }),
+    );
+    useWorkspace.setState({
+      openTabs: [tab({ path: "/w/exit.md", dirty: true })],
+      activeTabPath: "/w/exit.md",
+    } as never);
+    trackSessionTabs(useWorkspace.getState(), 1_000);
+
+    expect(await markCleanExit()).toBe(true);
+    const before = JSON.parse(h.files.get(SESSION)!);
+
+    // 退出后才到点的防抖写（旧标记 + 旧 tabs）必须被拒绝
+    const late = await updateSessionTabs([
+      { path: "/w/late.md", isUntitled: false, dirty: true, lastAccess: 1 },
+    ]);
+    expect(late).toBe(false);
+
+    const after = JSON.parse(h.files.get(SESSION)!);
+    expect(after.cleanExit).toBe(true);
+    expect(after.tabs).toEqual(before.tabs);
   });
 
   it("非正常退出写入的终态同样带 tabs，且 cleanExit 为 false", async () => {

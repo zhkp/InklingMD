@@ -19,7 +19,7 @@ import { formatCmdError } from "../../lib/cmd-error";
 import { isSamePath } from "../../lib/path-utils";
 import { clearDraft, scheduleDraft } from "../../lib/draft-journal";
 import { createDocId } from "../../lib/doc-identity";
-import { scheduleCursorCheckpoint } from "../../lib/cursor-checkpoint";
+import { clearCursorCheckpoints, scheduleCursorCheckpoint } from "../../lib/cursor-checkpoint";
 import { evaluateBaseline, reconcileDiskContent } from "../../lib/save-guard";
 import { writeErrorCode, type WriteErrorCode } from "../../lib/writeErrors";
 import { flushMarkdownPublishersForPath } from "../../components/Editor/markdown-publisher";
@@ -740,6 +740,8 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
         // 不清掉会让恢复面板给出「可恢复」的假提示。这里 await：重载是低频动作，
         // 而「重载完草稿还在」会让 5b 立刻给出过期的恢复提示
         await clearDraft(filePath);
+        // 重载=丢弃本地修改：光标位置也不再指向「用户读到哪」，一并清掉
+        await clearCursorCheckpoints([filePath]);
         // #368：重载即以磁盘内容为基准，换行风格同步重检
         const reloadedEol = detectEol(snapshot.content);
         set((current) => {
@@ -1034,7 +1036,12 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       // 这里再删就把用户刚要求的副本删了。
       // `releaseOnKeep`：副本被 pinned 保护留下时，必须同时释放该 path 的内存登记——
       // 关闭后 `untitled-N` 会被新文档复用，残留的键/pinned 标记会让新草稿覆写这份副本。
-      if (!options?.keepDraft) void clearDraft(filePath, { releaseOnKeep: true });
+      if (!options?.keepDraft) {
+        void clearDraft(filePath, { releaseOnKeep: true });
+        // #409 项 6：关闭即撤掉该 path 的光标 checkpoint，否则反复开关文档会让
+        // `cursor.json` 里全是永远不再打开的死条目
+        void clearCursorCheckpoints([filePath]);
+      }
       // #364：关闭即移除订阅键条目（否则 pathRevs 只增不减）
       dropPathRev(filePath);
       const nextTabs = openTabs.filter((t) => t.path !== filePath);
