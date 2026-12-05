@@ -559,6 +559,26 @@ async function clearDraftUnlocked(
 }
 
 /**
+ * 让某个 tabPath 接手一份已存在的草稿文件（恢复流程用）。
+ *
+ * 未命名 tab 的草稿键带随机后缀、不随 path 走：恢复出的 tab 若拿不到来源 `draftId`，
+ * 它第一次编辑就会写成**另一个新文件**，而保存成功时的 `clearDraft(force)` 只删得掉
+ * 新文件——原保留副本会永远留在盘上（pinned 豁免 TTL / 配额，每次启动都提示）。
+ * 绑定后：编辑写回同一文件，保存成功能把这份副本一并清掉。
+ */
+export function adoptDraft(
+  tabPath: string,
+  draftId: string,
+  options: { pinned?: boolean } = {},
+): void {
+  if (!draftId) return;
+  draftKeys.set(tabPath, draftId);
+  pinnedChecked.delete(tabPath);
+  if (options.pinned) pinnedPaths.add(tabPath);
+  else pinnedPaths.delete(tabPath);
+}
+
+/**
  * 关闭标签页但保留副本（#409 §7.2 `close-keep-draft`）。
  *
  * 顺序：先取消该 path 的防抖写（否则 1.2s 后一次普通写会把 `pinned` 覆盖回 false），

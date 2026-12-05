@@ -33,9 +33,9 @@ export function RecoveryPanel({
   onClose: () => void;
 }) {
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  // 选择键必须带 windowLabel：同一 path 在两个窗口各保留一份副本时，只按 tabPath
-  // 会让两行联动（勾一个等于勾另一个），丢弃时把两份内容一起删掉。
-  const keyOf = (draft: RecoverableDraft) => `${draft.windowLabel ?? ""}\u0000${draft.tabPath}`;
+  // 选择键必须落到**枚举身份** `draftId`（= 文件名）：同一窗口复用 `untitled-N` 也能留下
+  // 两份不同副本，只按 tabPath 会让两行联动（勾一个等于勾另一个），丢弃时一起删掉。
+  const keyOf = (draft: RecoverableDraft) => `${draft.windowLabel ?? ""}\u0000${draft.draftId}`;
   // 草稿列表刷新后，把已不在列表里的选择剔掉（避免「恢复」到已删除的条目）
   useEffect(() => {
     setChecked((prev) => {

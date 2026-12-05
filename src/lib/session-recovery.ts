@@ -21,6 +21,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { appDataRoot } from "./appDataRoot";
 import {
+  adoptDraft,
   currentSessionId,
   currentWindowLabel,
   draftFileKey,
@@ -602,7 +603,11 @@ export async function applyRecovery(
     // 也不能无条件用草稿覆盖用户手上正在改的内容
     if (state.openTabs.some((t) => t.path === draft.tabPath)) {
       const cursor = await readCursorCheckpoint(draft.tabPath);
-      if (mergeDraftIntoExistingTab(draft, cursor) === "merged") mergedPaths.push(draft.tabPath);
+      if (mergeDraftIntoExistingTab(draft, cursor) === "merged") {
+        mergedPaths.push(draft.tabPath);
+        // 这份 tab 之后写到哪个草稿文件，必须仍是这份副本（否则它永远清不掉）
+        adoptDraft(draft.tabPath, draft.draftId, { pinned: draft.pinned });
+      }
       continue;
     }
     // 有路径的草稿必须先取一次「当前磁盘基线」：否则 `saveTab` 的一致性预检
@@ -624,6 +629,8 @@ export async function applyRecovery(
         // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
       }
     }
+    // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它
+    adoptDraft(draft.tabPath, draft.draftId, { pinned: draft.pinned });
     // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
     const cursor = await readCursorCheckpoint(draft.tabPath);
     restored.push({

@@ -119,6 +119,29 @@ describe("RecoveryPanel", () => {
     expect(selected[0].windowLabel).toBe("main");
   });
 
+  it("同窗口、同路径、不同 draftId 的两份副本也能分别勾选", () => {
+    const onDiscard = vi.fn();
+    const a = { ...draft("/w/a.md", "第一份"), draftId: "key-a", windowLabel: "main" };
+    const b = { ...draft("/w/a.md", "第二份"), draftId: "key-b", windowLabel: "main" };
+    render(
+      <RecoveryPanel
+        drafts={[a, b]}
+        onRestore={vi.fn()}
+        onDiscard={onDiscard}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const boxes = screen.getAllByRole("checkbox");
+    fireEvent.click(boxes[1]);
+    fireEvent.click(screen.getByText("丢弃选中"));
+
+    const selected = onDiscard.mock.calls[0][0] as RecoverableDraft[];
+    // 复用 `untitled-N` 会留下同 label 的两份副本：键落到 draftId 才唯一
+    expect(selected).toHaveLength(1);
+    expect(selected[0].draftId).toBe("key-b");
+  });
+
   it("保留的副本与崩溃残留分成两组（后者会过期，前者不会）", () => {
     render(
       <RecoveryPanel
