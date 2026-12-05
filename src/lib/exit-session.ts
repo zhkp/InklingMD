@@ -14,6 +14,7 @@ import { appDataRoot } from "./appDataRoot";
 import { writeRecoveryFile } from "./fs";
 import { flushCursorCheckpoint } from "./cursor-checkpoint";
 import { enforceDraftQuota } from "./session-recovery";
+import { snapshotSessionTabs } from "./session-tabs";
 import { useWorkspace } from "../store/workspace";
 import {
   cancelPendingDrafts,
@@ -158,6 +159,8 @@ async function writeSessionMarker(
         sessionId: currentSessionId(),
         startedAt: currentSessionStartedAt(),
         cleanExit,
+        // 退出这一刻的 tab 元数据必须同步写入：下次启动的孤儿判定只剩这份账
+        tabs: snapshotSessionTabs(),
         savedAt: Date.now(),
       }),
       durability,

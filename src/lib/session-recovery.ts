@@ -19,6 +19,7 @@
 // 悄悄覆盖他已经改过的文件。
 
 import { isTauri } from "@tauri-apps/api/core";
+import type { SessionTab } from "./session-tabs";
 import { appDataRoot } from "./appDataRoot";
 import {
   adoptDraft,
@@ -181,6 +182,11 @@ interface SessionMarker {
   startedAt?: number;
   cleanExit?: boolean;
   savedAt?: number;
+  /**
+   * 本次会话打开过的 tab（顺序即 tabOrder，含 isDirty / docId / lastAccess）。
+   * 写入侧见 `updateSessionTabs`；缺字段的旧标记按「未知」处理，不得据此判孤儿。
+   */
+  tabs?: SessionTab[];
 }
 
 /** 读上次的会话标记；文件不存在 / 解析失败一律按「没有会话」处理（不猜） */
@@ -193,6 +199,37 @@ export async function readSessionMarker(): Promise<SessionMarker | null> {
     return typeof parsed === "object" && parsed !== null ? parsed : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * 把本次会话的 tab 元数据写进 `session.json`（#409 项 4 写入侧）。
+ *
+ * 只更新 `tabs` 与 `savedAt`，其余字段（`sessionId` / `startedAt` / `cleanExit`）原样保留。
+ * 标记里的 `sessionId` 与当前会话不一致时**不写**——那说明这份标记属于另一个窗口或上一次
+ * 运行，覆盖它会把别人的会话状态写坏（派生窗口与主窗口共用同一个 recovery 根）。
+ */
+export async function updateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
+  if (!isTauri()) return false;
+  const marker = await readSessionMarker();
+  if (!marker || marker.sessionId !== currentSessionId()) return false;
+  try {
+    const { session } = await sessionPaths();
+    await io.writeTextFile(
+      session,
+      JSON.stringify({
+        ...marker,
+        version: 1,
+        windowLabel: currentWindowLabel(),
+        tabs,
+        savedAt: Date.now(),
+      }),
+      { createParents: true, durability: "none" },
+    );
+    return true;
+  } catch {
+    // 元数据写不进去只影响孤儿判定（多留不少删），不能打断编辑
+    return false;
   }
 }
 

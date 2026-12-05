@@ -1,0 +1,37 @@
+// `session.tabs` 元数据的节流同步（#409 项 4）
+//
+// store 每次输入都会触发订阅：每次按键写一次 `session.json` 既浪费也可能与退出写交错，
+// 因此按 1s 防抖合并；退出那一刻由 `markCleanExit` / `markUncleanExit` 同步补一份终态。
+
+import { useEffect } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { trackSessionTabs, writeSessionTabsSnapshot } from "./session-tabs";
+import { useWorkspace } from "../store/workspace";
+
+export const SESSION_TABS_DEBOUNCE_MS = 1_000;
+
+export function useSessionTabsSync(): void {
+  useEffect(() => {
+    if (!isTauri()) return;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        // 写失败只影响孤儿判定（多留不少删），不打扰用户
+        void writeSessionTabsSnapshot();
+      }, SESSION_TABS_DEBOUNCE_MS);
+    };
+
+    trackSessionTabs(useWorkspace.getState());
+    schedule();
+    const unsubscribe = useWorkspace.subscribe((state) => {
+      trackSessionTabs(state);
+      schedule();
+    });
+    return () => {
+      unsubscribe();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+}

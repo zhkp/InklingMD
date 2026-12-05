@@ -27,6 +27,7 @@ import { resolveModalAction, type ModalId } from "./lib/modals";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
+import { useSessionTabsSync } from "./lib/useSessionTabsSync";
 import { useCursorCheckpoint } from "./lib/useCursorCheckpoint";
 import { type EditorOutlineSnapshot } from "./lib/outline";
 import { useOutline } from "./store/outline";
@@ -150,6 +151,8 @@ function App() {
   useStartupFile();
   // 上次未正常退出时提示恢复草稿（#365 / #378）
   useStartupRecovery();
+  // 会话 tab 元数据（tabOrder / isDirty / docId / lastAccess）落进 session.json（#409 项 4）
+  useSessionTabsSync();
   // 失焦 / 页面隐藏时把光标 checkpoint 落盘（#378）
   useCursorCheckpoint();
   useExitHandler();
