@@ -33,6 +33,12 @@ vi.mock("../../src/lib/fs", () => ({
   fileStat: vi.fn(async () => ({ mtimeUs: 0, size: 0 })),
 }));
 
+import {
+  __resetCursorCheckpoint,
+  flushCursorCheckpoint,
+  readCursorCheckpoint,
+  scheduleCursorCheckpoint,
+} from "../../src/lib/cursor-checkpoint";
 import { __setJournalIo, currentSessionId } from "../../src/lib/draft-journal";
 import { markCleanExit, markUncleanExit } from "../../src/lib/exit-session";
 import { __setRecoveryIo, updateSessionTabs } from "../../src/lib/session-recovery";
@@ -65,6 +71,7 @@ beforeEach(() => {
     removeFile: async () => undefined,
   });
   __resetSessionTabs();
+  __resetCursorCheckpoint();
   useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
 });
 
@@ -164,6 +171,28 @@ describe("#409 session.tabs 元数据", () => {
     expect(marker.tabs.map((t: { path: string }) => t.path)).toEqual(["/w/a.md", "untitled-2"]);
     expect(marker.tabs[0]).toMatchObject({ docId: "doc-a", dirty: false, isUntitled: false });
     expect(marker.tabs[1]).toMatchObject({ dirty: true, isUntitled: true });
+  });
+
+  it("正常退出清掉已保存 tab 的 cursor checkpoint，dirty tab 的保留", async () => {
+    h.files.set(
+      SESSION,
+      JSON.stringify({ version: 1, sessionId: currentSessionId(), startedAt: 42, cleanExit: false }),
+    );
+    useWorkspace.setState({
+      openTabs: [tab({ path: "/w/a.md" }), tab({ path: "/w/b.md", dirty: true })],
+      activeTabPath: "/w/a.md",
+    } as never);
+    trackSessionTabs(useWorkspace.getState(), 1_000);
+    scheduleCursorCheckpoint("/w/a.md", 5, 50, 1_000);
+    scheduleCursorCheckpoint("/w/b.md", 9, 90, 1_000);
+    expect(await flushCursorCheckpoint()).toBe(true);
+
+    expect(await markCleanExit()).toBe(true);
+
+    // 已保存：下次打开是新读一遍文件，旧光标没有恢复价值
+    expect(await readCursorCheckpoint("/w/a.md")).toBeNull();
+    // dirty：恢复正文时要连光标一起还原，不能删
+    expect(await readCursorCheckpoint("/w/b.md")).toMatchObject({ pos: 9, scrollTop: 90 });
   });
 
   it("非正常退出写入的终态同样带 tabs，且 cleanExit 为 false", async () => {

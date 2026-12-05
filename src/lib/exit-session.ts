@@ -12,7 +12,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { appDataRoot } from "./appDataRoot";
 import { writeRecoveryFile } from "./fs";
-import { flushCursorCheckpoint } from "./cursor-checkpoint";
+import { clearCursorCheckpoints, flushCursorCheckpoint } from "./cursor-checkpoint";
 import { enforceDraftQuota } from "./session-recovery";
 import { snapshotSessionTabs } from "./session-tabs";
 import { useWorkspace } from "../store/workspace";
@@ -180,13 +180,18 @@ async function writeSessionMarker(
 export async function markCleanExit(): Promise<boolean> {
   if (!isTauri()) return true;
   const { openTabs } = useWorkspace.getState();
+  const savedPaths: string[] = [];
   for (const tab of openTabs) {
     // 只清「已经保存」的：仍 dirty 的 tab 草稿必须留到下一次 flush
     if (!tab.dirty) {
       const { clearDraft } = await import("./draft-journal");
       await clearDraft(tab.path);
+      savedPaths.push(tab.path);
     }
   }
+  // #409 项 6：已保存 tab 的光标 checkpoint 一并清掉——下次打开是新读一遍文件，
+  // 旧位置没有恢复价值；dirty tab 仍要留着（恢复正文时连光标一起还原）
+  await clearCursorCheckpoints(savedPaths);
   return writeSessionMarker(true);
 }
 

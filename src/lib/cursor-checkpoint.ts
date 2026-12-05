@@ -190,6 +190,45 @@ async function doFlush(durability: "sync" | "none"): Promise<boolean> {
   }
 }
 
+/**
+ * 正常退出清理（#409 项 6）：删掉这些 tab 的 checkpoint。
+ *
+ * 这些 tab 的内容都已落盘，下次打开是「新读一遍文件」，旧光标位置没有恢复价值；
+ * 留着只会让 `cursor.json` 无限增长。仍需恢复的（dirty）tab 由调用方排除在外。
+ *
+ * 与 `flushCursorCheckpoint` 共用同一条链：否则并发 flush 会基于旧表把刚删的条目写回来。
+ * 读失败（`ok=false`，文件可能存在只是这次没读到）时不写，避免按空表覆盖别人的记录。
+ */
+export function clearCursorCheckpoints(paths: readonly string[]): Promise<boolean> {
+  if (!isTauri() || paths.length === 0) return Promise.resolve(true);
+  const result = flushChain.then(() => doClear(paths));
+  flushChain = result.catch(() => true as unknown as boolean);
+  return result;
+}
+
+async function doClear(paths: readonly string[]): Promise<boolean> {
+  const drop = new Set(paths);
+  // 待写队列里同一 path 的快照也要丢掉：否则下一次 flush 会把刚删的 checkpoint 写回来
+  for (const path of drop) pending.delete(path);
+  try {
+    const { ok, file } = await readFile();
+    if (!ok) return false;
+    let changed = false;
+    for (const path of drop) {
+      if (Object.prototype.hasOwnProperty.call(file.tabs, path)) {
+        delete file.tabs[path];
+        changed = true;
+      }
+    }
+    if (!changed) return true;
+    await io.writeTextFile(await cursorPath(), JSON.stringify(file), "sync");
+    return true;
+  } catch {
+    // 删不掉就留着：checkpoint 只是体验优化，不能因此阻断退出
+    return false;
+  }
+}
+
 /** 恢复某个 tab 的光标；没有记录 / 字段不合法时返回 null（不是错误） */
 export async function readCursorCheckpoint(tabPath: string): Promise<CursorSnapshot | null> {
   const { file } = await readFile();
