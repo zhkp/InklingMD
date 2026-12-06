@@ -111,6 +111,8 @@ const SESSION = "/appdata/recovery/main/session.json";
 const DRAFTS = "/appdata/recovery/main/drafts";
 
 const files = new Map<string, string>();
+/** 已发生的目录枚举次数：断言「在途写未落定前 purge 不得开始枚举」 */
+let listDirCalls = 0;
 /** 文件 mtime（微秒）：模拟旧归档缺 archivedAt 时用磁盘时间判龄 */
 const fileMtimeUs = new Map<string, number>();
 let failDelete = false;
@@ -156,6 +158,7 @@ function seedDraft(
 
 beforeEach(() => {
   files.clear();
+  listDirCalls = 0;
   fileMtimeUs.clear();
   failDelete = false;
   failDeleteOnlyPrefix = null;
@@ -180,6 +183,7 @@ beforeEach(() => {
       files.set(path, content);
     },
     listDir: async (path) => {
+      listDirCalls += 1;
       // 与真实 `list_dir_files` 一致：同时给出子目录（isDir）与当前层文件。
       // 总量配额要跨窗口统计，必须能列出 `recovery/` 下的 label 目录。
       const prefix = path.endsWith("/") ? path : `${path}/`;
@@ -1244,16 +1248,16 @@ describe("#409 §8.7 隐私模式：不把正文写到磁盘", () => {
     await enteredP;
     // 写已越过隐私守卫、卡在 IO 上：现在开启隐私并清理
     setDraftWritesEnabled(false);
+    const listedBeforePurge = listDirCalls;
     let settled = false;
     const purge = purgeWindowDrafts().then((result) => {
       settled = true;
       return result;
     });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    // 在途写未落定前不能先删完返回，否则放行后正文会重新出现在盘上
+    // 给清理足够的调度机会：若没有 drain，它会在放行前就枚举目录、删空返回
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(settled).toBe(false);
+    expect(listDirCalls).toBe(listedBeforePurge);
 
     release();
     expect(await writing).toBe(true);
@@ -1308,15 +1312,16 @@ describe("#409 §8.7 隐私模式：不把正文写到磁盘", () => {
     const recovering = applyRecovery(await listDraftsForUi());
     await enteredP;
     setDraftWritesEnabled(false);
+    const listedBeforePurge = listDirCalls;
     let settled = false;
     const purge = purgeWindowDrafts().then((result) => {
       settled = true;
       return result;
     });
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // 在途复制未落定前不得开始枚举 / 删除：否则复制会在清理之后落盘
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(settled).toBe(false);
+    expect(listDirCalls).toBe(listedBeforePurge);
 
     release();
     await recovering;
