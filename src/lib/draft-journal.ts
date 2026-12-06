@@ -139,8 +139,9 @@ export function forgetDeletedDraftFiles(deletedFileNames: ReadonlySet<string>): 
     quotaSaturatedNotified.delete(tabPath);
     adoptedSources.delete(tabPath);
   }
-  // 盘上快照由随后的配额检查按实际文件重建
-  onDiskDraftFiles = null;
+  // 快照里同步移除已删文件名：中止清理时不会按过期快照把已删副本当成还在，
+  // 也不会把仍存在的副本一起置为「未知」而让饱和门禁误拦。
+  for (const name of deletedFileNames) onDiskDraftFiles?.delete(name);
 }
 
 /**
@@ -468,6 +469,45 @@ export async function drainDraftWrites(): Promise<void> {
   }
 }
 
+/**
+ * 隐私清理当前正在删除的那份正文（按文件路径精确匹配）。
+ *
+ * 删除与写入是两条异步链：检查「隐私已关闭」与 `deletePath` 完成之间，用户可能
+ * 重新打开草稿通道并写出**同名**副本。写盘前等这次删除落定，新内容就一定落在
+ * 删除之后（同名文件被重建），不会被清理顺手带走。只拦同一路径的写：其它文档的
+ * 写不会被无关删除拖住（同路径的退出 flush 本来就应该排在删除之后）。
+ */
+let draftDeletionTarget: string | null = null;
+let draftDeletionDone: Promise<void> = Promise.resolve();
+
+/** 隐私清理用：登记一次正文删除；同路径写盘在落笔前会等它结束 */
+export function trackDraftDeletion<T>(filePath: string, run: () => Promise<T>): Promise<T> {
+  // 屏障必须在启动删除**之前**挂上：删除函数内部可能同步触发的写也要看到它
+  let release!: () => void;
+  draftDeletionTarget = filePath;
+  draftDeletionDone = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const finish = () => {
+    if (draftDeletionTarget === filePath) draftDeletionTarget = null;
+    release();
+  };
+  let task: Promise<T>;
+  try {
+    task = run();
+  } catch (err) {
+    finish();
+    throw err;
+  }
+  void task.then(finish, finish);
+  return task;
+}
+
+/** 写盘前等待同名文件的隐私删除；等待后调用方必须重新检查 `draftWritesEnabled` */
+async function waitForDraftDeletion(filePath: string): Promise<void> {
+  if (draftDeletionTarget === filePath) await draftDeletionDone;
+}
+
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
 export function writeDraftNow(
   tab: { path: string; isUntitled: boolean; title?: string; content: string; docId?: string },
@@ -482,11 +522,7 @@ async function writeDraftNowUnlocked(
 ): Promise<boolean> {
   if (!isTauri()) return false;
   // 隐私模式：正文一律不落盘；返回 false 是事实（没有副本），退出确认据此提示
-  if (!draftWritesEnabled) {
-    lastDraftWriteOutcome.set(tab.path, "privacy");
-    lastDraftWriteOk.set(tab.path, false);
-    return false;
-  }
+  if (!draftWritesEnabled) return rejectPrivacy(tab.path);
   // 快路径：UTF-8 字节数恒 ≥ UTF-16 字符数，字符数已经超上限就不必真的序列化
   // （否则一份几十 MB 的文档会先被 JSON.stringify 再拒绝，白吃一份内存）
   if (tab.content.length > maxDraftBytes) return rejectOversize(tab.path);
@@ -537,7 +573,15 @@ async function writeDraftNowUnlocked(
       return rejectQuotaSaturated(tab.path);
     }
     const dir = await recoveryDir();
-    await io.writeTextFile(draftFilePath(dir, key), payload, {
+    const filePath = draftFilePath(dir, key);
+    // 隐私清理可能正在删除同名副本：等这次删除落定再写；等待期间开关可能又打开，
+    // 落笔前必须复核，否则会违背「隐私开启后不产生正文副本」。
+    await waitForDraftDeletion(filePath);
+    if (!draftWritesEnabled) return rejectPrivacy(tab.path);
+    // 等待期间清理可能已忘掉这条 path 的键（删的是同名旧副本）：写盘前重新登记，
+    // 否则未命名 tab 的随机键丢失，之后保存 / 关闭清不到这份刚写下的副本。
+    draftKeys.set(tab.path, key);
+    await io.writeTextFile(filePath, payload, {
       createParents: true,
       // 草稿要能扛住「进程被杀」；掉电由退出时的 Sync flush 兜底（§7.3）
       durability: options.durability ?? "none",
@@ -557,6 +601,13 @@ async function writeDraftNowUnlocked(
 /** 序列化后 JSON 的 UTF-8 字节数（多字节字符按真实字节算，不按字符数） */
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+/** 隐私模式：正文一律不落盘；返回 false 是事实（没有副本），退出确认据此提示 */
+function rejectPrivacy(tabPath: string): false {
+  lastDraftWriteOutcome.set(tabPath, "privacy");
+  lastDraftWriteOk.set(tabPath, false);
+  return false;
 }
 
 /**
@@ -743,6 +794,19 @@ export async function adoptDraft(
     }
     const srcFile = draftFileIn(await draftsDirFor(label), draftId);
     const dstFile = draftFilePath(await recoveryDir(), draftId);
+    // 隐私清理可能正在删除目标路径：等这次删除落定再复制；等待期间开关可能又打开
+    await waitForDraftDeletion(dstFile);
+    if (!draftWritesEnabled) {
+      journaled.delete(tabPath);
+      lastDraftWriteOk.set(tabPath, false);
+      pinnedPaths.delete(tabPath);
+      return;
+    }
+    // 等待期间清理可能已忘掉这条 path 的登记：复制前重新登记，避免新副本无法被清理
+    draftKeys.set(tabPath, draftId);
+    journaled.add(tabPath);
+    lastDraftWriteOk.set(tabPath, true);
+    if (options.pinned) pinnedPaths.add(tabPath);
     try {
       if (io.readFile) {
         const raw = await io.readFile(srcFile);

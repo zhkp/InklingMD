@@ -29,10 +29,12 @@ import {
   currentWindowLabel,
   draftFileKey,
   draftTotalBytes,
+  draftWritesAllowed,
   drainDraftWrites,
   ensureWindowLabel,
   forgetDeletedDraftFiles,
   syncDraftQuotaState,
+  trackDraftDeletion,
 } from "./draft-journal";
 import { detectEol } from "./eol";
 import { createDocId } from "./doc-identity";
@@ -769,6 +771,10 @@ let purgeChain: Promise<unknown> = Promise.resolve();
  *
  * 包括 `pinned`：用户刚选择「不把正文写到磁盘」，留着旧副本与这个承诺冲突。
  * 只动当前 label 的目录，其它窗口有自己的设置与目录。
+ *
+ * 直接调用者契约：调用前必须已关闭草稿通道（`draftWritesAllowed() === false`）。
+ * 清理期间通道若被重新打开（用户关闭隐私），本次清理立即中止：已删除的文件同步
+ * 清登记，未删的原样保留；不会把关闭后新写出的副本当成清理对象。
  */
 export function purgeWindowDrafts(): Promise<PurgeDraftsResult> {
   const run = purgeChain.then(() => purgeWindowDraftsUnlocked());
@@ -781,6 +787,9 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
   // 先等在途写落定：隐私开关只挡住了新写；已经越过守卫的写会继续落盘，
   // 不等它们结束就删，刚清掉的正文会被重新写回来。
   await drainDraftWrites();
+  // 等待期间用户可能已经关闭隐私（草稿通道重新打开）：本次清理必须放弃，
+  // 否则会把关闭之后新写出的正文一并删掉。不枚举、不清登记、不改配额。
+  if (draftWritesAllowed()) return { deleted: 0, failed: 0, unknown: false };
   let draftsDir: string;
   let entries: RecoveryDirEntry[];
   try {
@@ -797,8 +806,18 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
   let failed = 0;
   for (const entry of entries) {
     if (entry.isDir || !entry.name.endsWith(".json")) continue;
+    // 删除过程中用户可能关闭隐私：立即中止，后面的文件不再删。
+    // 已删掉的文件要同步忘掉登记（否则退出确认会凭旧 true 误判有副本）；
+    // 未删的保留登记，后续保存 / 下次清理还能继续处理。
+    if (draftWritesAllowed()) {
+      if (deleted > 0) forgetDeletedDraftFiles(deletedFiles);
+      return { deleted, failed, unknown: false };
+    }
     try {
-      await io.deletePath(`${draftsDir}${sep}${entry.name}`);
+      // 删除也要与同路径写盘串行：检查通过后到 deletePath 完成之间，用户可能重新
+      // 打开草稿通道并写出同名副本；写盘路径会等这次删除落定后再写。
+      const filePath = `${draftsDir}${sep}${entry.name}`;
+      await trackDraftDeletion(filePath, () => io.deletePath(filePath));
       deletedFiles.add(entry.name);
       deleted += 1;
     } catch (err) {
@@ -806,6 +825,11 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
       failed += 1;
       console.warn("[recovery] 隐私清理：删除草稿失败，正文可能仍在盘上:", entry.name, err);
     }
+  }
+  // 末次删除期间用户也可能关闭隐私：不能再按「全部清空」抹掉新写副本的登记
+  if (draftWritesAllowed()) {
+    if (deleted > 0) forgetDeletedDraftFiles(deletedFiles);
+    return { deleted, failed, unknown: false };
   }
   // 全部删成功就丢弃所有按 path 的登记；有删不掉的副本时只忘掉已删成功的——
   // 残留路径必须保留登记，保存成功或下次清理才能继续删；已删路径若不清，
