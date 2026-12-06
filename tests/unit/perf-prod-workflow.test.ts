@@ -15,6 +15,12 @@ const WORKFLOW = readFileSync(
   "utf8",
 ).replace(/\r\n/g, "\n");
 
+// 对照用的 dev 通道（#453）：check 名冲突检测必须解析两边的 job 名。
+const DEV_WORKFLOW = readFileSync(
+  ".github/workflows/benchmark.yml",
+  "utf8",
+).replace(/\r\n/g, "\n");
+
 /**
  * 剔除尾部属于**下一个 job** 的注释行（#421 评审 R4-1）。
  *
@@ -33,6 +39,33 @@ function stripTrailingComments(block: string, commentIndent: number): string {
     break;
   }
   return lines.join("\n");
+}
+
+/**
+ * 解析工作流所有 job 的 check 名（#453）。
+ *
+ * GitHub Actions 的 check 名 = job 的 `name`，缺省回落到 job id；`gh pr checks`
+ * 按 name 去重，同名时只保留一条——所以「prod 与 dev 不重名」必须从 YAML 实际
+ * 声明的 name 上验证，而不是靠 job id 推测。只认 4 空格缩进的 job 属性，
+ * 不会命中 6 空格起的 `- name:` 步骤。
+ */
+function jobCheckNames(source: string): { id: string; checkName: string }[] {
+  const jobsStart = source.indexOf("\njobs:\n");
+  expect(jobsStart, "找不到 jobs 块").toBeGreaterThan(-1);
+  const jobsSection = source.slice(jobsStart + 1);
+  const ids = [...jobsSection.matchAll(/^ {2}([a-zA-Z0-9_-]+):\n/gm)].map(
+    (m) => m[1],
+  );
+  expect(ids.length, "jobs 块里没解析到任何 job").toBeGreaterThan(0);
+  return ids.map((id) => {
+    const start = jobsSection.indexOf(`\n  ${id}:\n`);
+    expect(start, `找不到 job：${id}`).toBeGreaterThan(-1);
+    const rest = jobsSection.slice(start + 1);
+    const next = rest.slice(1).search(/\n {2}[a-zA-Z0-9_-]+:\n/);
+    const block = next === -1 ? rest : rest.slice(0, next + 1);
+    const display = /^ {4}name: (.+)$/m.exec(block);
+    return { id, checkName: display ? display[1].trim() : id };
+  });
 }
 
 /** 取某个 dispatch input 块（从 `      <name>:` 到下一个 6 空格输入或 `permissions:`），避免跨 input 误判 */
@@ -165,6 +198,39 @@ describe("benchmark-prod 工作流契约", () => {
         new RegExp(`^ {6}${input}:$`, "m"),
       );
     }
+  });
+
+  it("prod 三段 job 的 check 名带 -prod 后缀，且与 dev 通道零重名（#453）", () => {
+    const dev = jobCheckNames(DEV_WORKFLOW);
+    const prod = jobCheckNames(WORKFLOW);
+
+    // 反空转：两套 job 都要真的解析到，否则下面的「零交集」是空断言
+    expect(prod.map((j) => j.id)).toEqual(["benchmark", "retest", "retest2"]);
+    expect(dev.map((j) => j.id)).toEqual(
+      expect.arrayContaining(["benchmark", "retest", "retest2"]),
+    );
+
+    // dev 通道没有 job 级 name，check 名回落到 job id——这是需要避让的基线
+    const devNames = new Set(dev.map((j) => j.checkName));
+    expect([...devNames].sort()).toEqual(["benchmark", "retest", "retest2"]);
+
+    // prod 每个 job 必须显式声明 name：缺省会回落到同名的 job id，
+    // `gh pr checks` 又会按 name 只留一条，prod 的 failure 被 dev 遮蔽。
+    for (const job of prod) {
+      expect(job.checkName, `prod job ${job.id} 缺少唯一的 name`).toBe(
+        `${job.id}-prod`,
+      );
+    }
+
+    // 三段互不重复，且与 dev 通道零交集
+    const prodNames = prod.map((j) => j.checkName);
+    expect(new Set(prodNames).size, "prod 三段 check 名有重复").toBe(
+      prodNames.length,
+    );
+    const collisions = prodNames.filter((n) => devNames.has(n));
+    expect(collisions, `prod 与 dev 的 check 名冲突：${collisions.join("、")}`).toEqual(
+      [],
+    );
   });
 
   it("以生产构建口径运行，并逐 job 把档位/场景/播种/绝对判定接上（#421 评审 R5-1）", () => {
