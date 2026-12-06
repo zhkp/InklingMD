@@ -16,10 +16,11 @@
   "metrics": {
     "frameMs": {
       "median": 16.7,
-      "p95": 17.2,
-      "max": 22.1,
+      "p95": 17.4,
+      "max": 22.2,
       "n": 240,
       "history": [
+        16.7,
         16.7,
         16.7,
         16.7
@@ -27,7 +28,8 @@
       "historyP95": [
         17.1,
         17,
-        17.2
+        17.2,
+        17.4
       ]
     },
     "longTaskCount": {
@@ -37,6 +39,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0,
         0
@@ -51,6 +54,7 @@
       "history": [
         0,
         0,
+        0,
         0
       ]
     },
@@ -61,6 +65,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0,
         0
@@ -75,6 +80,7 @@
       "history": [
         0,
         0,
+        0,
         0
       ]
     },
@@ -85,6 +91,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0,
         0
@@ -99,6 +106,7 @@
       "history": [
         0,
         0,
+        0,
         0
       ]
     },
@@ -111,11 +119,12 @@
       "history": [
         0,
         0,
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45.3,
+      "median": 48.95,
       "p95": null,
       "max": null,
       "n": null,
@@ -123,11 +132,12 @@
       "history": [
         34.25,
         45.85,
-        45.3
+        45.3,
+        48.95
       ]
     },
     "probeLayoutMs": {
-      "median": 13,
+      "median": 12.65,
       "p95": null,
       "max": null,
       "n": null,
@@ -135,11 +145,12 @@
       "history": [
         8.3,
         11.4,
-        13
+        13,
+        12.65
       ]
     },
     "probeCpuMs": {
-      "median": 32.3,
+      "median": 36.3,
       "p95": null,
       "max": null,
       "n": null,
@@ -147,10 +158,11 @@
       "history": [
         25.95,
         34.45,
-        32.3
+        32.3,
+        36.3
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T17:57:53.141Z"
+  "updatedAt": "2026-12-06T18:09:25.852Z"
 }
