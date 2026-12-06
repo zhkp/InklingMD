@@ -78,10 +78,10 @@ import {
   listDrafts,
   listDraftsForUi,
   markDraftsHandled,
+  mergeDraftIntoExistingTab,
   purgeWindowDrafts,
   readSessionMarker,
-} from "../../src/lib/session-recovery";
-import {
+} from "../../src/lib/session-recovery";import {
   __setDraftTotalBytes,
   __setJournalIo,
   __setNoticeSink,
@@ -105,7 +105,8 @@ import {
   flushAllDrafts,
   journalHealth,
 } from "../../src/lib/exit-session";
-import { useWorkspace } from "../../src/store/workspace";
+import { useWorkspace, type OpenTab } from "../../src/store/workspace";
+import { withPathLock } from "../../src/store/workspace/shared";
 
 const SESSION = "/appdata/recovery/main/session.json";
 const DRAFTS = "/appdata/recovery/main/drafts";
@@ -154,6 +155,24 @@ function seedDraft(
     }),
   );
   return file;
+}
+
+/** 恢复建 tab 用的快照对象（与 openTabWithSnapshot 入参同形） */
+function snapshotTab(path: string, content = "恢复内容"): OpenTab {
+  return {
+    path,
+    docId: `doc-${path}`,
+    content,
+    dirty: true,
+    isUntitled: false,
+    lastSavedAt: null,
+    cursorPos: null,
+    scrollTop: null,
+    diskContent: "",
+    diskStat: { mtimeUs: 0, size: 0 },
+    diskMtime: 0,
+    recovered: true,
+  } as OpenTab;
 }
 
 beforeEach(() => {
@@ -1168,6 +1187,90 @@ describe("#365 TTL 清理", () => {
     expect(files.has(pinned)).toBe(false);
     // 其它窗口有自己的设置与目录，不在本窗口「不写盘」承诺范围内
     expect(files.has(otherFile)).toBe(true);
+  });
+
+  it("路径锁（#409 §4.3）：同 path 并发建 tab 只成功一次，抛错后锁释放", async () => {
+    const store = useWorkspace.getState();
+    const results = await Promise.all([
+      withPathLock("/w/lock.md", async () => store.openTabWithSnapshot(snapshotTab("/w/lock.md"))),
+      withPathLock("/w/lock.md", async () => store.openTabWithSnapshot(snapshotTab("/w/lock.md"))),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(useWorkspace.getState().openTabs.filter((t) => t.path === "/w/lock.md")).toHaveLength(1);
+
+    // 前一笔记抛错时锁也必须释放，否则该 path 的打开会永久挂住
+    await expect(
+      withPathLock("/w/boom.md", async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    await expect(
+      withPathLock("/w/boom.md", async () => "next"),
+    ).resolves.toBe("next");
+  });
+
+  it("合并走同一把 path 锁：在途建 tab 未释放前，merge 不会插进去改内容", async () => {
+    useWorkspace.setState({
+      openTabs: [{ ...snapshotTab("/w/serial.md", "编辑器里的内容"), dirty: false }],
+      activeTabPath: "/w/serial.md",
+    } as never);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holding = withPathLock("/w/serial.md", () => gate);
+
+    const draft = {
+      draftId: "/appdata/recovery/main/drafts/x.json",
+      sessionId: "s1",
+      tabPath: "/w/serial.md",
+      isUntitled: false,
+      title: "serial.md",
+      content: "草稿里的内容",
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+    let merged = false;
+    const pending = mergeDraftIntoExistingTab(draft, null).then((r) => {
+      merged = true;
+      return r;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 锁未释放：merge 必须还在排队，不能先把草稿内容写进 tab
+    expect(merged).toBe(false);
+    expect(useWorkspace.getState().openTabs[0].content).toBe("编辑器里的内容");
+
+    release();
+    await holding;
+    await expect(pending).resolves.toBe("merged");
+    expect(useWorkspace.getState().openTabs[0].content).toBe("草稿里的内容");
+  });
+
+  it("applyRecovery 对同一已打开 path 走合并分支，不会建出重复 tab", async () => {
+    seedDraft("/w/dup.md", { content: "草稿正文" });
+    useWorkspace.setState({
+      openTabs: [{ ...snapshotTab("/w/dup.md", "旧内容"), dirty: false }],
+      activeTabPath: "/w/dup.md",
+    } as never);
+    const draft = {
+      draftId: draftFile("/w/dup.md"),
+      sessionId: "s1",
+      tabPath: "/w/dup.md",
+      isUntitled: false,
+      title: "dup.md",
+      content: "草稿正文",
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+
+    const result = await applyRecovery([draft]);
+    expect(result.restored).toBe(0);
+    expect(result.restoredPaths).toEqual(["/w/dup.md"]);
+    const tabs = useWorkspace.getState().openTabs.filter((t) => t.path === "/w/dup.md");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].content).toBe("草稿正文");
+    expect(tabs[0].dirty).toBe(true);
   });
 
   it("归档带上上一会话的 tab 账（孤儿判定的证据来源）", async () => {

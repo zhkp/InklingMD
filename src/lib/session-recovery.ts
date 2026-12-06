@@ -39,7 +39,8 @@ import {
 import { detectEol } from "./eol";
 import { createDocId } from "./doc-identity";
 import { readCursorCheckpoint } from "./cursor-checkpoint";
-import { useWorkspace } from "../store/workspace";
+import { useWorkspace, type OpenTab } from "../store/workspace";
+import { withPathLock } from "../store/workspace/shared";
 
 /** 设计 §8.3：7 天 TTL（是否可清还取决于会话归属与 handled，见 cleanupExpiredDrafts） */
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -853,81 +854,101 @@ export async function applyRecovery(
   drafts: RecoverableDraft[],
 ): Promise<{ restored: number; restoredPaths: string[] }> {
   if (drafts.length === 0) return { restored: 0, restoredPaths: [] };
-  const state = useWorkspace.getState();
   const { readDocument } = await import("./fs");
-  const restored = [];
+  const createdTabs: OpenTab[] = [];
   /** 合并进已打开 tab 的 path：内容已被接手，但仍要排除在本次 TTL 清理之外 */
   const mergedPaths: string[] = [];
   for (const draft of drafts) {
-    // 已打开的 tab 走合并：不能因为「这个文件已经开着」就把草稿丢掉，
-    // 也不能无条件用草稿覆盖用户手上正在改的内容
-    if (state.openTabs.some((t) => t.path === draft.tabPath)) {
-      const cursor = await readCursorCheckpoint(draft.tabPath);
-      if (mergeDraftIntoExistingTab(draft, cursor) === "merged") {
-        mergedPaths.push(draft.tabPath);
-        // 这份 tab 之后写到哪个草稿文件，必须仍是这份副本（否则它永远清不掉）
+    // 单 path 一把锁（#409 §4.3）：读盘快照 / 合并 / 建 tab 属同一个临界区，
+    // 否则并发 openFile 会在「读盘完成到建 tab 之间」插进来，建出两个同 path tab。
+    // `withPathLock` 在正常结束与抛错时都会释放（tail 的 then 双分支），不会挂住该 path。
+    const outcome = await withPathLock(
+      draft.tabPath,
+      async (): Promise<"created" | "merged" | "kept"> => {
+        // 锁内复查：等待锁期间这个 path 可能已被别的入口打开，转合并分支
+        if (useWorkspace.getState().openTabs.some((t) => t.path === draft.tabPath)) {
+          const cursor = await readCursorCheckpoint(draft.tabPath);
+          if (mergeDraftIntoExistingTabLocked(draft, cursor) === "merged") {
+            // 这份 tab 之后写到哪个草稿文件，必须仍是这份副本（否则它永远清不掉）
+            await adoptDraft(draft.tabPath, draft.draftId, {
+              pinned: draft.pinned,
+              windowLabel: draft.windowLabel,
+            });
+            return "merged";
+          }
+          return "kept";
+        }
+
+        // 有路径的草稿必须先取一次「当前磁盘基线」：否则 `saveTab` 的一致性预检
+        // 因为基线为空而永远判「没冲突」，用户点恢复再保存就会静默覆盖外部改动
+        let diskContent: string | undefined;
+        let diskStat: { mtimeUs: number; size: number } | undefined;
+        let diskMtime: number | undefined;
+        let eol: ReturnType<typeof detectEol> | undefined;
+        if (!draft.isUntitled) {
+          try {
+            // 成对读取（内容与 stat 同源），且与建 tab 同处锁内
+            const snapshot = await readDocument(draft.tabPath);
+            diskContent = snapshot.content;
+            diskStat = snapshot.stat;
+            diskMtime = snapshot.stat.mtimeUs / 1000;
+            // 换行风格必须跟磁盘一致：恢复出的 tab 没有这份元信息时，
+            // 保存会用 LF 重写整份 CRLF 文件（#401 刚做完的换行保真就白做了）
+            eol = detectEol(snapshot.content);
+          } catch {
+            // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
+          }
+        }
+        // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它；
+        // 其它窗口的副本会被收编到当前 label
         await adoptDraft(draft.tabPath, draft.draftId, {
           pinned: draft.pinned,
           windowLabel: draft.windowLabel,
         });
-      }
-      continue;
-    }
-    // 有路径的草稿必须先取一次「当前磁盘基线」：否则 `saveTab` 的一致性预检
-    // 因为基线为空而永远判「没冲突」，用户点恢复再保存就会静默覆盖外部改动
-    let diskContent: string | undefined;
-    let diskStat: { mtimeUs: number; size: number } | undefined;
-    let diskMtime: number | undefined;
-    let eol: ReturnType<typeof detectEol> | undefined;
-    if (!draft.isUntitled) {
-      try {
-        const snapshot = await readDocument(draft.tabPath);
-        diskContent = snapshot.content;
-        diskStat = snapshot.stat;
-        diskMtime = snapshot.stat.mtimeUs / 1000;
-        // 换行风格必须跟磁盘一致：恢复出的 tab 没有这份元信息时，
-        // 保存会用 LF 重写整份 CRLF 文件（#401 刚做完的换行保真就白做了）
-        eol = detectEol(snapshot.content);
-      } catch {
-        // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
-      }
-    }
-    // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它；
-    // 其它窗口的副本会被收编到当前 label
-    await adoptDraft(draft.tabPath, draft.draftId, {
-      pinned: draft.pinned,
-      windowLabel: draft.windowLabel,
-    });
-    // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
-    const cursor = await readCursorCheckpoint(draft.tabPath);
-    restored.push({
-      path: draft.tabPath,
-      docId: createDocId(),
-      content: draft.content,
-      dirty: true,
-      isUntitled: draft.isUntitled,
-      lastSavedAt: null,
-      cursorPos: cursor?.pos ?? null,
-      scrollTop: cursor?.scrollTop ?? null,
-      diskContent,
-      diskStat,
-      diskMtime,
-      // 与 openFile 同源：不填就会按 LF 写回，整份 CRLF 文件被重写
-      eol: eol?.eol,
-      eolMixed: eol?.mixed,
-      finalNewline: eol?.finalNewline,
-      // 用户还没动过：不排自动保存（否则 2s 后把停机期间的外部修改静默覆盖）
-      recovered: true,
-    });
+        // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
+        const cursor = await readCursorCheckpoint(draft.tabPath);
+        const restoredTab: OpenTab = {
+          path: draft.tabPath,
+          docId: createDocId(),
+          content: draft.content,
+          dirty: true,
+          isUntitled: draft.isUntitled,
+          lastSavedAt: null,
+          cursorPos: cursor?.pos ?? null,
+          scrollTop: cursor?.scrollTop ?? null,
+          diskContent,
+          diskStat,
+          diskMtime,
+          // 与 openFile 同源：不填就会按 LF 写回，整份 CRLF 文件被重写
+          ...(eol && eol.eol !== null ? { eol: eol.eol } : {}),
+          ...(eol?.mixed ? { eolMixed: true } : {}),
+          ...(eol ? { finalNewline: eol.finalNewline } : {}),
+          // 用户还没动过：不排自动保存（否则 2s 后把停机期间的外部修改静默覆盖）
+          recovered: true,
+        };
+        if (useWorkspace.getState().openTabWithSnapshot(restoredTab)) {
+          createdTabs.push(restoredTab);
+          return "created";
+        }
+        // 锁内已存在（理论不可达，防御）：回到合并语义，不建重复 tab
+        if (mergeDraftIntoExistingTabLocked(draft, cursor) === "merged") {
+          await adoptDraft(draft.tabPath, draft.draftId, {
+            pinned: draft.pinned,
+            windowLabel: draft.windowLabel,
+          });
+          return "merged";
+        }
+        return "kept";
+      },
+    );
+    if (outcome === "merged") mergedPaths.push(draft.tabPath);
   }
 
-  if (restored.length > 0) {
-    const first = restored[0];
-    // 必须重取：循环里的 mergeDraftIntoExistingTab 已经改过 openTabs，
-    // 用进入函数时那份快照整体替换会把合并结果回滚（内容还在草稿里，但 tab 又变干净）
-    const latest = useWorkspace.getState();
+  if (createdTabs.length > 0) {
+    const first = createdTabs[0];
+    // 必须重取：循环里的合并分支已经改过 openTabs，用进入函数时的快照整体替换
+    // 会把合并结果回滚（内容还在草稿里，但 tab 又变干净）
     useWorkspace.setState({
-      openTabs: [...latest.openTabs, ...restored],
       activeTabPath: first.path,
       // 与 mainTabPatch 的约定一致：无标题草稿也有虚拟路径（untitled-N）
       currentFile: first.path,
@@ -941,8 +962,8 @@ export async function applyRecovery(
     } as never);
   }
   return {
-    restored: restored.length,
-    restoredPaths: [...restored.map((tab) => tab.path), ...mergedPaths],
+    restored: createdTabs.length,
+    restoredPaths: [...createdTabs.map((tab) => tab.path), ...mergedPaths],
   };
 }
 
@@ -953,6 +974,21 @@ export async function applyRecovery(
  * 用草稿覆盖它就是拿旧副本砸新内容。保留草稿文件，交给「保存成功」或 TTL 收尾。
  */
 export function mergeDraftIntoExistingTab(
+  draft: RecoverableDraft,
+  cursor: { pos: number | null; scrollTop: number | null } | null = null,
+): Promise<"merged" | "kept-existing"> {
+  // 与 openFile / 建 tab 共用同一把 path 锁（#409 §4.3）：合并期间不允许并发建 tab
+  return withPathLock(draft.tabPath, async () =>
+    mergeDraftIntoExistingTabLocked(draft, cursor),
+  );
+}
+
+/**
+ * `mergeDraftIntoExistingTab` 的锁内实现。
+ *
+ * 只能由已持锁的调用方使用（`applyRecovery` 在同一把锁里直接调它，避免重复取锁死锁）。
+ */
+function mergeDraftIntoExistingTabLocked(
   draft: RecoverableDraft,
   cursor: { pos: number | null; scrollTop: number | null } | null = null,
 ): "merged" | "kept-existing" {
