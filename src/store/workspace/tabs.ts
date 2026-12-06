@@ -172,6 +172,14 @@ export interface TabsSlice {
    */
   openFileStandalone: (filePath: string) => Promise<void>;
   /**
+   * 用「成对读取」的结果建立 tab（#409 §4.3，崩溃恢复专用）。
+   *
+   * **调用方必须已持有 `withPathLock(path)`**：读盘快照与建 tab 属同一个临界区，
+   * 否则并发 `openFile` 会在两者之间插入，建出两个同 path tab。锁内复查：同 path
+   * 已存在时不追加并返回 false，由调用方转合并分支。
+   */
+  openTabWithSnapshot: (tab: OpenTab) => boolean;
+  /**
    * 新建未命名草稿标签页（Ctrl+N）。不关联磁盘文件，内容为空。
    * 首次 Ctrl+S 保存时弹另存为对话框选择保存位置，保存后转为普通文件 tab。
    */
@@ -1017,6 +1025,18 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
         diskContent: snapshot.content,
         detectedAt: Date.now(),
       });
+    },
+
+    // #409 §4.3：崩溃恢复用。调用方已持 path 锁（见 withPathLock），这里只做
+    // 锁内复查与追加——「读盘快照 → 建 tab」整个临界区不允许被并发 openFile 插入
+    openTabWithSnapshot: (tab) => {
+      let created = false;
+      set((current) => {
+        if (current.openTabs.some((t) => t.path === tab.path)) return {};
+        created = true;
+        return { openTabs: [...current.openTabs, tab] };
+      });
+      return created;
     },
 
     switchTab: (filePath) => {
