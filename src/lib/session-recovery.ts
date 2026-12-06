@@ -221,13 +221,6 @@ export async function readSessionMarker(): Promise<SessionMarker | null> {
 }
 
 /**
- * 把本次会话的 tab 元数据写进 `session.json`（#409 项 4 写入侧）。
- *
- * 只更新 `tabs` 与 `savedAt`，其余字段（`sessionId` / `startedAt` / `cleanExit`）原样保留。
- * 标记里的 `sessionId` 与当前会话不一致时**不写**——那说明这份标记属于另一个窗口或上一次
- * 运行，覆盖它会把别人的会话状态写坏（派生窗口与主窗口共用同一个 recovery 根）。
- */
-/**
  * `session.json` 的写入链：防抖写与退出终态是**两个写者**，不串行化时退出写的
  * `cleanExit:true` 可能被随后到点的防抖写（旧标记 `cleanExit:false`）覆盖，
  * 下次启动就会把正常退出误判成崩溃。
@@ -262,6 +255,13 @@ function enqueueMarkerWrite<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+/**
+ * 把本次会话的 tab 元数据写进 `session.json`（#409 项 4 写入侧）。
+ *
+ * 只更新 `tabs` 与 `savedAt`，其余字段（`sessionId` / `startedAt` / `cleanExit`）原样保留。
+ * 标记里的 `sessionId` 与当前会话不一致时**不写**——那说明这份标记属于另一个窗口或上一次
+ * 运行，覆盖它会把别人的会话状态写坏（派生窗口与主窗口共用同一个 recovery 根）。
+ */
 export function updateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
   return enqueueMarkerWrite(() => doUpdateSessionTabs(tabs));
 }

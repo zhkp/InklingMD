@@ -79,19 +79,6 @@ let saveChain: Promise<void> = Promise.resolve();
  * 否则重入守卫（issue #91）与「Ctrl+S 后立刻再按」的语义都会变。
  * 只有已有保存在跑时才排到链尾，保证同一时刻只有一个 tab 在写盘。
  */
-/**
- * 批量关闭 = 用户选择「丢弃」：与单关 `closeTab` 一致地清掉草稿与 cursor checkpoint。
- *
- * 不清会留下 `pinned:false` 的孤儿草稿：它们既不属于任何归档，也不在会话 tab 账里，
- * 恢复区的孤儿规则会在 TTL 后把它们当「删除失败」回收——而用户从未对它们做过丢弃决定。
- */
-function discardClosedTabs(tabs: ReadonlyArray<{ path: string }>): void {
-  for (const tab of tabs) {
-    void clearDraft(tab.path, { releaseOnKeep: true });
-    void clearCursorCheckpoints([tab.path]);
-  }
-}
-
 function enqueueSave(path: string, task: () => Promise<void>): Promise<void> {
   const start = (): Promise<void> => {
     saveQueue.delete(path);
@@ -113,6 +100,19 @@ function enqueueSave(path: string, task: () => Promise<void>): Promise<void> {
   saveChain = queued.catch(() => undefined);
   saveQueue.set(path, queued);
   return queued;
+}
+
+/**
+ * 批量关闭 = 用户选择「丢弃」：与单关 `closeTab` 一致地清掉草稿与 cursor checkpoint。
+ *
+ * 不清会留下 `pinned:false` 的孤儿草稿：它们既不属于任何归档，也不在会话 tab 账里，
+ * 恢复区的孤儿规则会在 TTL 后把它们当「删除失败」回收——而用户从未对它们做过丢弃决定。
+ */
+function discardClosedTabs(tabs: ReadonlyArray<{ path: string }>): void {
+  for (const tab of tabs) {
+    void clearDraft(tab.path, { releaseOnKeep: true });
+    void clearCursorCheckpoints([tab.path]);
+  }
 }
 
 /** 标签页 / 活跃文档 / 分屏 slice */

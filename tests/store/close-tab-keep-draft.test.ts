@@ -111,4 +111,36 @@ describe("#409 关闭标签页：keepDraft", () => {
     expect(clearCursorMock).toHaveBeenCalledTimes(2);
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
+
+  it("closeToRight 只清关点右侧：左侧与关点不动，右侧逐个清草稿与 cursor", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],
+      activeTabPath: "/w/c.md",
+    } as never);
+
+    useWorkspace.getState().closeToRight("/w/a.md");
+
+    // 右侧两份必须精确清到（写错关点边界会删掉不该删的副本）
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/b.md", { releaseOnKeep: true });
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/c.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/b.md"]);
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/c.md"]);
+    // 关点本身及其左侧一律不动
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/a.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/a.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/a.md"]);
+  });
+
+  it("closeToRight 关点在最右：没有任何要关闭的 tab，零清理调用", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],
+      activeTabPath: "/w/c.md",
+    } as never);
+
+    useWorkspace.getState().closeToRight("/w/c.md");
+
+    expect(clearDraftMock).not.toHaveBeenCalled();
+    expect(clearCursorMock).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().openTabs).toHaveLength(3);
+  });
 });
