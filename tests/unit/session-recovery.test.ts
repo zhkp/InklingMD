@@ -77,6 +77,7 @@ import {
   findRecoverableDrafts,
   listDrafts,
   markDraftsHandled,
+  purgeWindowDrafts,
   readSessionMarker,
 } from "../../src/lib/session-recovery";
 import {
@@ -1125,8 +1126,34 @@ describe("#365 TTL 清理", () => {
     expect(files.has(file)).toBe(true);
   });
 
-  it("归档带上上一会话的 tab 账（孤儿判定的证据来源）", async () => {
-    const tabs = [{ path: "/w/a.md", isUntitled: false, dirty: true, lastAccess: 1 }];
+  it("隐私清理：删掉当前窗口全部副本（含 pinned），其它窗口不动", async () => {
+    const normal = seedDraft("/w/a.md");
+    const pinned = seedDraft("/w/p.md", { pinned: true });
+    const otherFile = "/appdata/recovery/other/drafts/keep.json";
+    files.set(
+      otherFile,
+      JSON.stringify({
+        version: 1,
+        draftId: "keep",
+        sessionId: "s-other",
+        tabPath: "/w/o.md",
+        isUntitled: false,
+        title: "o.md",
+        content: "别人的内容",
+        pinned: false,
+        updatedAt: 1,
+      }),
+    );
+
+    expect(await purgeWindowDrafts()).toBe(2);
+
+    expect(files.has(normal)).toBe(false);
+    expect(files.has(pinned)).toBe(false);
+    // 其它窗口有自己的设置与目录，不在本窗口「不写盘」承诺范围内
+    expect(files.has(otherFile)).toBe(true);
+  });
+
+  it("归档带上上一会话的 tab 账（孤儿判定的证据来源）", async () => {    const tabs = [{ path: "/w/a.md", isUntitled: false, dirty: true, lastAccess: 1 }];
     files.set(
       SESSION,
       JSON.stringify({

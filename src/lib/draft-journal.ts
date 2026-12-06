@@ -84,8 +84,41 @@ const DRAFT_MAX_MB = DRAFT_MAX_BYTES / (1024 * 1024);
  * `oversize` / `quota` 是「主动跳过」，与 IO 失败必须分开：把它们算成写盘故障会让
  * `journalHealth` 误降，其它明明有副本的文档在退出确认里也会被说成「永久丢失」。
  */
-type DraftWriteOutcome = "ok" | "oversize" | "quota" | "error";
+type DraftWriteOutcome = "ok" | "oversize" | "quota" | "error" | "privacy";
 export const lastDraftWriteOutcome = new Map<string, DraftWriteOutcome>();
+
+/**
+ * 隐私模式（#409 §8.7「不把正文写到磁盘」）：为 false 时草稿通道完全关闭。
+ *
+ * 关闭时**不产生任何正文文件**：防抖写被取消、`writeDraftNow` 直接返回 false
+ * （outcome 记 `privacy`，退出确认据此如实提示「没有恢复副本」）。设置层在切换时
+ * 还会清掉当前窗口已有的副本（见 `purgeWindowDrafts`）。
+ */
+let draftWritesEnabled = true;
+
+export function setDraftWritesEnabled(enabled: boolean): void {
+  draftWritesEnabled = enabled;
+  if (!enabled) cancelPendingDrafts();
+}
+
+export function draftWritesAllowed(): boolean {
+  return draftWritesEnabled;
+}
+
+/**
+ * 隐私清理后丢掉所有按 path 的登记：文件已删、盘上快照也已过期；
+ * 留着会让重新开启草稿通道后的第一次写沿用旧键 / 旧 pinned 标记。
+ */
+export function clearOnDiskDraftSnapshot(): void {
+  onDiskDraftFiles = null;
+  draftKeys.clear();
+  pinnedPaths.clear();
+  pinnedChecked.clear();
+  journaled.clear();
+  lastDraftWriteOk.clear();
+  lastDraftWriteOutcome.clear();
+  adoptedSources.clear();
+}
 
 /**
  * draftId(tabPath) → 盘上是否存在可信副本（退出确认据此判断「有没有副本」）。
@@ -273,6 +306,8 @@ export function __resetSession(windowLabelOverride?: string): void {
   windowLabel = windowLabelOverride ?? "main";
   labelReady = windowLabelOverride ? Promise.resolve() : null;
   sessionId = newId();
+  // 隐私模式是设置层投射到本模块的运行期状态：测试重置会话时一并恢复默认
+  draftWritesEnabled = true;
 }
 
 export function currentSessionId(): string {
@@ -364,7 +399,8 @@ export function scheduleDraft(tab: {
   content: string;
   docId?: string;
 }): void {
-  if (!isTauri()) return;
+  // 隐私模式：不排任何写盘任务
+  if (!isTauri() || !draftWritesEnabled) return;
   const key = tab.path;
   const existing = timers.get(key);
   if (existing !== undefined) window.clearTimeout(existing);
@@ -406,6 +442,12 @@ async function writeDraftNowUnlocked(
   options: { durability?: "sync" | "none"; pinned?: boolean },
 ): Promise<boolean> {
   if (!isTauri()) return false;
+  // 隐私模式：正文一律不落盘；返回 false 是事实（没有副本），退出确认据此提示
+  if (!draftWritesEnabled) {
+    lastDraftWriteOutcome.set(tab.path, "privacy");
+    lastDraftWriteOk.set(tab.path, false);
+    return false;
+  }
   // 快路径：UTF-8 字节数恒 ≥ UTF-16 字符数，字符数已经超上限就不必真的序列化
   // （否则一份几十 MB 的文档会先被 JSON.stringify 再拒绝，白吃一份内存）
   if (tab.content.length > maxDraftBytes) return rejectOversize(tab.path);
@@ -670,6 +712,8 @@ export async function keepDraftOnClose(tab: {
 }): Promise<boolean> {
   // 浏览器 / 预览环境没有文件型草稿通道：没有副本可留，也不该因此挡住关闭
   if (!isTauri()) return true;
+  // 隐私模式：写副本就违背「不把正文写到磁盘」，如实返回失败
+  if (!draftWritesEnabled) return false;
   const timer = timers.get(tab.path);
   if (timer !== undefined) {
     window.clearTimeout(timer);

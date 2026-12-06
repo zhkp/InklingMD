@@ -17,7 +17,7 @@ import { LinkDialog } from "./components/Editor/LinkDialog";
 import { EditorTopbar } from "./components/Topbar/EditorTopbar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
-import { useSettings } from "./store/settings";
+import { initPrivacyMode, useSettings } from "./store/settings";
 import { useAutoSave } from "./lib/useAutoSave";
 import { useFileWatcher } from "./lib/useFileWatcher";
 import { useWorkspaceDirWatcher } from "./lib/workspaceDirWatcher";
@@ -133,6 +133,11 @@ function App() {
       setSearchShowReplace(false);
     }
   }, [mainSourceMode]);
+
+  // 隐私模式（#409 §8.7）：按持久化设置初始化草稿通道，开启时清掉本窗口旧副本
+  useEffect(() => {
+    void initPrivacyMode();
+  }, []);
 
   // Ctrl/Cmd + 滚轮缩放文档：拦截浏览器原生页面缩放，改用应用内 zoom
   // 性能关键：仅在 Ctrl/Cmd 按下时才挂载 passive:false 监听器，

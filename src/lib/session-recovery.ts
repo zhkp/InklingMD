@@ -752,6 +752,38 @@ export async function discardDrafts(drafts: RecoverableDraft[]): Promise<number>
 }
 
 /**
+ * 隐私模式开启时清掉**当前窗口**已落盘的全部副本（#409 §8.7）。
+ *
+ * 包括 `pinned`：用户刚选择「不把正文写到磁盘」，留着旧副本与这个承诺冲突。
+ * 只动当前 label 的目录，其它窗口有自己的设置与目录。返回删除条数。
+ */
+export async function purgeWindowDrafts(): Promise<number> {
+  if (!isTauri()) return 0;
+  try {
+    const { drafts: draftsDir } = await sessionPaths();
+    const sep = sepOf(draftsDir);
+    const entries = await io.listDir(draftsDir);
+    let deleted = 0;
+    for (const entry of entries) {
+      if (entry.isDir || !entry.name.endsWith(".json")) continue;
+      try {
+        await io.deletePath(`${draftsDir}${sep}${entry.name}`);
+        deleted += 1;
+      } catch {
+        // 删不掉就留着：下次开隐私模式还会再清，宁可多占盘也不静默失败
+      }
+    }
+    if (deleted > 0) {
+      const { clearOnDiskDraftSnapshot } = await import("./draft-journal");
+      clearOnDiskDraftSnapshot();
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * 把草稿恢复成 tab。
  *
  * 恢复出来的 tab 一律 `dirty: true`。对**有路径**的草稿会读一次当前磁盘内容作为基线
