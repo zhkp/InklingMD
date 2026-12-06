@@ -11,10 +11,12 @@ import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { baseName } from "../../lib/path-utils";
 import {
-  closingBatchDrifted,
   closeTabWithConfirm,
+  closingBatchDrifted,
   keepCopiesForClose,
+  notifyCloseBusy,
   planKeptDraftRelease,
+  tryBeginCloseDecision,
 } from "../../lib/close-tab";
 import { draftWritesAllowed, releaseKeptDraftRegistrations } from "../../lib/draft-journal";
 import "./TabContextMenu.css";
@@ -66,9 +68,23 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
     return useWorkspace.getState().openTabs;
   };
 
+  /** 批量关闭整体进入关闭决策互斥区：已有单关 / 另一批在跑时直接拒绝并提示 */
+  const withCloseDecision = async (run: () => Promise<void>): Promise<void> => {
+    const release = tryBeginCloseDecision();
+    if (!release) {
+      await notifyCloseBusy();
+      return;
+    }
+    try {
+      await run();
+    } finally {
+      release();
+    }
+  };
+
   /** 关闭单个：未保存时进入「保存 / 丢弃 / 取消 + 可选保留副本」决策 */
   const handleClose = async (t: OpenTab) => {
-    await closeTabWithConfirm(t.path);
+    await closeTabWithConfirm(t.path, t.docId);
     onClose();
   };
 
@@ -149,72 +165,78 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
 
   /** 关闭其他，未保存的逐个确认 */
   const handleCloseOthers = async () => {
-    const before = useWorkspace.getState().openTabs;
-    // 菜单打开期间锚点 tab 可能被程序化关闭：此时必须整批 no-op，
-    // 否则 `filter` 会得到「除锚点外的全部」，退化成关闭全部
-    if (!before.some((t) => t.path === tab.path)) {
-      onClose();
-      return;
-    }
-    const closing = before.filter((t) => t.path !== tab.path).map((t) => t.path);
-    const tabs = freshTabs(closing);
-    const others = tabs.filter((t) => t.path !== tab.path);
-    for (const t of others) {
-      if (t.dirty) {
-        const ok = await askConfirmation(
-          `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
-          { title: "未保存修改确认", kind: "warning" },
-        );
-        if (!ok) return;
+    await withCloseDecision(async () => {
+      const before = useWorkspace.getState().openTabs;
+      // 菜单打开期间锚点 tab 可能被程序化关闭：此时必须整批 no-op，
+      // 否则 `filter` 会得到「除锚点外的全部」，退化成关闭全部
+      if (!before.some((t) => t.path === tab.path)) {
+        onClose();
+        return;
       }
-    }
-    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
-      closeTabs(confirmedPaths, { keepDraftPaths }),
-    );
+      const closing = before.filter((t) => t.path !== tab.path).map((t) => t.path);
+      const tabs = freshTabs(closing);
+      const others = tabs.filter((t) => t.path !== tab.path);
+      for (const t of others) {
+        if (t.dirty) {
+          const ok = await askConfirmation(
+            `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
+            { title: "未保存修改确认", kind: "warning" },
+          );
+          if (!ok) return;
+        }
+      }
+      await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+        closeTabs(confirmedPaths, { keepDraftPaths }),
+      );
+    });
   };
 
   /** 关闭右侧，未保存的逐个确认 */
   const handleCloseToRight = async () => {
-    const before = useWorkspace.getState().openTabs;
-    const idx = before.findIndex((t) => t.path === tab.path);
-    // 锚点已消失时 `slice(idx + 1)` 会从 0 开始，退化成关闭全部：必须整批 no-op
-    if (idx === -1) {
-      onClose();
-      return;
-    }
-    const closing = before.slice(idx + 1).map((t) => t.path);
-    const tabs = freshTabs(closing);
-    const rights = tabs.slice(idx + 1);
-    for (const t of rights) {
-      if (t.dirty) {
-        const ok = await askConfirmation(
-          `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
-          { title: "未保存修改确认", kind: "warning" },
-        );
-        if (!ok) return;
+    await withCloseDecision(async () => {
+      const before = useWorkspace.getState().openTabs;
+      const idx = before.findIndex((t) => t.path === tab.path);
+      // 锚点已消失时 `slice(idx + 1)` 会从 0 开始，退化成关闭全部：必须整批 no-op
+      if (idx === -1) {
+        onClose();
+        return;
       }
-    }
-    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
-      closeTabs(confirmedPaths, { keepDraftPaths }),
-    );
+      const closing = before.slice(idx + 1).map((t) => t.path);
+      const tabs = freshTabs(closing);
+      const rights = tabs.slice(idx + 1);
+      for (const t of rights) {
+        if (t.dirty) {
+          const ok = await askConfirmation(
+            `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
+            { title: "未保存修改确认", kind: "warning" },
+          );
+          if (!ok) return;
+        }
+      }
+      await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+        closeTabs(confirmedPaths, { keepDraftPaths }),
+      );
+    });
   };
 
   /** 关闭全部，未保存的逐个确认 */
   const handleCloseAll = async () => {
-    const before = useWorkspace.getState().openTabs;
-    const closing = before.map((x) => x.path);
-    for (const t of freshTabs(closing)) {
-      if (t.dirty) {
-        const ok = await askConfirmation(
-          `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
-          { title: "未保存修改确认", kind: "warning" },
-        );
-        if (!ok) return;
+    await withCloseDecision(async () => {
+      const before = useWorkspace.getState().openTabs;
+      const closing = before.map((x) => x.path);
+      for (const t of freshTabs(closing)) {
+        if (t.dirty) {
+          const ok = await askConfirmation(
+            `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
+            { title: "未保存修改确认", kind: "warning" },
+          );
+          if (!ok) return;
+        }
       }
-    }
-    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
-      closeTabs(confirmedPaths, { keepDraftPaths }),
-    );
+      await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+        closeTabs(confirmedPaths, { keepDraftPaths }),
+      );
+    });
   };
 
   /** 复制文件路径到剪贴板 */

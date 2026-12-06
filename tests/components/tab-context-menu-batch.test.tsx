@@ -48,6 +48,7 @@ vi.mock("../../src/lib/close-tab", async () => {
 });
 
 import { TabContextMenu } from "../../src/components/Tabs/TabContextMenu";
+import { __resetCloseDecisionLock } from "../../src/lib/close-tab";
 import { useWorkspace } from "../../src/store/workspace";
 
 function tab(path: string, dirty: boolean): OpenTab {
@@ -77,8 +78,10 @@ beforeEach(() => {
   mocks.closingBatchDrifted.mockReset();
   mocks.releaseKeptDraftRegistrations.mockReset();
   mocks.askConfirmation.mockReset().mockResolvedValue(true);
+  mocks.askCloseUnsaved.mockReset().mockResolvedValue("cancel");
   mocks.showMessage.mockReset().mockResolvedValue(undefined);
   mocks.flush.mockReset();
+  __resetCloseDecisionLock();
   useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
 });
 
@@ -171,6 +174,62 @@ describe("#452 批量关闭保留副本的编排", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(closeTabs).not.toHaveBeenCalled();
     expect(mocks.askConfirmation).not.toHaveBeenCalled();
+  });
+
+  it("批次写副本进行中：单关被拒绝并提示，不会在批次下方关闭 tab", async () => {
+    const closeTabs = vi.fn(() => []);
+    installTabs(["/w/a.md", "/w/b.md", "/w/keep.md"], closeTabs);
+    let resolveKeep!: (value: { ok: true; keptPaths: Set<string> }) => void;
+    mocks.keepCopiesForClose.mockReturnValue(
+      new Promise((resolve) => {
+        resolveKeep = resolve;
+      }),
+    );
+    mocks.closingBatchDrifted.mockReturnValue(false);
+
+    render(<TabContextMenu tab={tab("/w/keep.md", false)} x={0} y={0} onClose={() => {}} />);
+    fireEvent.click(screen.getByText("关闭其他"));
+    await waitFor(() => expect(mocks.keepCopiesForClose).toHaveBeenCalled());
+    const messagesBefore = mocks.showMessage.mock.calls.length;
+
+    fireEvent.click(screen.getByText("关闭"));
+    await waitFor(() => expect(mocks.showMessage.mock.calls.length).toBeGreaterThan(messagesBefore));
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("正在进行");
+    expect(mocks.askCloseUnsaved).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().openTabs).toHaveLength(3);
+
+    // 同一时刻再次点批量项：同样被拒，不会启动第二个批次
+    fireEvent.click(screen.getByText("关闭其他"));
+    await waitFor(() => expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("正在进行"));
+    expect(mocks.keepCopiesForClose).toHaveBeenCalledTimes(1);
+
+    resolveKeep({ ok: true, keptPaths: new Set(["/w/a.md"]) });
+    // 批次收尾：closeTabs 是 no-op → 仍打开的 kept tab 保留登记并提示
+    await waitFor(() =>
+      expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("部分标签页未能关闭"),
+    );
+  });
+
+  it("单关决策进行中：批量项被拒绝并提示，不会越过对话框关闭 tab", async () => {
+    const closeTabs = vi.fn((paths: readonly string[]) => [...paths]);
+    installTabs(["/w/a.md", "/w/b.md"], closeTabs);
+    let resolveChoice!: (value: string) => void;
+    mocks.askCloseUnsaved.mockReturnValue(
+      new Promise((resolve) => {
+        resolveChoice = resolve;
+      }),
+    );
+
+    render(<TabContextMenu tab={tab("/w/a.md", true)} x={0} y={0} onClose={() => {}} />);
+    fireEvent.click(screen.getByText("关闭"));
+    await waitFor(() => expect(mocks.askCloseUnsaved).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByText("关闭其他"));
+    await waitFor(() => expect(mocks.showMessage).toHaveBeenCalled());
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("正在进行");
+    expect(closeTabs).not.toHaveBeenCalled();
+
+    resolveChoice("cancel");
   });
 
   it("store 关闭 no-op → 保留登记并提示用户，不释放仍打开的 kept path", async () => {

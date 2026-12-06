@@ -20,6 +20,7 @@ import { useWorkspace, type OpenTab } from "../../src/store/workspace";
 function makeTab(overrides: Partial<OpenTab> = {}): OpenTab {
   return {
     path: "/test.md",
+    docId: "doc-test",
     content: "",
     cursorPos: null,
     scrollTop: 0,
@@ -161,7 +162,7 @@ describe("TabsBar", () => {
     await act(async () => {
       fireEvent.click(screen.getByTitle("关闭"));
     });
-    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md");
+    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md", "doc-test");
   });
 
   it("关闭未保存 tab 时决策返回「取消」→ tab 仍在", async () => {
@@ -174,7 +175,7 @@ describe("TabsBar", () => {
     await act(async () => {
       fireEvent.click(screen.getByTitle("关闭"));
     });
-    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md");
+    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md", "doc-test");
     expect(useWorkspace.getState().openTabs).toHaveLength(1);
   });
 

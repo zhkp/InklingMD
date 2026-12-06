@@ -8,7 +8,7 @@
 // 混进 store 会让所有调用方（含批量关闭、文件树删除）都被迫异步。
 
 import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
-import { useWorkspace } from "../store/workspace";
+import { useWorkspace, type OpenTab } from "../store/workspace";
 import { draftTitle, draftWritesAllowed, keepDraftOnClose } from "./draft-journal";
 import { askCloseUnsaved, askConfirmation, showMessage } from "./dialogs";
 import { baseName } from "./path-utils";
@@ -17,23 +17,93 @@ const SAVE = "保存并关闭";
 const DISCARD = "丢弃修改";
 const CANCEL = "取消";
 
+let closeDecisionDepth = 0;
+
+/**
+ * 关闭决策（单关 / 批量）的全局互斥锁。
+ *
+ * 批量「保留副本」是一段没有模态遮罩的异步写盘窗口：菜单与 tab 栏仍可点击。若不串行，
+ * 单关对话框会在批次把 tab 关掉之后才返回，随后按旧决定执行——「保存并关闭」变成
+ * 静默不保存，「丢弃 + 保留副本」会用空正文覆盖批次刚写好的副本。因此所有关闭决策
+ * 共用一把计数锁：已有决策在跑时，新决策直接拒绝并可见提示；不排队，避免用户改变
+ * 主意后旧决策突然执行。
+ */
+export function tryBeginCloseDecision(): (() => void) | null {
+  if (closeDecisionDepth > 0) return null;
+  closeDecisionDepth += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    closeDecisionDepth = Math.max(0, closeDecisionDepth - 1);
+  };
+}
+
+/** 并发关闭被拒绝时的统一可见提示 */
+export async function notifyCloseBusy(): Promise<void> {
+  await showMessage("另一个关闭操作正在进行中，请稍候再试。", {
+    kind: "warning",
+    title: "操作进行中",
+  });
+}
+
+/** 仅供测试：清空互斥计数（各流程仍必须走 finally 释放） */
+export function __resetCloseDecisionLock(): void {
+  closeDecisionDepth = 0;
+}
+
+/** 按运行期身份重新定位 tab：另存为会换 path，docId 不变 */
+function findTab(docId: string | undefined, filePath: string): OpenTab | undefined {
+  const tabs = useWorkspace.getState().openTabs;
+  return (
+    (docId ? tabs.find((t) => t.docId === docId) : undefined) ??
+    tabs.find((t) => t.path === filePath)
+  );
+}
+
+async function notifyTabGone(): Promise<void> {
+  await showMessage("标签页已被其他操作关闭，本次操作未执行。", {
+    kind: "warning",
+    title: "标签页已关闭",
+  });
+}
+
 /**
  * 关闭单个 tab；有未保存修改时走用户决策。
  *
  * 返回是否真的关掉了。任何失败（保存不成功、副本写不出来、弹窗异常）都保持 tab 打开：
  * 关掉就等于丢内容，宁可让用户重试。
+ *
+ * 每个 await 之后都按 docId / path 重取 tab：对话框打开期间文件树删除、改名合并等
+ * 流程可能已经把它关掉；此时必须可见地放弃，不能拿空的当前状态继续执行。
  */
-export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
+export async function closeTabWithConfirm(filePath: string, expectedDocId?: string): Promise<boolean> {
+  const release = tryBeginCloseDecision();
+  if (!release) {
+    await notifyCloseBusy();
+    return false;
+  }
+  try {
+    return await closeTabWithConfirmLocked(filePath, expectedDocId);
+  } finally {
+    release();
+  }
+}
+
+async function closeTabWithConfirmLocked(filePath: string, expectedDocId?: string): Promise<boolean> {
   // 关闭前先 flush 该文档的待发编辑，否则「有没有未保存内容」会读旧值
   flushMarkdownPublishersForPath(filePath);
-  const tab = useWorkspace.getState().openTabs.find((t) => t.path === filePath);
-  if (!tab) return true;
+  const tab = findTab(expectedDocId, filePath);
+  if (!tab) {
+    await notifyTabGone();
+    return false;
+  }
   if (!tab.dirty) {
-    useWorkspace.getState().closeTab(filePath);
+    useWorkspace.getState().closeTab(tab.path);
     return true;
   }
 
-  const name = baseName(filePath);
+  const name = baseName(tab.path);
   // 另存为 / 未命名转正会把路径换掉：保存后不能再用旧 path 找这个 tab（会误判成「已关闭」
   // 而留在原地）。docId 是运行期身份，换路径时保留，用它重新定位。
   const docId = tab.docId;
@@ -51,19 +121,29 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
   }
   if (choice === "cancel") return false;
 
+  // 对话框期间 tab 可能已被其它流程关闭：重取后再做后续决策
+  const afterDialog = findTab(docId, tab.path);
+  if (!afterDialog) {
+    await notifyTabGone();
+    return false;
+  }
+
   if (choice === "save") {
     try {
-      await useWorkspace.getState().saveTab(filePath, { interactive: true });
+      await useWorkspace.getState().saveTab(afterDialog.path, { interactive: true });
     } catch {
       // 保存失败：保持打开，错误已由 store 标记在 tab 上
       return false;
     }
-    const tabs = useWorkspace.getState().openTabs;
-    const fresh =
-      (docId ? tabs.find((t) => t.docId === docId) : undefined) ??
-      tabs.find((t) => t.path === filePath);
-    // 找不到 = 保存期间已被合并 / 关闭：没有内容要丢，直接放行
-    if (!fresh) return true;
+    const fresh = findTab(docId, afterDialog.path);
+    if (!fresh) {
+      // `saveTab` 找不到目标会静默 return：不能把「未执行的保存」当成成功放行
+      await showMessage("标签页已被其他操作关闭，保存可能未执行，请确认文件内容。", {
+        kind: "warning",
+        title: "保存未完成",
+      });
+      return false;
+    }
     if (fresh.dirty) return false;
     useWorkspace.getState().closeTab(fresh.path);
     return true;
@@ -72,7 +152,7 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
   // 丢弃：先给一次「保留副本」的机会，避免关闭即永久丢失。
   // 隐私模式下不提供这个选项：写了副本就等于违背「不把正文写到磁盘」。
   if (!draftWritesAllowed()) {
-    useWorkspace.getState().closeTab(filePath);
+    useWorkspace.getState().closeTab(afterDialog.path);
     return true;
   }
   let keep = false;
@@ -84,16 +164,22 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
   } catch {
     keep = false;
   }
+  // 第二个 await 之后同样重取：确认期间 tab 可能已被关闭
+  const beforeKeep = findTab(docId, afterDialog.path);
+  if (!beforeKeep) {
+    await notifyTabGone();
+    return false;
+  }
   if (keep) {
-    const untitled = freshTabIsUntitled(filePath);
     const ok = await keepDraftOnClose({
-      path: filePath,
-      isUntitled: untitled,
+      path: beforeKeep.path,
+      isUntitled: !!beforeKeep.isUntitled,
       // 未命名 tab 的 path 是 `untitled-N`：与崩溃副本共用同一套标题口径
-      title: draftTitle({ path: filePath, isUntitled: untitled }),
-      content: useWorkspace.getState().openTabs.find((t) => t.path === filePath)?.content ?? "",
+      title: draftTitle({ path: beforeKeep.path, isUntitled: !!beforeKeep.isUntitled }),
+      // 正文取**重取后的当前 tab**：绝不用 `?? ""` 给已关闭的 tab 写空副本
+      content: beforeKeep.content,
       // 草稿里带上文档身份：改名后孤儿判定靠它认「同一份文档」
-      docId: tab.docId,
+      docId: beforeKeep.docId,
     });
     if (!ok) {
       await showMessage(
@@ -102,16 +188,21 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
       );
       return false;
     }
-    useWorkspace.getState().closeTab(filePath, { keepDraft: true });
+    const afterKeep = findTab(docId, beforeKeep.path);
+    if (!afterKeep) {
+      // 副本已经写好；tab 被其它流程关了，不再重复关闭，但必须给出可见说明
+      await showMessage("标签页已被其他操作关闭；恢复副本已保留。", {
+        kind: "info",
+        title: "标签页已关闭",
+      });
+      return true;
+    }
+    useWorkspace.getState().closeTab(afterKeep.path, { keepDraft: true });
     return true;
   }
 
-  useWorkspace.getState().closeTab(filePath);
+  useWorkspace.getState().closeTab(beforeKeep.path);
   return true;
-}
-
-function freshTabIsUntitled(filePath: string): boolean {
-  return useWorkspace.getState().openTabs.some((t) => t.path === filePath && t.isUntitled);
 }
 
 /** 批量保留副本的结果：`keptPaths` 只含**实际写成功 pinned 副本**的 path */

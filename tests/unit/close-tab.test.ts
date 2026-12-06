@@ -10,7 +10,9 @@ import type { OpenTab } from "../../src/store/workspace";
 const mocks = vi.hoisted(() => ({
   askCloseUnsaved: vi.fn(),
   askConfirmation: vi.fn(),
-  showMessage: vi.fn(async () => undefined),
+  showMessage: vi.fn(
+    async (_text: string, _options?: { kind?: string; title?: string }) => undefined,
+  ),
   keepDraftOnClose: vi.fn(async () => true),
   flush: vi.fn(),
   closeTab: vi.fn(),
@@ -36,10 +38,12 @@ vi.mock("../../src/components/Editor/markdown-publisher", () => ({
 }));
 
 import {
+  __resetCloseDecisionLock,
   closingBatchDrifted,
   closeTabWithConfirm,
   keepCopiesForClose,
   planKeptDraftRelease,
+  tryBeginCloseDecision,
 } from "../../src/lib/close-tab";
 import { useWorkspace } from "../../src/store/workspace";
 
@@ -76,6 +80,7 @@ beforeEach(() => {
   mocks.flush.mockReset();
   mocks.closeTab.mockReset();
   mocks.saveTab.mockReset().mockResolvedValue(undefined);
+  __resetCloseDecisionLock();
   install([]);
 });
 
@@ -166,14 +171,15 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     expect(mocks.closeTab).toHaveBeenCalledWith("/w/saved.md");
   });
 
-  it("保存期间 tab 已被合并 / 关闭：放行 true，不误报失败", async () => {
+  it("保存期间 tab 已被合并 / 关闭：必须提示保存未执行，不能静默放行", async () => {
     install([tab({ docId: "doc-8" })]);
     mocks.askCloseUnsaved.mockResolvedValue("save");
     mocks.saveTab.mockImplementation(async () => {
       useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
     });
 
-    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("保存可能未执行");
     expect(mocks.closeTab).not.toHaveBeenCalled();
   });
 
@@ -357,5 +363,81 @@ describe("#452 批量关闭的冻结与释放边界", () => {
       released: new Set(["/w/a.md"]),
       stillOpen: new Set(["/w/b.md"]),
     });
+  });
+});
+
+describe("#452 复审：关闭决策互斥与 await 后重取", () => {
+  it("已有关闭决策在跑：单关直接拒绝并提示，不弹对话框、不关 tab", async () => {
+    install([tab({ path: "/w/a.md" })]);
+    const release = tryBeginCloseDecision();
+    expect(release).not.toBeNull();
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
+
+    expect(mocks.askCloseUnsaved).not.toHaveBeenCalled();
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("正在进行");
+
+    release?.();
+    // 释放后可以再次进入
+    const again = tryBeginCloseDecision();
+    expect(again).not.toBeNull();
+    again?.();
+  });
+
+  it("丢弃 + 保留副本：首对话框期间 tab 被关闭 → 放弃，不写空副本", async () => {
+    install([tab({ path: "/w/a.md", content: "未保存内容" })]);
+    mocks.askCloseUnsaved.mockImplementation(async () => {
+      useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
+      return "discard";
+    });
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
+
+    expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("已被其他操作关闭");
+  });
+
+  it("丢弃 + 保留副本：保留确认期间 tab 被关闭 → 放弃，不写副本", async () => {
+    install([tab({ path: "/w/a.md", content: "未保存内容" })]);
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
+    mocks.askConfirmation.mockImplementation(async () => {
+      useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
+      return true;
+    });
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
+
+    expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("已被其他操作关闭");
+  });
+
+  it("保留副本写盘期间 tab 被关闭：副本保留并提示，不再重复关闭", async () => {
+    install([tab({ path: "/w/a.md", content: "未保存内容" })]);
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
+    mocks.askConfirmation.mockResolvedValue(true);
+    mocks.keepDraftOnClose.mockImplementation(async () => {
+      useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
+      return true;
+    });
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
+
+    expect(mocks.keepDraftOnClose).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "/w/a.md", content: "未保存内容" }),
+    );
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("恢复副本已保留");
+  });
+
+  it("菜单快照的旧 path 已被改名：按 docId 重新定位并关闭，不误报已关闭", async () => {
+    install([tab({ path: "/w/new.md", docId: "doc-rename", dirty: false })]);
+
+    await expect(closeTabWithConfirm("/w/old.md", "doc-rename")).resolves.toBe(true);
+
+    expect(mocks.closeTab).toHaveBeenCalledWith("/w/new.md");
+    expect(mocks.showMessage).not.toHaveBeenCalled();
   });
 });

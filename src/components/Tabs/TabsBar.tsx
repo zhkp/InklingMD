@@ -143,7 +143,7 @@ export function TabsBar() {
   const handleClose = async (tab: OpenTab) => {
     // 关闭决策（保存 / 丢弃 / 取消 + 可选保留副本）统一走 closeTabWithConfirm：
     // 它自己会先 flush 该文档的发布队列，看到真实 dirty 与内容（PR #34、#431 B7）
-    await closeTabWithConfirm(tab.path);
+    await closeTabWithConfirm(tab.path, tab.docId);
   };
 
   /** 激活 tab（点击 / Enter / Space 共用同一入口） */
