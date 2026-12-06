@@ -9,7 +9,7 @@
 
 import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
 import { useWorkspace } from "../store/workspace";
-import { draftTitle, keepDraftOnClose } from "./draft-journal";
+import { draftTitle, draftWritesAllowed, keepDraftOnClose } from "./draft-journal";
 import { askCloseUnsaved, askConfirmation, showMessage } from "./dialogs";
 import { baseName } from "./path-utils";
 
@@ -69,7 +69,12 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
     return true;
   }
 
-  // 丢弃：先给一次「保留副本」的机会，避免关闭即永久丢失
+  // 丢弃：先给一次「保留副本」的机会，避免关闭即永久丢失。
+  // 隐私模式下不提供这个选项：写了副本就等于违背「不把正文写到磁盘」。
+  if (!draftWritesAllowed()) {
+    useWorkspace.getState().closeTab(filePath);
+    return true;
+  }
   let keep = false;
   try {
     keep = await askConfirmation(

@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { loadJSON, writeJSON } from "../lib/storage";
 import { registerStorageSync } from "./storageSyncRegistry";
+import { useUI } from "./ui";
 
 /** 代码块语法高亮主题 */
 export type CodeBlockTheme = "oneDark" | "light" | "none";
@@ -31,6 +32,13 @@ export interface SettingsState {
   spellcheck: boolean;
   /** 编辑器缩放倍率（0.5-3.0，1 表示 100%） */
   editorZoom: number;
+  /**
+   * 隐私模式：不把正文写到磁盘（#409 §8.7）。
+   *
+   * 开启后草稿通道完全关闭：不做防抖写、不建立恢复副本、退出确认会如实提示
+   * 「没有恢复副本」；开启瞬间还会清掉当前窗口已落盘的全部副本。
+   */
+  privacyNoDraftOnDisk: boolean;
   /** 切换公式自动编号 */
   setFormulaAutoNumber: (v: boolean) => void;
   /** 设置代码块主题 */
@@ -47,6 +55,8 @@ export interface SettingsState {
   adjustEditorZoom: (delta: number) => void;
   /** 直接设置缩放倍率 */
   setEditorZoom: (v: number) => void;
+  /** 切换隐私模式（不把正文写到磁盘） */
+  setPrivacyNoDraftOnDisk: (v: boolean) => void;
   /** 重置缩放到 100% */
   resetEditorZoom: () => void;
   /** 重置全部为默认值 */
@@ -63,6 +73,7 @@ interface PersistedSettings {
   autoPair: boolean;
   spellcheck: boolean;
   editorZoom: number;
+  privacyNoDraftOnDisk: boolean;
 }
 
 const DEFAULTS: PersistedSettings = {
@@ -73,6 +84,7 @@ const DEFAULTS: PersistedSettings = {
   autoPair: true,
   spellcheck: false,
   editorZoom: ZOOM_DEFAULT,
+  privacyNoDraftOnDisk: false,
 };
 
 function persist(s: PersistedSettings): void {
@@ -95,6 +107,8 @@ function validateSettings(val: unknown): val is PersistedSettings {
     (typeof obj.typewriterMode === "undefined" || typeof obj.typewriterMode === "boolean") &&
     (typeof obj.autoPair === "undefined" || typeof obj.autoPair === "boolean") &&
     (typeof obj.spellcheck === "undefined" || typeof obj.spellcheck === "boolean") &&
+    (typeof obj.privacyNoDraftOnDisk === "undefined" ||
+      typeof obj.privacyNoDraftOnDisk === "boolean") &&
     (typeof obj.editorZoom === "undefined" || typeof obj.editorZoom === "number")
   );
 }
@@ -109,6 +123,38 @@ function loadPersisted(): PersistedSettings {
 }
 
 const initial = loadPersisted();
+
+/**
+ * 把隐私设置投射到草稿通道：关闭写盘；开启时清掉当前窗口已落盘的副本。
+ *
+ * 动态 import 是为了避免 settings ↔ draft-journal / session-recovery 的模块环；
+ * 清理失败不能静默：设置面板向用户承诺过「开启时清掉已保留的副本」，
+ * 清不掉必须给出可见提示，不能让用户以为正文已经不在盘上。
+ */
+async function applyPrivacyMode(enabled: boolean): Promise<void> {
+  try {
+    const { setDraftWritesEnabled } = await import("../lib/draft-journal");
+    setDraftWritesEnabled(!enabled);
+    if (!enabled) return;
+    const { purgeWindowDrafts } = await import("../lib/session-recovery");
+    const result = await purgeWindowDrafts();
+    if (result.unknown) {
+      useUI.getState().showNotice("无法确认恢复副本是否已清除，请稍后重试");
+    } else if (result.failed > 0) {
+      useUI.getState().showNotice(`${result.failed} 份恢复副本未能删除，请关闭占用后重试`);
+    }
+  } catch (err) {
+    // 环境不支持（浏览器 / 测试注入不完整）：保持内存开关已生效即可；
+    // 真机上异常同样不能静默——旧副本可能仍在盘上
+    console.warn("[settings] 隐私模式清理失败，旧副本可能仍在盘上:", err);
+    if (enabled) useUI.getState().showNotice("清除恢复副本失败，请稍后重试");
+  }
+}
+
+/** 启动时按已持久化的设置初始化草稿通道（App 挂载调用一次） */
+export async function initPrivacyMode(): Promise<void> {
+  await applyPrivacyMode(useSettings.getState().privacyNoDraftOnDisk);
+}
 
 export const useSettings = create<SettingsState>((set, get) => {
   // 多窗口/跨标签页同步（#225 C4：统一登记到 storageSyncRegistry 单一注册点，不再各自 addEventListener）
@@ -126,8 +172,11 @@ export const useSettings = create<SettingsState>((set, get) => {
           typewriterMode: merged.typewriterMode,
           autoPair: merged.autoPair,
           spellcheck: merged.spellcheck,
+          privacyNoDraftOnDisk: merged.privacyNoDraftOnDisk,
           editorZoom: clampZoom(merged.editorZoom),
         });
+        // 别的窗口改了设置：本窗口的草稿通道也要跟着切
+        void applyPrivacyMode(merged.privacyNoDraftOnDisk);
       } catch {
         // 忽略非法 JSON
       }
@@ -143,6 +192,7 @@ export const useSettings = create<SettingsState>((set, get) => {
     autoPair: initial.autoPair,
     spellcheck: initial.spellcheck,
     editorZoom: clampZoom(initial.editorZoom),
+    privacyNoDraftOnDisk: initial.privacyNoDraftOnDisk,
 
     setFormulaAutoNumber: (v) => {
       set({ formulaAutoNumber: v });
@@ -168,6 +218,11 @@ export const useSettings = create<SettingsState>((set, get) => {
       set({ spellcheck: v });
       persist(snapshot(get()));
     },
+    setPrivacyNoDraftOnDisk: (v) => {
+      set({ privacyNoDraftOnDisk: v });
+      persist(snapshot(get()));
+      void applyPrivacyMode(v);
+    },
     adjustEditorZoom: (delta) => {
       const next = clampZoom(get().editorZoom + delta);
       set({ editorZoom: next });
@@ -185,6 +240,8 @@ export const useSettings = create<SettingsState>((set, get) => {
     reset: () => {
       set({ ...DEFAULTS });
       persist(DEFAULTS);
+      // 隐私模式一并回到默认（关闭），并恢复草稿通道
+      void applyPrivacyMode(DEFAULTS.privacyNoDraftOnDisk);
     },
   };
 });
@@ -198,5 +255,6 @@ function snapshot(s: SettingsState): PersistedSettings {
     autoPair: s.autoPair,
     spellcheck: s.spellcheck,
     editorZoom: s.editorZoom,
+    privacyNoDraftOnDisk: s.privacyNoDraftOnDisk,
   };
 }

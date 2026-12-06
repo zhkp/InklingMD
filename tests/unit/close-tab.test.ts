@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   flush: vi.fn(),
   closeTab: vi.fn(),
   saveTab: vi.fn(async () => undefined),
+  /** 隐私模式开关：关闭时草稿通道不可用 */
+  draftWritesAllowed: true,
 }));
 
 vi.mock("../../src/lib/dialogs", () => ({
@@ -24,6 +26,7 @@ vi.mock("../../src/lib/dialogs", () => ({
 }));
 vi.mock("../../src/lib/draft-journal", () => ({
   keepDraftOnClose: mocks.keepDraftOnClose,
+  draftWritesAllowed: () => mocks.draftWritesAllowed,
   // 与真实实现同口径：未命名 tab 用「未命名 N」，其它取文件名
   draftTitle: ({ path, isUntitled }: { path: string; isUntitled: boolean }) =>
     isUntitled ? `未命名 ${/(\d+)$/.exec(path)?.[1] ?? ""}`.trim() : (path.split("/").pop() ?? path),
@@ -64,6 +67,7 @@ beforeEach(() => {
   mocks.askConfirmation.mockReset();
   mocks.showMessage.mockReset();
   mocks.keepDraftOnClose.mockReset().mockResolvedValue(true);
+  mocks.draftWritesAllowed = true;
   mocks.flush.mockReset();
   mocks.closeTab.mockReset();
   mocks.saveTab.mockReset().mockResolvedValue(undefined);
@@ -182,6 +186,17 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     mocks.askConfirmation.mockResolvedValue(false);
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
+    expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
+    expect(mocks.closeTab).toHaveBeenCalledWith("/w/a.md");
+  });
+
+  it("隐私模式：丢弃关闭不再询问「保留副本」（写副本就违背不写盘）", async () => {
+    mocks.draftWritesAllowed = false;
+    install([tab()]);
+    mocks.askCloseUnsaved.mockResolvedValue("discard");
+
+    await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(true);
+    expect(mocks.askConfirmation).not.toHaveBeenCalled();
     expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
     expect(mocks.closeTab).toHaveBeenCalledWith("/w/a.md");
   });

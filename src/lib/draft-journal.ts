@@ -84,8 +84,65 @@ const DRAFT_MAX_MB = DRAFT_MAX_BYTES / (1024 * 1024);
  * `oversize` / `quota` 是「主动跳过」，与 IO 失败必须分开：把它们算成写盘故障会让
  * `journalHealth` 误降，其它明明有副本的文档在退出确认里也会被说成「永久丢失」。
  */
-type DraftWriteOutcome = "ok" | "oversize" | "quota" | "error";
+type DraftWriteOutcome = "ok" | "oversize" | "quota" | "error" | "privacy";
 export const lastDraftWriteOutcome = new Map<string, DraftWriteOutcome>();
+
+/**
+ * 隐私模式（#409 §8.7「不把正文写到磁盘」）：为 false 时草稿通道完全关闭。
+ *
+ * 关闭时**不产生任何正文文件**：防抖写被取消、`writeDraftNow` 直接返回 false
+ * （outcome 记 `privacy`，退出确认据此如实提示「没有恢复副本」）。设置层在切换时
+ * 还会清掉当前窗口已有的副本（见 `purgeWindowDrafts`）。
+ */
+let draftWritesEnabled = true;
+
+export function setDraftWritesEnabled(enabled: boolean): void {
+  draftWritesEnabled = enabled;
+  if (!enabled) cancelPendingDrafts();
+}
+
+export function draftWritesAllowed(): boolean {
+  return draftWritesEnabled;
+}
+
+/**
+ * 隐私清理后丢掉所有按 path 的登记：文件已删、盘上快照也已过期；
+ * 留着会让重新开启草稿通道后的第一次写沿用旧键 / 旧 pinned 标记。
+ */
+export function clearOnDiskDraftSnapshot(): void {
+  onDiskDraftFiles = null;
+  draftKeys.clear();
+  pinnedPaths.clear();
+  pinnedChecked.clear();
+  journaled.clear();
+  lastDraftWriteOk.clear();
+  lastDraftWriteOutcome.clear();
+  adoptedSources.clear();
+}
+
+/**
+ * 隐私清理后，只忘掉**确实已删除**的副本对应的按 path 登记。
+ *
+ * 删除失败的路径必须保留登记（`journaled` / `draftKeys`），保存成功或下次清理才能
+ * 继续把残留正文删掉；但已删成功的不清，退出确认会凭一条历史 `true` 放行。
+ */
+export function forgetDeletedDraftFiles(deletedFileNames: ReadonlySet<string>): void {
+  for (const [tabPath, key] of [...draftKeys.entries()]) {
+    if (!deletedFileNames.has(`${key}.json`)) continue;
+    draftKeys.delete(tabPath);
+    pinnedPaths.delete(tabPath);
+    pinnedChecked.delete(tabPath);
+    journaled.delete(tabPath);
+    lastDraftWriteOk.delete(tabPath);
+    lastDraftWriteOutcome.delete(tabPath);
+    oversizeNotified.delete(tabPath);
+    quotaSaturatedNotified.delete(tabPath);
+    adoptedSources.delete(tabPath);
+  }
+  // 快照里同步移除已删文件名：中止清理时不会按过期快照把已删副本当成还在，
+  // 也不会把仍存在的副本一起置为「未知」而让饱和门禁误拦。
+  for (const name of deletedFileNames) onDiskDraftFiles?.delete(name);
+}
 
 /**
  * draftId(tabPath) → 盘上是否存在可信副本（退出确认据此判断「有没有副本」）。
@@ -273,6 +330,8 @@ export function __resetSession(windowLabelOverride?: string): void {
   windowLabel = windowLabelOverride ?? "main";
   labelReady = windowLabelOverride ? Promise.resolve() : null;
   sessionId = newId();
+  // 隐私模式是设置层投射到本模块的运行期状态：测试重置会话时一并恢复默认
+  draftWritesEnabled = true;
 }
 
 export function currentSessionId(): string {
@@ -364,7 +423,8 @@ export function scheduleDraft(tab: {
   content: string;
   docId?: string;
 }): void {
-  if (!isTauri()) return;
+  // 隐私模式：不排任何写盘任务
+  if (!isTauri() || !draftWritesEnabled) return;
   const key = tab.path;
   const existing = timers.get(key);
   if (existing !== undefined) window.clearTimeout(existing);
@@ -386,11 +446,66 @@ function enqueueDraftWrite<T>(tabPath: string, task: () => Promise<T>): Promise<
   const prev = writeChains.get(tabPath);
   // 前一次失败也要继续（失败语义由任务自己的返回值表达）
   const run = prev ? prev.then(task, task) : task();
-  writeChains.set(
-    tabPath,
-    run.catch(() => undefined),
-  );
+  const tracked = run.catch(() => undefined);
+  writeChains.set(tabPath, tracked);
+  // 落定后从表里移除：`drainDraftWrites` 靠「表里没有未完成的链」判断在途写已清空。
+  // 若期间又有新任务入链，表里已经是新 promise，这里不能误删。
+  void tracked.then(() => {
+    if (writeChains.get(tabPath) === tracked) writeChains.delete(tabPath);
+  });
   return run;
+}
+
+/**
+ * 等所有已排队的草稿写落定（隐私清理前调用）。
+ *
+ * `setDraftWritesEnabled(false)` 只取消了防抖定时器；已经越过隐私守卫、正卡在
+ * 路径解析 / IO 上的写仍会继续落盘。清理方必须先等它们全部结束再删文件，
+ * 否则刚清掉的正文会被这些写重新写回。等待期间新排入的任务也一并等。
+ */
+export async function drainDraftWrites(): Promise<void> {
+  while (writeChains.size > 0) {
+    await Promise.all([...writeChains.values()]);
+  }
+}
+
+/**
+ * 隐私清理当前正在删除的那份正文（按文件路径精确匹配）。
+ *
+ * 删除与写入是两条异步链：检查「隐私已关闭」与 `deletePath` 完成之间，用户可能
+ * 重新打开草稿通道并写出**同名**副本。写盘前等这次删除落定，新内容就一定落在
+ * 删除之后（同名文件被重建），不会被清理顺手带走。只拦同一路径的写：其它文档的
+ * 写不会被无关删除拖住（同路径的退出 flush 本来就应该排在删除之后）。
+ */
+let draftDeletionTarget: string | null = null;
+let draftDeletionDone: Promise<void> = Promise.resolve();
+
+/** 隐私清理用：登记一次正文删除；同路径写盘在落笔前会等它结束 */
+export function trackDraftDeletion<T>(filePath: string, run: () => Promise<T>): Promise<T> {
+  // 屏障必须在启动删除**之前**挂上：删除函数内部可能同步触发的写也要看到它
+  let release!: () => void;
+  draftDeletionTarget = filePath;
+  draftDeletionDone = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const finish = () => {
+    if (draftDeletionTarget === filePath) draftDeletionTarget = null;
+    release();
+  };
+  let task: Promise<T>;
+  try {
+    task = run();
+  } catch (err) {
+    finish();
+    throw err;
+  }
+  void task.then(finish, finish);
+  return task;
+}
+
+/** 写盘前等待同名文件的隐私删除；等待后调用方必须重新检查 `draftWritesEnabled` */
+async function waitForDraftDeletion(filePath: string): Promise<void> {
+  if (draftDeletionTarget === filePath) await draftDeletionDone;
 }
 
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
@@ -406,6 +521,8 @@ async function writeDraftNowUnlocked(
   options: { durability?: "sync" | "none"; pinned?: boolean },
 ): Promise<boolean> {
   if (!isTauri()) return false;
+  // 隐私模式：正文一律不落盘；返回 false 是事实（没有副本），退出确认据此提示
+  if (!draftWritesEnabled) return rejectPrivacy(tab.path);
   // 快路径：UTF-8 字节数恒 ≥ UTF-16 字符数，字符数已经超上限就不必真的序列化
   // （否则一份几十 MB 的文档会先被 JSON.stringify 再拒绝，白吃一份内存）
   if (tab.content.length > maxDraftBytes) return rejectOversize(tab.path);
@@ -456,7 +573,15 @@ async function writeDraftNowUnlocked(
       return rejectQuotaSaturated(tab.path);
     }
     const dir = await recoveryDir();
-    await io.writeTextFile(draftFilePath(dir, key), payload, {
+    const filePath = draftFilePath(dir, key);
+    // 隐私清理可能正在删除同名副本：等这次删除落定再写；等待期间开关可能又打开，
+    // 落笔前必须复核，否则会违背「隐私开启后不产生正文副本」。
+    await waitForDraftDeletion(filePath);
+    if (!draftWritesEnabled) return rejectPrivacy(tab.path);
+    // 等待期间清理可能已忘掉这条 path 的键（删的是同名旧副本）：写盘前重新登记，
+    // 否则未命名 tab 的随机键丢失，之后保存 / 关闭清不到这份刚写下的副本。
+    draftKeys.set(tab.path, key);
+    await io.writeTextFile(filePath, payload, {
       createParents: true,
       // 草稿要能扛住「进程被杀」；掉电由退出时的 Sync flush 兜底（§7.3）
       durability: options.durability ?? "none",
@@ -476,6 +601,13 @@ async function writeDraftNowUnlocked(
 /** 序列化后 JSON 的 UTF-8 字节数（多字节字符按真实字节算，不按字符数） */
 function utf8Bytes(text: string): number {
   return new TextEncoder().encode(text).length;
+}
+
+/** 隐私模式：正文一律不落盘；返回 false 是事实（没有副本），退出确认据此提示 */
+function rejectPrivacy(tabPath: string): false {
+  lastDraftWriteOutcome.set(tabPath, "privacy");
+  lastDraftWriteOk.set(tabPath, false);
+  return false;
 }
 
 /**
@@ -626,6 +758,18 @@ export async function adoptDraft(
   options: { pinned?: boolean; windowLabel?: string } = {},
 ): Promise<void> {
   if (!draftId) return;
+  await ensureWindowLabel();
+  // 隐私模式：正文一律不落盘。跨窗口副本不得收编（复制 / 删除源文件都是正文文件操作，
+  // 同样违背承诺）；也不得把本窗口登记成「盘上有副本」——恢复出来的 tab 没有可信副本，
+  // 退出确认必须如实提示。只绑定键，不声称任何盘上副本（源文件保持原样）。
+  if (!draftWritesEnabled) {
+    draftKeys.set(tabPath, draftId);
+    pinnedChecked.delete(tabPath);
+    pinnedPaths.delete(tabPath);
+    journaled.delete(tabPath);
+    lastDraftWriteOk.set(tabPath, false);
+    return;
+  }
   draftKeys.set(tabPath, draftId);
   pinnedChecked.delete(tabPath);
   // 盘上确实有这份副本：必须登记，否则恢复后**不编辑直接保存**时
@@ -637,21 +781,46 @@ export async function adoptDraft(
 
   // 其它窗口 label 的副本：收编到当前 label（同键），再删源文件。
   // 否则后续写入 / force 清理都只作用于当前目录，源副本永远清不掉、每次启动都提示。
-  await ensureWindowLabel();
   const label = options.windowLabel;
   if (!label || label === windowLabel) return;
-  const srcFile = draftFileIn(await draftsDirFor(label), draftId);
-  const dstFile = draftFilePath(await recoveryDir(), draftId);
-  try {
-    if (io.readFile) {
-      const raw = await io.readFile(srcFile);
-      await io.writeTextFile(dstFile, raw, { createParents: true, durability: "none" });
+  // 收编也是一次正文复制：进同一条写链，隐私清理的 drain 才能等到它；
+  // 排队期间隐私开关可能被打开，轮到本任务时再确认一次，不能再产生副本。
+  await enqueueDraftWrite(tabPath, async () => {
+    if (!draftWritesEnabled) {
+      journaled.delete(tabPath);
+      lastDraftWriteOk.set(tabPath, false);
+      pinnedPaths.delete(tabPath);
+      return;
     }
-    await io.removeFile(srcFile);
-  } catch {
-    // 收编失败不影响恢复本身：源文件仍在，后续 force 清理会再试（见 clearDraftUnlocked）
-    adoptedSources.set(tabPath, { label, draftId });
-  }
+    const srcFile = draftFileIn(await draftsDirFor(label), draftId);
+    const dstFile = draftFilePath(await recoveryDir(), draftId);
+    // 隐私清理可能正在删除目标路径：等这次删除落定再复制；等待期间开关可能又打开
+    await waitForDraftDeletion(dstFile);
+    if (!draftWritesEnabled) {
+      journaled.delete(tabPath);
+      lastDraftWriteOk.set(tabPath, false);
+      pinnedPaths.delete(tabPath);
+      return;
+    }
+    // 等待期间清理可能已忘掉这条 path 的登记：复制前重新登记，避免新副本无法被清理
+    draftKeys.set(tabPath, draftId);
+    journaled.add(tabPath);
+    lastDraftWriteOk.set(tabPath, true);
+    if (options.pinned) pinnedPaths.add(tabPath);
+    try {
+      if (io.readFile) {
+        const raw = await io.readFile(srcFile);
+        await io.writeTextFile(dstFile, raw, { createParents: true, durability: "none" });
+        // 复制期间开关可能被打开：源文件是此刻唯一的既有副本，不能再删；
+        // 刚复制到当前窗口的副本由随后 drain 的隐私清理删掉。
+        if (!draftWritesEnabled) return;
+      }
+      await io.removeFile(srcFile);
+    } catch {
+      // 收编失败不影响恢复本身：源文件仍在，后续 force 清理会再试（见 clearDraftUnlocked）
+      adoptedSources.set(tabPath, { label, draftId });
+    }
+  });
 }
 
 /**
@@ -670,6 +839,8 @@ export async function keepDraftOnClose(tab: {
 }): Promise<boolean> {
   // 浏览器 / 预览环境没有文件型草稿通道：没有副本可留，也不该因此挡住关闭
   if (!isTauri()) return true;
+  // 隐私模式：写副本就违背「不把正文写到磁盘」，如实返回失败
+  if (!draftWritesEnabled) return false;
   const timer = timers.get(tab.path);
   if (timer !== undefined) {
     window.clearTimeout(timer);
