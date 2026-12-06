@@ -944,21 +944,27 @@ export async function applyRecovery(
     if (outcome === "merged") mergedPaths.push(draft.tabPath);
   }
 
-  if (createdTabs.length > 0) {
-    const first = createdTabs[0];
-    // 必须重取：循环里的合并分支已经改过 openTabs，用进入函数时的快照整体替换
-    // 会把合并结果回滚（内容还在草稿里，但 tab 又变干净）
+  // 恢复期间 tab 已逐个进入标签栏，用户可能在这期间关掉它们，也可能编辑，或在关闭后
+  // 重新打开同 path 的新 tab（那是另一份文档）。结束激活前必须按 docId 在当前 openTabs
+  // 里找回恢复出的 tab：把 activeTabPath 指向已关闭的 tab 后，saveTab 找不到目标会直接
+  // return，Ctrl+S 静默无效；只按 path 匹配则会认错重新打开的 tab，用旧对象镜像还会
+  // 回滚用户刚编辑的内容。也**不能**用进入函数时的快照整体替换 openTabs：循环里的合并
+  // 分支改过它。全部恢复 tab 都不在了就保持当前激活状态。
+  const latestTabs = useWorkspace.getState().openTabs;
+  const first = createdTabs
+    .map((tab) => latestTabs.find((t) => t.docId === tab.docId))
+    .find((tab) => tab !== undefined);
+  if (first) {
     useWorkspace.setState({
       activeTabPath: first.path,
       // 与 mainTabPatch 的约定一致：无标题草稿也有虚拟路径（untitled-N）
       currentFile: first.path,
       currentContent: first.content,
-      dirty: true,
-      // 新激活的 tab 是「未保存的新内容」：旧 tab 的保存状态不能继承过来
-      saving: false,
-      saveError: null,
-      conflictPending: false,
-      lastSavedAt: null,
+      dirty: first.dirty,
+      saving: !!first.saving,
+      saveError: first.saveError ?? null,
+      conflictPending: !!first.conflictPending,
+      lastSavedAt: first.lastSavedAt,
     } as never);
   }
   return {
@@ -968,25 +974,13 @@ export async function applyRecovery(
 }
 
 /**
- * 把草稿合并进**已打开**的 tab。
+ * 把草稿合并进**已打开**的 tab（锁内实现）。
  *
  * 只在该 tab 是干净的（没有本地修改）时合并：否则用户手上有一份可能更新的内容，
  * 用草稿覆盖它就是拿旧副本砸新内容。保留草稿文件，交给「保存成功」或 TTL 收尾。
- */
-export function mergeDraftIntoExistingTab(
-  draft: RecoverableDraft,
-  cursor: { pos: number | null; scrollTop: number | null } | null = null,
-): Promise<"merged" | "kept-existing"> {
-  // 与 openFile / 建 tab 共用同一把 path 锁（#409 §4.3）：合并期间不允许并发建 tab
-  return withPathLock(draft.tabPath, async () =>
-    mergeDraftIntoExistingTabLocked(draft, cursor),
-  );
-}
-
-/**
- * `mergeDraftIntoExistingTab` 的锁内实现。
  *
- * 只能由已持锁的调用方使用（`applyRecovery` 在同一把锁里直接调它，避免重复取锁死锁）。
+ * 只能由已持锁的调用方使用（`applyRecovery` 在同一把 `withPathLock` 里直接调它，
+ * 避免重复取锁死锁）。
  */
 function mergeDraftIntoExistingTabLocked(
   draft: RecoverableDraft,

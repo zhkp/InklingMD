@@ -81,7 +81,7 @@ describe("MarkdownEditor 真实挂载（#431 评审）", () => {
     const { view } = await waitForEditor(() => getEditor);
     await waitFor(() => expect(view.state.doc.textContent).toContain("OLD-CONTENT"));
 
-    // 崩溃恢复 mergeDraftIntoExistingTab：同 path/revision 直接改 store content
+    // 崩溃恢复的合并分支：同 path/revision 直接改 store content
     rerender(<MarkdownEditor {...props("RECOVERED-CONTENT")} />);
     await waitFor(
       () => expect(view.state.doc.textContent).toContain("RECOVERED-CONTENT"),
