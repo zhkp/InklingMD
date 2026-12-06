@@ -11,8 +11,11 @@ import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { baseName } from "../../lib/path-utils";
 import { closeTabWithConfirm, keepCopiesForClose } from "../../lib/close-tab";
-import { draftWritesAllowed } from "../../lib/draft-journal";
+import { draftWritesAllowed, releaseKeptDraftRegistrations } from "../../lib/draft-journal";
 import "./TabContextMenu.css";
+
+/** 没有 path 需要跳过清理：复用同一个空集合，避免每次批量关闭都分配 */
+const NO_KEPT_PATHS: ReadonlySet<string> = new Set();
 
 interface TabContextMenuProps {
   /** 右键的目标 tab */
@@ -69,11 +72,12 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
   /**
    * 批量关闭的「保留副本」步骤（#409 §7.2）：一次询问 → 按序为每个 dirty tab 立即写
    * pinned 副本 → 全部成功才真正关闭；任一失败则整批不关（不能承诺没落盘的副本）。
+   * 只让**实际写成功副本的 path** 跳过清理：干净 tab 仍要清草稿与 cursor。
    * 隐私模式下不提供这个选项（写副本等于违背「不把正文写到磁盘」）。
    */
   const closeBatch = async (
     closingPaths: string[],
-    close: (keepDraft: boolean) => void,
+    close: (keepDraftPaths: ReadonlySet<string>) => void,
   ): Promise<void> => {
     const dirtyPaths = closingPaths.filter((path) =>
       useWorkspace.getState().openTabs.some((t) => t.path === path && t.dirty),
@@ -89,19 +93,23 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         keep = false;
       }
       if (keep) {
-        if (!(await keepCopiesForClose(dirtyPaths))) {
+        const result = await keepCopiesForClose(dirtyPaths);
+        if (!result.ok) {
           await showMessage(
             "无法建立恢复副本（可能已超过恢复空间上限或写盘失败），标签页未关闭。",
             { kind: "error", title: "关闭失败" },
           );
           return;
         }
-        close(true);
+        close(result.keptPaths);
+        // 整批关闭成功后才释放 path→草稿键 / pinned 登记：失败时 tab 还开着，
+        // 必须让它后续的自动写 / 保存继续管理已写出的副本（#452 评审阻塞项 2）
+        releaseKeptDraftRegistrations(result.keptPaths);
         onClose();
         return;
       }
     }
-    close(false);
+    close(NO_KEPT_PATHS);
     onClose();
   };
 
@@ -120,7 +128,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraft) => closeOthers(tab.path, { keepDraft }));
+    await closeBatch(closing, (keepDraftPaths) => closeOthers(tab.path, { keepDraftPaths }));
   };
 
   /** 关闭右侧，未保存的逐个确认 */
@@ -139,7 +147,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraft) => closeToRight(tab.path, { keepDraft }));
+    await closeBatch(closing, (keepDraftPaths) => closeToRight(tab.path, { keepDraftPaths }));
   };
 
   /** 关闭全部，未保存的逐个确认 */
@@ -155,7 +163,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraft) => closeAll({ keepDraft }));
+    await closeBatch(closing, (keepDraftPaths) => closeAll({ keepDraftPaths }));
   };
 
   /** 复制文件路径到剪贴板 */

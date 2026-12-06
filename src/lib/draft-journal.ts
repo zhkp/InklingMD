@@ -824,19 +824,45 @@ export async function adoptDraft(
 }
 
 /**
+ * 释放「保留副本后关闭」的 path→草稿键 / pinned 内存登记。
+ *
+ * 单关写完副本、tab 立即关闭，可以立刻释放；批量关闭必须等**整批真的关掉**后再释放——
+ * 中途失败时 tab 仍打开，提前释放会让它的后续自动写换新键，旧 pinned 副本从此
+ * 无法被保存 / 关闭清理（#452 评审阻塞项 2）。
+ */
+async function releaseKeptDraftRegistration(tabPath: string): Promise<void> {
+  pinnedPaths.delete(tabPath);
+  pinnedChecked.delete(tabPath);
+  draftKeys.delete(tabPath);
+  // 新 pinned 副本已经写下：源 label 里那份（若没收编成功）已被取代，删掉避免双份
+  await deleteAdoptedSource(tabPath);
+}
+
+/** 批量「保留副本」整批关闭成功后的收尾（见 `releaseKeptDraftRegistration`） */
+export function releaseKeptDraftRegistrations(paths: Iterable<string>): void {
+  for (const tabPath of paths) void releaseKeptDraftRegistration(tabPath);
+}
+
+/**
  * 关闭标签页但保留副本（#409 §7.2 `close-keep-draft`）。
  *
  * 顺序：先取消该 path 的防抖写（否则 1.2s 后一次普通写会把 `pinned` 覆盖回 false），
  * 再**同步落盘**并打上 `pinned`。返回是否真的写成功——失败时调用方不能关 tab，
  * 不能承诺一个没落盘的副本。
+ *
+ * `releaseRegistration`：默认 true（单关语义）。批量关闭传 false：写成功也先保留
+ * path→草稿键 / pinned 登记，等整批关闭成功后再调 `releaseKeptDraftRegistrations`。
  */
-export async function keepDraftOnClose(tab: {
-  path: string;
-  isUntitled: boolean;
-  title?: string;
-  content: string;
-  docId?: string;
-}): Promise<boolean> {
+export async function keepDraftOnClose(
+  tab: {
+    path: string;
+    isUntitled: boolean;
+    title?: string;
+    content: string;
+    docId?: string;
+  },
+  options: { releaseRegistration?: boolean } = {},
+): Promise<boolean> {
   // 浏览器 / 预览环境没有文件型草稿通道：没有副本可留，也不该因此挡住关闭
   if (!isTauri()) return true;
   // 隐私模式：写副本就违背「不把正文写到磁盘」，如实返回失败
@@ -847,14 +873,10 @@ export async function keepDraftOnClose(tab: {
     timers.delete(tab.path);
   }
   const ok = await writeDraftNow(tab, { durability: "sync", pinned: true });
-  if (ok) {
+  if (ok && options.releaseRegistration !== false) {
     // 保留完这个 path 就没有活文档了：内存追踪与 path→key 都要清掉。
     // 否则 `untitled-N` 被新文档复用时，新草稿会写进（或被标成）用户刚保留的那份副本。
-    pinnedPaths.delete(tab.path);
-    pinnedChecked.delete(tab.path);
-    draftKeys.delete(tab.path);
-    // 新 pinned 副本已经写下：源 label 里那份（若没收编成功）已被取代，删掉避免双份
-    await deleteAdoptedSource(tab.path);
+    await releaseKeptDraftRegistration(tab.path);
   }
   return ok;
 }

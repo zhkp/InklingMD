@@ -107,9 +107,17 @@ function enqueueSave(path: string, task: () => Promise<void>): Promise<void> {
  *
  * 不清会留下 `pinned:false` 的孤儿草稿：它们既不属于任何归档，也不在会话 tab 账里，
  * 恢复区的孤儿规则会在 TTL 后把它们当「删除失败」回收——而用户从未对它们做过丢弃决定。
+ *
+ * `keepDraftPaths`：本次批量「保留副本」中**实际写成功 pinned 副本**的 path（#409 §7.2）。
+ * 只跳过这些 path；其余关闭的 tab（干净 tab 的 cursor checkpoint、残留的 `pinned:false`
+ * 草稿）仍必须清——它们没有副本需要保护。
  */
-function discardClosedTabs(tabs: ReadonlyArray<{ path: string }>): void {
+function discardClosedTabs(
+  tabs: ReadonlyArray<{ path: string }>,
+  keepDraftPaths?: ReadonlySet<string>,
+): void {
   for (const tab of tabs) {
+    if (keepDraftPaths?.has(tab.path)) continue;
     void clearDraft(tab.path, { releaseOnKeep: true });
     void clearCursorCheckpoints([tab.path]);
   }
@@ -208,13 +216,14 @@ export interface TabsSlice {
   /** 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责） */
   /**
    * 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责）。
-   * `keepDraft`：调用方已为这些 tab 写好 `pinned` 副本（#409 §7.2），不得再清草稿/cursor。
+   * `keepDraftPaths`：调用方已为这些 path 写好 `pinned` 副本（#409 §7.2），只跳过它们，
+   * 其余关闭的 tab 仍清草稿 / cursor。
    */
-  closeOthers: (keepPath: string, options?: { keepDraft?: boolean }) => void;
-  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身）；`keepDraft` 同上 */
-  closeToRight: (fromPath: string, options?: { keepDraft?: boolean }) => void;
-  /** 关闭所有 tab；`keepDraft` 同上 */
-  closeAll: (options?: { keepDraft?: boolean }) => void;
+  closeOthers: (keepPath: string, options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
+  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身）；`keepDraftPaths` 同上 */
+  closeToRight: (fromPath: string, options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
+  /** 关闭所有 tab；`keepDraftPaths` 同上 */
+  closeAll: (options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
   /** 拖拽重排：把 fromPath 的 tab 移到 toPath 之前 */
   reorderTabs: (fromPath: string, toPath: string) => void;
   /** 更新当前内容（编辑器变更时调用） */
@@ -1130,12 +1139,12 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       }
       // 丢弃语义：与单关一致地清草稿与本 path 的 cursor checkpoint。
       // 不清会留下 `pinned:false` 的孤儿草稿，被恢复区规则当「删除失败」在 TTL 后回收。
-      // `keepDraft`：调用方刚为这些 tab 写好 pinned 副本（#409 §7.2），此时清掉就等于删副本。
-      if (!options?.keepDraft) {
-        discardClosedTabs(
-          openTabs.filter((t) => t.path !== keepPath),
-        );
-      }
+      // `keepDraftPaths`：调用方刚为这些 path 写好 pinned 副本（#409 §7.2），只跳过它们；
+      // 干净 tab 不在集合里，仍照常清理。
+      discardClosedTabs(
+        openTabs.filter((t) => t.path !== keepPath),
+        options?.keepDraftPaths,
+      );
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of openTabs) if (t.path !== keepPath) dropPathRev(t.path);
       intents.mainFile += 1;
@@ -1154,8 +1163,9 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       if (idx === -1) return;
       // 只 flush 右侧将被关闭的文档（#431 评审 B7）
       for (const t of openTabs.slice(idx + 1)) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本；keepDraft 时保留刚写的副本
-      if (!options?.keepDraft) discardClosedTabs(openTabs.slice(idx + 1));
+      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本；
+      // keepDraftPaths 里的 path 刚写好 pinned 副本，只跳过它们
+      discardClosedTabs(openTabs.slice(idx + 1), options?.keepDraftPaths);
       intents.mainFile += 1;
       const nextTabs = openTabs.slice(0, idx + 1);
       for (const t of openTabs.slice(idx + 1)) dropPathRev(t.path);
@@ -1181,8 +1191,8 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
     closeAll: (options) => {
       // 只 flush 将被关闭的文档（#431 评审 B7）
       for (const t of get().openTabs) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor；keepDraft 时保留刚写的副本
-      if (!options?.keepDraft) discardClosedTabs(get().openTabs);
+      // 与单关「丢弃」一致：清草稿 + cursor；只跳过刚写好 pinned 副本的 path
+      discardClosedTabs(get().openTabs, options?.keepDraftPaths);
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of get().openTabs) dropPathRev(t.path);
       intents.mainFile += 1;

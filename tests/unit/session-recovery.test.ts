@@ -202,9 +202,10 @@ beforeEach(() => {
     writeTextFile: async (path, content) => {
       files.set(path, content);
     },
-    listDir: async (path) => {
+    listDir: async (path, options) => {
       listDirCalls += 1;
-      // 与真实 `list_dir_files` 一致：同时给出子目录（isDir）与当前层文件。
+      // 与真实 `list_dir_files` 一致：同时给出子目录（isDir）与当前层文件，
+      // 且**只有显式 includeTemps 才列出临时文件**（原子写崩溃残留）。
       // 总量配额要跨窗口统计，必须能列出 `recovery/` 下的 label 目录。
       const prefix = path.endsWith("/") ? path : `${path}/`;
       const dirs = new Set<string>();
@@ -216,17 +217,20 @@ beforeEach(() => {
         if (slash === -1) names.add(rest);
         else dirs.add(rest.slice(0, slash));
       }
+      const includeTemps = options?.includeTemps === true;
       return [
         ...[...dirs].map((name) => ({ name, isDir: true, size: 0 })),
-        ...[...names].map((name) => {
-          const content = files.get(`${prefix}${name}`) ?? "";
-          return {
-            name,
-            isDir: false,
-            size: new TextEncoder().encode(content).length,
-            mtimeUs: fileMtimeUs.get(`${prefix}${name}`),
-          };
-        }),
+        ...[...names]
+          .filter((name) => includeTemps || !(name.startsWith(".") && name.includes(".tmp.")))
+          .map((name) => {
+            const content = files.get(`${prefix}${name}`) ?? "";
+            return {
+              name,
+              isDir: false,
+              size: new TextEncoder().encode(content).length,
+              mtimeUs: fileMtimeUs.get(`${prefix}${name}`),
+            };
+          }),
       ];
     },
     deletePath: async (path) => {
@@ -1211,6 +1215,23 @@ describe("#365 TTL 清理", () => {
     // TTL 内保留：可能是本窗口或别的窗口正在写的那一次
     expect(files.has(freshTemp)).toBe(true);
     expect(files.has(draft)).toBe(true);
+  });
+
+  it("cleanupExpiredDrafts 顺带清超 TTL 的孤儿 temp（生产触发链）", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const oldTemp = `${DRAFTS}/.old.json.tmp.123`;
+    const freshTemp = `${DRAFTS}/.fresh.json.tmp.456`;
+    files.set(oldTemp, "陈旧临时正文");
+    fileMtimeUs.set(oldTemp, (now - DRAFT_TTL_MS - 1_000) * 1000);
+    files.set(freshTemp, "可能仍在写的临时正文");
+    fileMtimeUs.set(freshTemp, now * 1000);
+
+    // 启动清理路径（cleanupExpiredDrafts 末尾）必须真的走到孤儿 temp 扫描：
+    // 去掉那句调用，超 TTL 的临时文件会留在盘上
+    await cleanupExpiredDrafts(now);
+
+    expect(files.has(oldTemp)).toBe(false);
+    expect(files.has(freshTemp)).toBe(true);
   });
 
   it("路径锁（#409 §4.3）：同 path 并发建 tab 只成功一次，抛错后锁释放", async () => {
@@ -2731,6 +2752,53 @@ describe("#409 旧 crashed 归档回收", () => {
       expect(readRecoveryFileMock).toHaveBeenCalled();
       expect(readTextFileMock).not.toHaveBeenCalled();
     } finally {
+      __setRecoveryIo(null);
+    }
+  });
+
+  it("默认 IO：孤儿 temp 扫描 / 隐私清理要求 includeTemps=true，普通草稿枚举为 false", async () => {
+    const tempName = ".old.json.tmp.123";
+    const tempFile = `${DRAFTS}/${tempName}`;
+    listDirFilesMock.mockResolvedValue([]);
+    __setRecoveryIo(null);
+    try {
+      // 普通草稿枚举：临时文件必须被过滤，否则会被当成草稿解析
+      await listDrafts();
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, false);
+
+      // 孤儿 temp 扫描：显式要求列出临时文件，并按 mtime 删掉超 TTL 的
+      listDirFilesMock.mockClear();
+      deletePathMock.mockClear();
+      listDirFilesMock.mockImplementation(async (dir: string) =>
+        dir === DRAFTS
+          ? [
+              {
+                name: tempName,
+                isDir: false,
+                size: 4,
+                mtimeUs: (NOW - DRAFT_TTL_MS - 1_000) * 1000,
+              },
+            ]
+          : [],
+      );
+      await expect(cleanupOrphanTemps(NOW)).resolves.toBe(1);
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, true);
+      expect(deletePathMock).toHaveBeenCalledWith(tempFile);
+
+      // 隐私清理：临时文件里同样是正文，必须一并列出并删除
+      listDirFilesMock.mockClear();
+      deletePathMock.mockClear();
+      setDraftWritesEnabled(false);
+      listDirFilesMock.mockImplementation(async (dir: string) =>
+        dir === DRAFTS
+          ? [{ name: tempName, isDir: false, size: 4, mtimeUs: NOW * 1000 }]
+          : [],
+      );
+      await purgeWindowDrafts();
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, true);
+      expect(deletePathMock).toHaveBeenCalledWith(tempFile);
+    } finally {
+      setDraftWritesEnabled(true);
       __setRecoveryIo(null);
     }
   });

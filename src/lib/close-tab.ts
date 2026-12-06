@@ -114,29 +114,44 @@ function freshTabIsUntitled(filePath: string): boolean {
   return useWorkspace.getState().openTabs.some((t) => t.path === filePath && t.isUntitled);
 }
 
+/** 批量保留副本的结果：`keptPaths` 只含**实际写成功 pinned 副本**的 path */
+export type KeepCopiesForCloseResult =
+  | { ok: true; keptPaths: ReadonlySet<string> }
+  | { ok: false };
+
 /**
  * 批量关闭前的「保留副本」步骤（#409 §7.2）：按序为每个有未保存内容的 tab
- * **立即**写 `pinned` 副本，全部成功才返回 true。
+ * **立即**写 `pinned` 副本，全部成功才返回 `ok: true`。
  *
- * 任一失败（写盘错 / 超限）返回 false：调用方必须放弃整批关闭——已经写出的副本留在
- * 盘上无害（下次启动在「保留的副本」里可见），但不能在承诺的副本没落盘时关 tab。
- * 隐私模式下不写任何副本（返回 false），由调用方跳过这个选项。
+ * 任一失败（写盘错 / 超限）返回 `{ ok: false }`：调用方必须放弃整批关闭。已写成功的
+ * 副本**保留登记**（不释放 path→草稿键 / pinned 追踪）——tab 还开着，后续自动写与保存
+ * 必须继续管理这份副本，否则它会变成永远清不掉的孤儿。
+ * 成功关闭后由调用方用 `keptPaths` 交给 store 跳过清理，并调用
+ * `releaseKeptDraftRegistrations` 做关闭态释放。
+ * 隐私模式下不写任何副本（返回 `{ ok: false }`），由调用方跳过这个选项。
  */
-export async function keepCopiesForClose(paths: string[]): Promise<boolean> {
-  if (!draftWritesAllowed()) return false;
+export async function keepCopiesForClose(paths: string[]): Promise<KeepCopiesForCloseResult> {
+  if (!draftWritesAllowed()) return { ok: false };
+  const keptPaths = new Set<string>();
   for (const path of paths) {
     const tab = useWorkspace.getState().openTabs.find((t) => t.path === path);
     // 干净 tab 没有内容要保，也不需要副本
     if (!tab || !tab.dirty) continue;
     const untitled = !!tab.isUntitled;
-    const ok = await keepDraftOnClose({
-      path,
-      isUntitled: untitled,
-      title: draftTitle({ path, isUntitled: untitled }),
-      content: tab.content,
-      docId: tab.docId,
-    });
-    if (!ok) return false;
+    // 整批提交前不释放登记：中途失败时 tab 仍打开，释放会让它的后续写换新键、
+    // 旧 pinned 副本从此无法被保存 / 关闭清理（#452 评审阻塞项 2）
+    const ok = await keepDraftOnClose(
+      {
+        path,
+        isUntitled: untitled,
+        title: draftTitle({ path, isUntitled: untitled }),
+        content: tab.content,
+        docId: tab.docId,
+      },
+      { releaseRegistration: false },
+    );
+    if (!ok) return { ok: false };
+    keptPaths.add(path);
   }
-  return true;
+  return { ok: true, keptPaths };
 }
