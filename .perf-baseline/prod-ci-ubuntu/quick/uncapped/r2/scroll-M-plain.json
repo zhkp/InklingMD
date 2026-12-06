@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 2,
+  "env": "prod-ci-ubuntu",
+  "profile": "quick",
+  "mode": "uncapped",
+  "scenario": "scroll",
+  "tier": "M",
+  "kind": "plain",
+  "rounds": 2,
+  "fixture": {
+    "version": 2,
+    "hash": "e6f4ba5042dc",
+    "lines": 5000,
+    "source": "generated:plain"
+  },
+  "metrics": {
+    "frameMs": {
+      "median": 1.8,
+      "p95": 4.4,
+      "max": 8.9,
+      "n": 240,
+      "history": [
+        1.8
+      ],
+      "historyP95": [
+        4.4
+      ]
+    },
+    "longTaskCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "longTaskMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "longFrameCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "jankCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "jankRatePct": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "cls": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "heapDeltaMB": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "probeMs": {
+      "median": 37.3,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        37.3
+      ]
+    },
+    "probeLayoutMs": {
+      "median": 9.25,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        9.25
+      ]
+    },
+    "probeCpuMs": {
+      "median": 28.05,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        28.05
+      ]
+    }
+  },
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-06T18:23:29.096Z"
+}
