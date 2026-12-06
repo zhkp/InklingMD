@@ -74,8 +74,9 @@ async function notifyTabGone(): Promise<void> {
  * 返回是否真的关掉了。任何失败（保存不成功、副本写不出来、弹窗异常）都保持 tab 打开：
  * 关掉就等于丢内容，宁可让用户重试。
  *
- * 每个 await 之后都按 docId / path 重取 tab：对话框打开期间文件树删除、改名合并等
- * 流程可能已经把它关掉；此时必须可见地放弃，不能拿空的当前状态继续执行。
+ * 每个 await 之后都按 docId / path 重取 tab：对话框打开期间文件树删除等流程可能已经
+ * 把它关掉；此时必须可见地放弃，不能拿空的当前状态继续执行。唯一例外是 `saveTab`
+ * 合并到**已打开目标**：它会写入目标并自行关闭草稿 tab，属保存成功，不提示「未执行」。
  */
 export async function closeTabWithConfirm(filePath: string, expectedDocId?: string): Promise<boolean> {
   const release = tryBeginCloseDecision();
@@ -137,12 +138,12 @@ async function closeTabWithConfirmLocked(filePath: string, expectedDocId?: strin
     }
     const fresh = findTab(docId, afterDialog.path);
     if (!fresh) {
-      // `saveTab` 找不到目标会静默 return：不能把「未执行的保存」当成成功放行
-      await showMessage("标签页已被其他操作关闭，保存可能未执行，请确认文件内容。", {
-        kind: "warning",
-        title: "保存未完成",
-      });
-      return false;
+      // 保存成功但草稿 tab 消失 = saveTab 合并到已打开目标时自行关闭了草稿 tab
+      // （普通另存为只换 path，仍能按 docId 找到）；「保存前被并发关闭」已由
+      // afterDialog 重取与关闭决策锁覆盖，这里按成功处理。
+      // 注：文件树删除不走关闭决策锁，若恰好落在 saveTab 的 await 窗口内，这里
+      // 无法与合并区分；该路径先写删除快照并已向用户提示，内容有兜底。
+      return true;
     }
     if (fresh.dirty) return false;
     useWorkspace.getState().closeTab(fresh.path);

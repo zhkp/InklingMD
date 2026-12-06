@@ -171,16 +171,40 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     expect(mocks.closeTab).toHaveBeenCalledWith("/w/saved.md");
   });
 
-  it("保存期间 tab 已被合并 / 关闭：必须提示保存未执行，不能静默放行", async () => {
-    install([tab({ docId: "doc-8" })]);
+  it("保存并关闭：另存为合并到已打开目标（保存自身关闭草稿）→ 成功且不误报", async () => {
+    install([
+      tab({ path: "untitled-1", docId: "doc-9", isUntitled: true, content: "草稿内容" }),
+    ]);
     mocks.askCloseUnsaved.mockResolvedValue("save");
     mocks.saveTab.mockImplementation(async () => {
+      // 真实合并结果：目标 tab 保留并更新，草稿 tab 由 saveTab 自身关闭
+      useWorkspace.setState({
+        openTabs: [
+          tab({ path: "/w/target.md", docId: "doc-target", dirty: false, content: "草稿内容" }),
+        ],
+        activeTabPath: "/w/target.md",
+      } as never);
+    });
+
+    await expect(closeTabWithConfirm("untitled-1", "doc-9")).resolves.toBe(true);
+
+    expect(mocks.saveTab).toHaveBeenCalledWith("untitled-1", { interactive: true });
+    expect(mocks.showMessage).not.toHaveBeenCalled();
+    // 目标 tab 不能因为草稿 tab 被保存关闭而顺手关掉
+    expect(mocks.closeTab).not.toHaveBeenCalled();
+  });
+
+  it("保存前 tab 已在对话框期间被关闭：提示并返回 false，不调用保存", async () => {
+    install([tab({ path: "/w/a.md" })]);
+    mocks.askCloseUnsaved.mockImplementation(async () => {
       useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
+      return "save";
     });
 
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
-    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("保存可能未执行");
-    expect(mocks.closeTab).not.toHaveBeenCalled();
+
+    expect(mocks.saveTab).not.toHaveBeenCalled();
+    expect(mocks.showMessage.mock.calls.at(-1)?.[0]).toContain("已被其他操作关闭");
   });
 
   it("选「保存并关闭」但保存后仍 dirty（写盘失败）→ 不关闭", async () => {
