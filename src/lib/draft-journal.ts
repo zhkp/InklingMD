@@ -121,6 +121,29 @@ export function clearOnDiskDraftSnapshot(): void {
 }
 
 /**
+ * 隐私清理后，只忘掉**确实已删除**的副本对应的按 path 登记。
+ *
+ * 删除失败的路径必须保留登记（`journaled` / `draftKeys`），保存成功或下次清理才能
+ * 继续把残留正文删掉；但已删成功的不清，退出确认会凭一条历史 `true` 放行。
+ */
+export function forgetDeletedDraftFiles(deletedFileNames: ReadonlySet<string>): void {
+  for (const [tabPath, key] of [...draftKeys.entries()]) {
+    if (!deletedFileNames.has(`${key}.json`)) continue;
+    draftKeys.delete(tabPath);
+    pinnedPaths.delete(tabPath);
+    pinnedChecked.delete(tabPath);
+    journaled.delete(tabPath);
+    lastDraftWriteOk.delete(tabPath);
+    lastDraftWriteOutcome.delete(tabPath);
+    oversizeNotified.delete(tabPath);
+    quotaSaturatedNotified.delete(tabPath);
+    adoptedSources.delete(tabPath);
+  }
+  // 盘上快照由随后的配额检查按实际文件重建
+  onDiskDraftFiles = null;
+}
+
+/**
  * draftId(tabPath) → 盘上是否存在可信副本（退出确认据此判断「有没有副本」）。
  *
  * 写入点：`writeDraftNow` 写成功即 true；`flushAllDrafts` 再按本次结果覆盖
@@ -422,11 +445,27 @@ function enqueueDraftWrite<T>(tabPath: string, task: () => Promise<T>): Promise<
   const prev = writeChains.get(tabPath);
   // 前一次失败也要继续（失败语义由任务自己的返回值表达）
   const run = prev ? prev.then(task, task) : task();
-  writeChains.set(
-    tabPath,
-    run.catch(() => undefined),
-  );
+  const tracked = run.catch(() => undefined);
+  writeChains.set(tabPath, tracked);
+  // 落定后从表里移除：`drainDraftWrites` 靠「表里没有未完成的链」判断在途写已清空。
+  // 若期间又有新任务入链，表里已经是新 promise，这里不能误删。
+  void tracked.then(() => {
+    if (writeChains.get(tabPath) === tracked) writeChains.delete(tabPath);
+  });
   return run;
+}
+
+/**
+ * 等所有已排队的草稿写落定（隐私清理前调用）。
+ *
+ * `setDraftWritesEnabled(false)` 只取消了防抖定时器；已经越过隐私守卫、正卡在
+ * 路径解析 / IO 上的写仍会继续落盘。清理方必须先等它们全部结束再删文件，
+ * 否则刚清掉的正文会被这些写重新写回。等待期间新排入的任务也一并等。
+ */
+export async function drainDraftWrites(): Promise<void> {
+  while (writeChains.size > 0) {
+    await Promise.all([...writeChains.values()]);
+  }
 }
 
 /** 立即写一份草稿（退出前的 flush 与测试用这条） */
@@ -668,6 +707,18 @@ export async function adoptDraft(
   options: { pinned?: boolean; windowLabel?: string } = {},
 ): Promise<void> {
   if (!draftId) return;
+  await ensureWindowLabel();
+  // 隐私模式：正文一律不落盘。跨窗口副本不得收编（复制 / 删除源文件都是正文文件操作，
+  // 同样违背承诺）；也不得把本窗口登记成「盘上有副本」——恢复出来的 tab 没有可信副本，
+  // 退出确认必须如实提示。只绑定键，不声称任何盘上副本（源文件保持原样）。
+  if (!draftWritesEnabled) {
+    draftKeys.set(tabPath, draftId);
+    pinnedChecked.delete(tabPath);
+    pinnedPaths.delete(tabPath);
+    journaled.delete(tabPath);
+    lastDraftWriteOk.set(tabPath, false);
+    return;
+  }
   draftKeys.set(tabPath, draftId);
   pinnedChecked.delete(tabPath);
   // 盘上确实有这份副本：必须登记，否则恢复后**不编辑直接保存**时
@@ -679,21 +730,33 @@ export async function adoptDraft(
 
   // 其它窗口 label 的副本：收编到当前 label（同键），再删源文件。
   // 否则后续写入 / force 清理都只作用于当前目录，源副本永远清不掉、每次启动都提示。
-  await ensureWindowLabel();
   const label = options.windowLabel;
   if (!label || label === windowLabel) return;
-  const srcFile = draftFileIn(await draftsDirFor(label), draftId);
-  const dstFile = draftFilePath(await recoveryDir(), draftId);
-  try {
-    if (io.readFile) {
-      const raw = await io.readFile(srcFile);
-      await io.writeTextFile(dstFile, raw, { createParents: true, durability: "none" });
+  // 收编也是一次正文复制：进同一条写链，隐私清理的 drain 才能等到它；
+  // 排队期间隐私开关可能被打开，轮到本任务时再确认一次，不能再产生副本。
+  await enqueueDraftWrite(tabPath, async () => {
+    if (!draftWritesEnabled) {
+      journaled.delete(tabPath);
+      lastDraftWriteOk.set(tabPath, false);
+      pinnedPaths.delete(tabPath);
+      return;
     }
-    await io.removeFile(srcFile);
-  } catch {
-    // 收编失败不影响恢复本身：源文件仍在，后续 force 清理会再试（见 clearDraftUnlocked）
-    adoptedSources.set(tabPath, { label, draftId });
-  }
+    const srcFile = draftFileIn(await draftsDirFor(label), draftId);
+    const dstFile = draftFilePath(await recoveryDir(), draftId);
+    try {
+      if (io.readFile) {
+        const raw = await io.readFile(srcFile);
+        await io.writeTextFile(dstFile, raw, { createParents: true, durability: "none" });
+        // 复制期间开关可能被打开：源文件是此刻唯一的既有副本，不能再删；
+        // 刚复制到当前窗口的副本由随后 drain 的隐私清理删掉。
+        if (!draftWritesEnabled) return;
+      }
+      await io.removeFile(srcFile);
+    } catch {
+      // 收编失败不影响恢复本身：源文件仍在，后续 force 清理会再试（见 clearDraftUnlocked）
+      adoptedSources.set(tabPath, { label, draftId });
+    }
+  });
 }
 
 /**
