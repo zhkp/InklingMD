@@ -1,7 +1,7 @@
-// closeTab 的 keepDraft 分支（#409 §7.2 close-keep-draft）
+// closeTab / 批量关闭的 keepDraft 分支（#409 §7.2 close-keep-draft）
 //
-// store 层的语义只有一条：`keepDraft: true` 时**不能**再清副本——
-// 那份 pinned 副本正是用户刚要求保留的内容。
+// store 层的语义：`keepDraft: true`（单关）与 `keepDraftPaths`（批量）**只保护实际
+// 写成功副本的 path**——其余关闭的 tab 仍按「丢弃」清草稿与 cursor。
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,7 +36,7 @@ vi.mock("../../src/components/Editor/markdown-publisher", () => ({
 
 import { useWorkspace, type OpenTab } from "../../src/store/workspace";
 
-function tab(path: string): OpenTab {
+function tab(path: string, overrides: Partial<OpenTab> = {}): OpenTab {
   return {
     path,
     content: "未保存内容",
@@ -47,6 +47,7 @@ function tab(path: string): OpenTab {
     diskStat: { mtimeUs: 1, size: 0 },
     cursorPos: null,
     scrollTop: null,
+    ...overrides,
   } as OpenTab;
 }
 
@@ -109,6 +110,100 @@ describe("#409 关闭标签页：keepDraft", () => {
 
     expect(clearDraftMock).toHaveBeenCalledTimes(2);
     expect(clearCursorMock).toHaveBeenCalledTimes(2);
+    expect(useWorkspace.getState().openTabs).toHaveLength(0);
+  });
+
+  it("closeOthers 混合批次：只跳过写成功副本的 dirty path，干净 tab 仍清草稿与 cursor", () => {
+    useWorkspace.setState({
+      openTabs: [
+        tab("/w/a.md", { dirty: true }),
+        // 干净 tab 也可能带着 `pinned:false` 草稿（same-as-write 对齐后 dirty 归 false）：
+        // 它没写副本，必须按「关闭即清理」处理，否则会留下孤儿草稿与 cursor 死条目
+        tab("/w/b.md", { dirty: false }),
+        tab("/w/keep.md", { dirty: false }),
+      ],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeOthers("/w/keep.md", {
+      keepDraftPaths: new Set(["/w/a.md"]),
+    });
+
+    // a 的 pinned 副本由调用方刚写好：不能清
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/a.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/a.md"]);
+    // b 不在保留集合里：草稿与 cursor 都必须清
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/b.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/b.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/keep.md"]);
+  });
+
+  it("closeToRight 混合批次：写成功副本的 path 跳过，干净 tab 仍清理", () => {
+    useWorkspace.setState({
+      openTabs: [
+        tab("/w/a.md", { dirty: false }),
+        tab("/w/b.md", { dirty: true }),
+        tab("/w/c.md", { dirty: false }),
+      ],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeToRight("/w/a.md", {
+      keepDraftPaths: new Set(["/w/b.md"]),
+    });
+
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/b.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/b.md"]);
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/c.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/c.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/a.md"]);
+  });
+
+  it("closeAll 混合批次：写成功副本的 path 跳过，干净 tab 仍清理", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md", { dirty: true }), tab("/w/b.md", { dirty: false })],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeAll({ keepDraftPaths: new Set(["/w/a.md"]) });
+
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/a.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/a.md"]);
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/b.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/b.md"]);
+    expect(useWorkspace.getState().openTabs).toHaveLength(0);
+  });
+
+  it("closeTabs 只关闭确认时冻结的 path：之后新开的 tab 不被静默关闭", () => {
+    useWorkspace.setState({
+      // a / b 是确认时冻结的集合；c 是异步写副本期间新开的（未确认、也未写副本）
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    const closed = useWorkspace.getState().closeTabs(["/w/a.md", "/w/b.md"], {
+      keepDraftPaths: new Set(["/w/b.md"]),
+    });
+
+    expect(closed).toEqual(["/w/a.md", "/w/b.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/c.md"]);
+    // a 不保留：清草稿与 cursor；b 有刚写好的副本：跳过
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/a.md"]);
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/b.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/b.md"]);
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/c.md", expect.anything());
+  });
+
+  it("closeTabs 跳过已不存在的 path，返回实际关闭集合", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    const closed = useWorkspace.getState().closeTabs(["/w/gone.md", "/w/a.md"]);
+
+    expect(closed).toEqual(["/w/a.md"]);
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
 

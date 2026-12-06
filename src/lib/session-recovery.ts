@@ -134,7 +134,7 @@ export interface RecoveryIo {
     content: string,
     options?: { createParents?: boolean; durability?: "sync" | "none" },
   ): Promise<void>;
-  listDir(path: string): Promise<RecoveryDirEntry[]>;
+  listDir(path: string, options?: { includeTemps?: boolean }): Promise<RecoveryDirEntry[]>;
   deletePath(path: string): Promise<void>;
 }
 
@@ -151,10 +151,11 @@ const defaultIo: RecoveryIo = {
     const { writeRecoveryFile } = await import("./fs");
     await writeRecoveryFile(path, content, options?.durability === "sync" ? "sync" : "none");
   },
-  async listDir(path) {
-    // `list_dir_files` 只列一层，正好是草稿目录需要的粒度（`drafts/*.json`）
+  async listDir(path, options) {
+    // `list_dir_files` 只列一层，正好是草稿目录需要的粒度（`drafts/*.json`）；
+    // 临时文件默认被过滤，清理孤儿 temp 时才显式要求列出
     const { listDirFiles } = await import("./fs");
-    const entries = await listDirFiles(path);
+    const entries = await listDirFiles(path, options?.includeTemps === true);
     return entries.map((e) => ({
       name: e.name,
       isDir: e.isDir,
@@ -795,7 +796,8 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
   let entries: RecoveryDirEntry[];
   try {
     ({ drafts: draftsDir } = await sessionPaths());
-    entries = await io.listDir(draftsDir);
+    // 一并列出临时文件：原子写崩溃留下的 `.name.tmp.*` 里同样是正文，隐私清理必须带走
+    entries = await io.listDir(draftsDir, { includeTemps: true });
   } catch (err) {
     // 列不出目录 ≠ 没有副本：调用方不能把这次清理当成「已清空」
     console.warn("[recovery] 隐私清理：无法枚举草稿目录，盘上副本可能仍在:", err);
@@ -806,7 +808,10 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
   let deleted = 0;
   let failed = 0;
   for (const entry of entries) {
-    if (entry.isDir || !entry.name.endsWith(".json")) continue;
+    if (entry.isDir) continue;
+    const isDraft = entry.name.endsWith(".json");
+    const isTemp = isRecoveryTempName(entry.name);
+    if (!isDraft && !isTemp) continue;
     // 删除过程中用户可能关闭隐私：立即中止，后面的文件不再删。
     // 已删掉的文件要同步忘掉登记（否则退出确认会凭旧 true 误判有副本）；
     // 未删的保留登记，后续保存 / 下次清理还能继续处理。
@@ -819,7 +824,7 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
       // 打开草稿通道并写出同名副本；写盘路径会等这次删除落定后再写。
       const filePath = `${draftsDir}${sep}${entry.name}`;
       await trackDraftDeletion(filePath, () => io.deletePath(filePath));
-      deletedFiles.add(entry.name);
+      if (isDraft) deletedFiles.add(entry.name);
       deleted += 1;
     } catch (err) {
       // 文件被占用 / 权限失败时正文仍留在盘上：必须留痕并让设置层告诉用户
@@ -840,6 +845,58 @@ async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
   // 目录刚被清空：重新核算总量，否则旧的饱和态会继续拒绝当前窗口的新文档
   await enforceDraftQuota();
   return { deleted, failed, unknown: false };
+}
+
+/** 原子写的临时文件：`.name.tmp.<pid/时间戳>`（`list_dir_files` 默认过滤，清理时才枚举） */
+function isRecoveryTempName(name: string): boolean {
+  return name.startsWith(".") && name.includes(".tmp.");
+}
+
+/**
+ * 清理孤儿临时文件（#409 §8.3）。**分级**：只删超过 TTL 的。
+ *
+ * 崩溃 / 断电可能留下 `.<file>.tmp.*`；它们不是草稿（枚举默认过滤），但里面同样是正文。
+ * TTL 内的临时文件可能是别的窗口或本窗口正在写的那一次（删除会打断在途写），
+ * 一律保留；超过 TTL 已不可能是任何在途写，视为无主删除。返回删除条数。
+ */
+export async function cleanupOrphanTemps(
+  now = Date.now(),
+  ttlMs = DRAFT_TTL_MS,
+): Promise<number> {
+  if (!isTauri()) return 0;
+  let dirs: string[];
+  try {
+    const { dir, drafts } = await sessionPaths();
+    // label 根目录也可能有 session.json 的临时残留
+    dirs = [drafts, dir];
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  for (const dir of dirs) {
+    let entries: RecoveryDirEntry[];
+    try {
+      entries = await io.listDir(dir, { includeTemps: true });
+    } catch {
+      // 列不出来（目录不存在 / 权限）：没有可清的，不据此判定任何状态
+      continue;
+    }
+    const sep = sepOf(dir);
+    for (const entry of entries) {
+      if (entry.isDir || !isRecoveryTempName(entry.name)) continue;
+      // mtime 缺失按「刚刚」处理：宁可不删，也不删一个可能还在写的临时文件
+      const mtimeUs = entry.mtimeUs ?? 0;
+      const mtimeMs = mtimeUs > 0 ? mtimeUs / 1000 : now;
+      if (now - mtimeMs <= ttlMs) continue;
+      try {
+        await io.deletePath(`${dir}${sep}${entry.name}`);
+        deleted += 1;
+      } catch {
+        // 删不掉留着：下次启动还会再清
+      }
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -1136,6 +1193,8 @@ export async function cleanupExpiredDrafts(
   }
   // 启动清理顺带做一次总量校准：上一次会话可能留下超过 32MB 的副本
   await enforceDraftQuota();
+  // 顺带清孤儿临时文件（原子写崩溃残留）：只删超过 TTL 的，见 cleanupOrphanTemps
+  await cleanupOrphanTemps(now, ttlMs);
   return removed;
 }
 
