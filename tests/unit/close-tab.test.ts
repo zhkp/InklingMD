@@ -35,7 +35,12 @@ vi.mock("../../src/components/Editor/markdown-publisher", () => ({
   flushMarkdownPublishersForPath: mocks.flush,
 }));
 
-import { closeTabWithConfirm, keepCopiesForClose } from "../../src/lib/close-tab";
+import {
+  closingBatchDrifted,
+  closeTabWithConfirm,
+  keepCopiesForClose,
+  planKeptDraftRelease,
+} from "../../src/lib/close-tab";
 import { useWorkspace } from "../../src/store/workspace";
 
 function tab(overrides: Partial<OpenTab> = {}): OpenTab {
@@ -238,7 +243,9 @@ describe("#409 批量关闭的保留副本步骤（keepCopiesForClose）", () =>
 
     const result = await keepCopiesForClose(["/w/a.md", "/w/b.md", "/w/c.md"]);
 
-    expect(result).toEqual({ ok: true, keptPaths: new Set(["/w/a.md", "/w/c.md"]) });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect([...result.keptPaths]).toEqual(["/w/a.md", "/w/c.md"]);
     expect(mocks.keepDraftOnClose).toHaveBeenCalledTimes(2);
     // 整批提交前不释放登记：关闭成功后才由调用方统一收尾（#452 评审阻塞项 2）
     expect(mocks.keepDraftOnClose).toHaveBeenNthCalledWith(
@@ -267,5 +274,88 @@ describe("#409 批量关闭的保留副本步骤（keepCopiesForClose）", () =>
 
     await expect(keepCopiesForClose(["/w/a.md"])).resolves.toEqual({ ok: false });
     expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("#452 批量关闭的冻结与释放边界", () => {
+  const snapshot = (
+    paths: string[],
+    closing: Record<string, { content: string; dirty?: boolean }>,
+  ) => ({
+    paths,
+    closing: new Map(
+      Object.entries(closing).map(([path, value]) => [
+        path,
+        { content: value.content, dirty: value.dirty ?? true },
+      ]),
+    ),
+  });
+  const tabState = (path: string, content: string, dirty = true) => ({ path, content, dirty });
+
+  it("窗口 tab 顺序与正文都没变 → 不漂移，可以按确认的集合关闭", () => {
+    expect(
+      closingBatchDrifted(
+        snapshot(["/w/a.md", "/w/b.md"], { "/w/a.md": { content: "A" } }),
+        [tabState("/w/a.md", "A"), tabState("/w/b.md", "B")],
+      ),
+    ).toBe(false);
+  });
+
+  it("写副本期间新开 / 关闭 / 重排 tab → 漂移，必须取消整批关闭", () => {
+    const frozen = snapshot(["/w/a.md", "/w/b.md"], { "/w/a.md": { content: "A" } });
+
+    // 确认后新开了 tab：不能按旧决定把新 tab 一起关掉
+    expect(
+      closingBatchDrifted(frozen, [
+        tabState("/w/a.md", "A"),
+        tabState("/w/b.md", "B"),
+        tabState("/w/new.md", "N"),
+      ]),
+    ).toBe(true);
+    // 目标 tab 被用户提前关掉：整批不能按「当前 openTabs」继续关
+    expect(closingBatchDrifted(frozen, [tabState("/w/a.md", "A")])).toBe(true);
+    // 重排也算变化
+    expect(
+      closingBatchDrifted(frozen, [tabState("/w/b.md", "B"), tabState("/w/a.md", "A")]),
+    ).toBe(true);
+  });
+
+  it("将被关闭的 tab 在写盘期间被继续编辑 / 保存 → 漂移，不能关掉新状态", () => {
+    const frozen = snapshot(["/w/a.md", "/w/b.md"], { "/w/a.md": { content: "A" } });
+
+    expect(
+      closingBatchDrifted(frozen, [
+        tabState("/w/a.md", "A + 写盘期间的新编辑"),
+        tabState("/w/b.md", "B"),
+      ]),
+    ).toBe(true);
+    // 写盘期间被保存：dirty 变了，也不能再按「保留副本」的旧决定关
+    expect(
+      closingBatchDrifted(frozen, [tabState("/w/a.md", "A", false), tabState("/w/b.md", "B")]),
+    ).toBe(true);
+  });
+
+  it("kept path 仍打开时不得释放登记；关闭后已不在 openTabs 才释放", () => {
+    const kept = new Set(["/w/a.md", "/w/b.md"]);
+
+    // 全部关闭成功：两条都可释放
+    expect(planKeptDraftRelease(kept, [])).toEqual({
+      released: new Set(["/w/a.md", "/w/b.md"]),
+      stillOpen: new Set(),
+    });
+
+    // close no-op：两条仍打开 → 全部保留登记并提示
+    expect(
+      planKeptDraftRelease(kept, [{ path: "/w/a.md" }, { path: "/w/b.md" }]),
+    ).toEqual({
+      released: new Set(),
+      stillOpen: new Set(["/w/a.md", "/w/b.md"]),
+    });
+
+    // 只关掉一部分：a 释放、b 保留
+    expect(planKeptDraftRelease(kept, [{ path: "/w/b.md" }])).toEqual({
+      released: new Set(["/w/a.md"]),
+      stillOpen: new Set(["/w/b.md"]),
+    });
   });
 });

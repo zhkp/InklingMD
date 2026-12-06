@@ -10,7 +10,12 @@ import { askConfirmation, showMessage } from "../../lib/dialogs";
 import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { baseName } from "../../lib/path-utils";
-import { closeTabWithConfirm, keepCopiesForClose } from "../../lib/close-tab";
+import {
+  closingBatchDrifted,
+  closeTabWithConfirm,
+  keepCopiesForClose,
+  planKeptDraftRelease,
+} from "../../lib/close-tab";
 import { draftWritesAllowed, releaseKeptDraftRegistrations } from "../../lib/draft-journal";
 import "./TabContextMenu.css";
 
@@ -27,9 +32,7 @@ interface TabContextMenuProps {
 }
 
 export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
-  const closeOthers = useWorkspace((s) => s.closeOthers);
-  const closeToRight = useWorkspace((s) => s.closeToRight);
-  const closeAll = useWorkspace((s) => s.closeAll);
+  const closeTabs = useWorkspace((s) => s.closeTabs);
   const openTabs = useWorkspace((s) => s.openTabs);
   const splitOpen = useWorkspace((s) => s.splitOpen);
   const splitFile = useWorkspace((s) => s.splitFile);
@@ -73,14 +76,26 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
    * 批量关闭的「保留副本」步骤（#409 §7.2）：一次询问 → 按序为每个 dirty tab 立即写
    * pinned 副本 → 全部成功才真正关闭；任一失败则整批不关（不能承诺没落盘的副本）。
    * 只让**实际写成功副本的 path** 跳过清理：干净 tab 仍要清草稿与 cursor。
+   * 关闭集合在确认时冻结；写盘期间新开 / 关闭 / 重排 tab，或编辑 / 保存了将被关闭的
+   * tab，都取消整批关闭，不能按旧决定继续关（#452 复审阻塞项 2）。
    * 隐私模式下不提供这个选项（写副本等于违背「不把正文写到磁盘」）。
    */
   const closeBatch = async (
     closingPaths: string[],
-    close: (keepDraftPaths: ReadonlySet<string>) => void,
+    close: (confirmedPaths: readonly string[], keepDraftPaths: ReadonlySet<string>) => void,
   ): Promise<void> => {
+    const frozenTabs = useWorkspace.getState().openTabs;
+    const snapshot = {
+      paths: frozenTabs.map((t) => t.path),
+      closing: new Map(
+        closingPaths.flatMap((path) => {
+          const tab = frozenTabs.find((t) => t.path === path);
+          return tab ? [[path, { content: tab.content, dirty: tab.dirty }] as const] : [];
+        }),
+      ),
+    };
     const dirtyPaths = closingPaths.filter((path) =>
-      useWorkspace.getState().openTabs.some((t) => t.path === path && t.dirty),
+      frozenTabs.some((t) => t.path === path && t.dirty),
     );
     if (dirtyPaths.length > 0 && draftWritesAllowed()) {
       let keep = false;
@@ -101,21 +116,46 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
           );
           return;
         }
-        close(result.keptPaths);
-        // 整批关闭成功后才释放 path→草稿键 / pinned 登记：失败时 tab 还开着，
-        // 必须让它后续的自动写 / 保存继续管理已写出的副本（#452 评审阻塞项 2）
-        releaseKeptDraftRegistrations(result.keptPaths);
+        // 写盘是异步的：先把待发编辑刷进 store，再复核窗口是否仍与确认时一致
+        for (const path of closingPaths) flushMarkdownPublishersForPath(path);
+        if (closingBatchDrifted(snapshot, useWorkspace.getState().openTabs)) {
+          await showMessage(
+            "保留副本期间标签页有新的改动或已关闭，已取消关闭，请重试。",
+            { kind: "warning", title: "关闭已取消" },
+          );
+          return;
+        }
+        close(closingPaths, result.keptPaths);
+        // 只对**关闭后已不在 openTabs 里**的 kept path 释放登记（以实际状态为准，
+        // 不信任 close 的返回值）：仍打开的 tab 必须保留 path→草稿键
+        const { released, stillOpen } = planKeptDraftRelease(
+          result.keptPaths,
+          useWorkspace.getState().openTabs,
+        );
+        if (released.size > 0) releaseKeptDraftRegistrations(released);
+        if (stillOpen.size > 0) {
+          await showMessage(
+            "部分标签页未能关闭，已保留恢复副本与标签页的关联。",
+            { kind: "warning", title: "关闭未完全完成" },
+          );
+        }
         onClose();
         return;
       }
     }
-    close(NO_KEPT_PATHS);
+    close(closingPaths, NO_KEPT_PATHS);
     onClose();
   };
 
   /** 关闭其他，未保存的逐个确认 */
   const handleCloseOthers = async () => {
     const before = useWorkspace.getState().openTabs;
+    // 菜单打开期间锚点 tab 可能被程序化关闭：此时必须整批 no-op，
+    // 否则 `filter` 会得到「除锚点外的全部」，退化成关闭全部
+    if (!before.some((t) => t.path === tab.path)) {
+      onClose();
+      return;
+    }
     const closing = before.filter((t) => t.path !== tab.path).map((t) => t.path);
     const tabs = freshTabs(closing);
     const others = tabs.filter((t) => t.path !== tab.path);
@@ -128,13 +168,20 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraftPaths) => closeOthers(tab.path, { keepDraftPaths }));
+    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+      closeTabs(confirmedPaths, { keepDraftPaths }),
+    );
   };
 
   /** 关闭右侧，未保存的逐个确认 */
   const handleCloseToRight = async () => {
     const before = useWorkspace.getState().openTabs;
     const idx = before.findIndex((t) => t.path === tab.path);
+    // 锚点已消失时 `slice(idx + 1)` 会从 0 开始，退化成关闭全部：必须整批 no-op
+    if (idx === -1) {
+      onClose();
+      return;
+    }
     const closing = before.slice(idx + 1).map((t) => t.path);
     const tabs = freshTabs(closing);
     const rights = tabs.slice(idx + 1);
@@ -147,7 +194,9 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraftPaths) => closeToRight(tab.path, { keepDraftPaths }));
+    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+      closeTabs(confirmedPaths, { keepDraftPaths }),
+    );
   };
 
   /** 关闭全部，未保存的逐个确认 */
@@ -163,7 +212,9 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    await closeBatch(closing, (keepDraftPaths) => closeAll({ keepDraftPaths }));
+    await closeBatch(closing, (confirmedPaths, keepDraftPaths) =>
+      closeTabs(confirmedPaths, { keepDraftPaths }),
+    );
   };
 
   /** 复制文件路径到剪贴板 */

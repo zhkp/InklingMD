@@ -174,6 +174,39 @@ describe("#409 关闭标签页：keepDraft", () => {
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
 
+  it("closeTabs 只关闭确认时冻结的 path：之后新开的 tab 不被静默关闭", () => {
+    useWorkspace.setState({
+      // a / b 是确认时冻结的集合；c 是异步写副本期间新开的（未确认、也未写副本）
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    const closed = useWorkspace.getState().closeTabs(["/w/a.md", "/w/b.md"], {
+      keepDraftPaths: new Set(["/w/b.md"]),
+    });
+
+    expect(closed).toEqual(["/w/a.md", "/w/b.md"]);
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/c.md"]);
+    // a 不保留：清草稿与 cursor；b 有刚写好的副本：跳过
+    expect(clearDraftMock).toHaveBeenCalledWith("/w/a.md", { releaseOnKeep: true });
+    expect(clearCursorMock).toHaveBeenCalledWith(["/w/a.md"]);
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/b.md", expect.anything());
+    expect(clearCursorMock).not.toHaveBeenCalledWith(["/w/b.md"]);
+    expect(clearDraftMock).not.toHaveBeenCalledWith("/w/c.md", expect.anything());
+  });
+
+  it("closeTabs 跳过已不存在的 path，返回实际关闭集合", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    const closed = useWorkspace.getState().closeTabs(["/w/gone.md", "/w/a.md"]);
+
+    expect(closed).toEqual(["/w/a.md"]);
+    expect(useWorkspace.getState().openTabs).toHaveLength(0);
+  });
+
   it("closeToRight 只清关点右侧：左侧与关点不动，右侧逐个清草稿与 cursor", () => {
     useWorkspace.setState({
       openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],

@@ -102,27 +102,6 @@ function enqueueSave(path: string, task: () => Promise<void>): Promise<void> {
   return queued;
 }
 
-/**
- * 批量关闭 = 用户选择「丢弃」：与单关 `closeTab` 一致地清掉草稿与 cursor checkpoint。
- *
- * 不清会留下 `pinned:false` 的孤儿草稿：它们既不属于任何归档，也不在会话 tab 账里，
- * 恢复区的孤儿规则会在 TTL 后把它们当「删除失败」回收——而用户从未对它们做过丢弃决定。
- *
- * `keepDraftPaths`：本次批量「保留副本」中**实际写成功 pinned 副本**的 path（#409 §7.2）。
- * 只跳过这些 path；其余关闭的 tab（干净 tab 的 cursor checkpoint、残留的 `pinned:false`
- * 草稿）仍必须清——它们没有副本需要保护。
- */
-function discardClosedTabs(
-  tabs: ReadonlyArray<{ path: string }>,
-  keepDraftPaths?: ReadonlySet<string>,
-): void {
-  for (const tab of tabs) {
-    if (keepDraftPaths?.has(tab.path)) continue;
-    void clearDraft(tab.path, { releaseOnKeep: true });
-    void clearCursorCheckpoints([tab.path]);
-  }
-}
-
 /** 标签页 / 活跃文档 / 分屏 slice */
 export interface TabsSlice {
   /** 已打开的标签页列表 */
@@ -213,17 +192,30 @@ export interface TabsSlice {
    * `keepDraft`：保留刚写好的 `pinned` 副本，不清草稿（#409 §7.2 close-keep-draft）。
    */
   closeTab: (filePath: string, options?: { keepDraft?: boolean }) => void;
-  /** 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责） */
   /**
    * 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责）。
    * `keepDraftPaths`：调用方已为这些 path 写好 `pinned` 副本（#409 §7.2），只跳过它们，
    * 其余关闭的 tab 仍清草稿 / cursor。
+   *
+   * **不用于异步「保留副本」后的批次**：这些入口按**当前** `openTabs` 重新推导关闭集合，
+   * 写盘期间新开 / 关闭 tab 会导致关错或 no-op；那种场景用 `closeTabs` 关闭确认时冻结的 path。
    */
   closeOthers: (keepPath: string, options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
-  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身）；`keepDraftPaths` 同上 */
+  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身）；`keepDraftPaths` 与冻结集合限制同上 */
   closeToRight: (fromPath: string, options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
-  /** 关闭所有 tab；`keepDraftPaths` 同上 */
+  /** 关闭所有 tab；`keepDraftPaths` 与冻结集合限制同上 */
   closeAll: (options?: { keepDraftPaths?: ReadonlySet<string> }) => void;
+  /**
+   * 只关闭调用方**确认时冻结**的 path，返回实际关闭的 path（已不存在的跳过）。
+   *
+   * 与 `closeOthers` / `closeToRight` / `closeAll` 的区别：不按当前 `openTabs` 重新推导
+   * 关闭集合——异步保留副本期间新开的 tab 不能被静默关掉，已关闭的目标 tab 也不能
+   * 让整批 no-op。`keepDraftPaths` 内的 path 关闭时跳过清理（副本刚由调用方写好）。
+   */
+  closeTabs: (
+    paths: readonly string[],
+    options?: { keepDraftPaths?: ReadonlySet<string> },
+  ) => string[];
   /** 拖拽重排：把 fromPath 的 tab 移到 toPath 之前 */
   reorderTabs: (fromPath: string, toPath: string) => void;
   /** 更新当前内容（编辑器变更时调用） */
@@ -1129,87 +1121,43 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       if (splitClosing) set({ splitFile: null, splitContent: "" });
     },
 
-    closeOthers: (keepPath, options) => {
-      const { openTabs, splitFile } = get();
-      const keep = openTabs.find((t) => t.path === keepPath);
-      if (!keep) return;
-      // 只 flush 将被关闭的文档（保留的 tab 与无关视图不参与，#431 评审 B7）
-      for (const t of openTabs) {
-        if (t.path !== keepPath) flushMarkdownPublishersForPath(t.path);
+    closeTabs: (paths, options) => {
+      // 只关调用方确认时冻结的 path：每个 path 关闭前重新确认它仍在 openTabs 里，
+      // 已消失的跳过；新开 / 未确认的 tab 一律不动（#452 复审阻塞项 2）
+      const closed: string[] = [];
+      for (const path of paths) {
+        if (!get().openTabs.some((t) => t.path === path)) continue;
+        get().closeTab(
+          path,
+          options?.keepDraftPaths?.has(path) ? { keepDraft: true } : undefined,
+        );
+        // 以关闭后的实际状态为准：closeTab 若没移除（任何原因），不能计入「已关闭」
+        if (!get().openTabs.some((t) => t.path === path)) closed.push(path);
       }
-      // 丢弃语义：与单关一致地清草稿与本 path 的 cursor checkpoint。
-      // 不清会留下 `pinned:false` 的孤儿草稿，被恢复区规则当「删除失败」在 TTL 后回收。
-      // `keepDraftPaths`：调用方刚为这些 path 写好 pinned 副本（#409 §7.2），只跳过它们；
-      // 干净 tab 不在集合里，仍照常清理。
-      discardClosedTabs(
-        openTabs.filter((t) => t.path !== keepPath),
-        options?.keepDraftPaths,
+      return closed;
+    },
+
+    // 以下三个旧入口是 closeTabs 的薄封装：只关闭调用瞬间这一批 path（冻结集合），
+    // 不再各自维护一套批量实现。异步「保留副本」后的批次直接调用 closeTabs。
+    closeOthers: (keepPath, options) => {
+      const { openTabs } = get();
+      // 锚点已不存在时保持原语义：不动任何 tab（否则会变成「关闭全部」）
+      if (!openTabs.some((t) => t.path === keepPath)) return;
+      get().closeTabs(
+        openTabs.filter((t) => t.path !== keepPath).map((t) => t.path),
+        options,
       );
-      // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
-      for (const t of openTabs) if (t.path !== keepPath) dropPathRev(t.path);
-      intents.mainFile += 1;
-      if (splitFile && splitFile !== keepPath) intents.splitFile += 1;
-      set((current) => ({
-        openTabs: [keep],
-        ...mainTabPatch(current, keep),
-        splitFile: null,
-        splitContent: "",
-      }));
     },
 
     closeToRight: (fromPath, options) => {
-      const { openTabs, activeTabPath, splitFile } = get();
+      const { openTabs } = get();
       const idx = openTabs.findIndex((t) => t.path === fromPath);
       if (idx === -1) return;
-      // 只 flush 右侧将被关闭的文档（#431 评审 B7）
-      for (const t of openTabs.slice(idx + 1)) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本；
-      // keepDraftPaths 里的 path 刚写好 pinned 副本，只跳过它们
-      discardClosedTabs(openTabs.slice(idx + 1), options?.keepDraftPaths);
-      intents.mainFile += 1;
-      const nextTabs = openTabs.slice(0, idx + 1);
-      for (const t of openTabs.slice(idx + 1)) dropPathRev(t.path);
-      const splitRemoved = !!splitFile && !nextTabs.some((tab) => tab.path === splitFile);
-      if (splitRemoved) intents.splitFile += 1;
-      // 若活跃 tab 被关掉了，激活 fromPath
-      const activeTab = nextTabs.find((t) => t.path === activeTabPath);
-      if (activeTab) {
-        set({
-          openTabs: nextTabs,
-          ...(splitRemoved ? { splitFile: null, splitContent: "" } : {}),
-        });
-      } else {
-        const fallback = openTabs[idx];
-        set((current) => ({
-          openTabs: nextTabs,
-          ...mainTabPatch(current, fallback),
-          ...(splitRemoved ? { splitFile: null, splitContent: "" } : {}),
-        }));
-      }
+      get().closeTabs(openTabs.slice(idx + 1).map((t) => t.path), options);
     },
 
     closeAll: (options) => {
-      // 只 flush 将被关闭的文档（#431 评审 B7）
-      for (const t of get().openTabs) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor；只跳过刚写好 pinned 副本的 path
-      discardClosedTabs(get().openTabs, options?.keepDraftPaths);
-      // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
-      for (const t of get().openTabs) dropPathRev(t.path);
-      intents.mainFile += 1;
-      intents.splitFile += 1;
-      set({
-        openTabs: [],
-        activeTabPath: null,
-        currentFile: null,
-        currentContent: "",
-        // 同 closeTab 最后一个 tab：镜像三者一起归零（#383 评审 B1）
-        ...activeTabStatusPatch(undefined),
-        lastSavedAt: null,
-        saveError: null,
-        currentHeadingSlug: null,
-        splitFile: null,
-        splitContent: "",
-      });
+      get().closeTabs(get().openTabs.map((t) => t.path), options);
     },
 
     reorderTabs: (fromPath, toPath) => {

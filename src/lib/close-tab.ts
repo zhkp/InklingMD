@@ -126,8 +126,8 @@ export type KeepCopiesForCloseResult =
  * 任一失败（写盘错 / 超限）返回 `{ ok: false }`：调用方必须放弃整批关闭。已写成功的
  * 副本**保留登记**（不释放 path→草稿键 / pinned 追踪）——tab 还开着，后续自动写与保存
  * 必须继续管理这份副本，否则它会变成永远清不掉的孤儿。
- * 成功关闭后由调用方用 `keptPaths` 交给 store 跳过清理，并调用
- * `releaseKeptDraftRegistrations` 做关闭态释放。
+ * 成功关闭后由调用方把 `keptPaths` 交给 store 跳过清理，并只对**已经不在 openTabs 里**的
+ * path 调用 `releaseKeptDraftRegistrations`（漂移取消时全部登记保留）。
  * 隐私模式下不写任何副本（返回 `{ ok: false }`），由调用方跳过这个选项。
  */
 export async function keepCopiesForClose(paths: string[]): Promise<KeepCopiesForCloseResult> {
@@ -137,6 +137,7 @@ export async function keepCopiesForClose(paths: string[]): Promise<KeepCopiesFor
     const tab = useWorkspace.getState().openTabs.find((t) => t.path === path);
     // 干净 tab 没有内容要保，也不需要副本
     if (!tab || !tab.dirty) continue;
+    const content = tab.content;
     const untitled = !!tab.isUntitled;
     // 整批提交前不释放登记：中途失败时 tab 仍打开，释放会让它的后续写换新键、
     // 旧 pinned 副本从此无法被保存 / 关闭清理（#452 评审阻塞项 2）
@@ -145,7 +146,7 @@ export async function keepCopiesForClose(paths: string[]): Promise<KeepCopiesFor
         path,
         isUntitled: untitled,
         title: draftTitle({ path, isUntitled: untitled }),
-        content: tab.content,
+        content,
         docId: tab.docId,
       },
       { releaseRegistration: false },
@@ -154,4 +155,62 @@ export async function keepCopiesForClose(paths: string[]): Promise<KeepCopiesFor
     keptPaths.add(path);
   }
   return { ok: true, keptPaths };
+}
+
+/** 批量关闭确认时的冻结快照：整个窗口的 tab 顺序与各关闭 tab 的正文 / dirty 状态 */
+export interface ClosingBatchSnapshot {
+  paths: readonly string[];
+  closing: ReadonlyMap<string, { content: string; dirty: boolean }>;
+}
+
+/**
+ * 异步写副本期间窗口状态是否已经变化。
+ *
+ * 关闭决定必须在确认时冻结：写盘期间新开 / 关闭 / 重排 tab，或编辑 / 保存了将被关闭的
+ * tab，都不能按旧决定继续关——否则会关掉未确认的新 tab，或把写副本之后的修改一起关掉。
+ */
+export function closingBatchDrifted(
+  snapshot: ClosingBatchSnapshot,
+  openTabs: ReadonlyArray<{ path: string; content: string; dirty: boolean }>,
+): boolean {
+  if (
+    openTabs.length !== snapshot.paths.length ||
+    openTabs.some((tab, i) => tab.path !== snapshot.paths[i])
+  ) {
+    return true;
+  }
+  for (const [path, expected] of snapshot.closing) {
+    const tab = openTabs.find((t) => t.path === path);
+    if (!tab || tab.content !== expected.content || tab.dirty !== expected.dirty) return true;
+  }
+  return false;
+}
+
+/** 批量关闭后 kept path 的释放计划 */
+export interface KeptDraftReleasePlan {
+  /** 已没有活文档，可以释放登记 */
+  released: Set<string>;
+  /** 仍在 openTabs 里：必须保留 path→草稿键，并提示用户 */
+  stillOpen: Set<string>;
+}
+
+/**
+ * 根据**关闭后的实际 openTabs** 决定哪些 kept path 可以释放登记。
+ *
+ * 已不在 `openTabs` 里（关闭成功，或确认时就已经被用户关掉）：没有活文档，可释放；
+ * 仍打开（close no-op / 只关掉一部分）：必须保留 path→草稿键，否则它下一次自动写
+ * 会换新键，这份 pinned 副本就再也无法被保存 / 关闭清理。
+ */
+export function planKeptDraftRelease(
+  keptPaths: ReadonlySet<string>,
+  openTabs: ReadonlyArray<{ path: string }>,
+): KeptDraftReleasePlan {
+  const open = new Set(openTabs.map((tab) => tab.path));
+  const released = new Set<string>();
+  const stillOpen = new Set<string>();
+  for (const path of keptPaths) {
+    if (open.has(path)) stillOpen.add(path);
+    else released.add(path);
+  }
+  return { released, stillOpen };
 }
