@@ -64,8 +64,12 @@ concurrency:
   queue: max
   cancel-in-progress: false
 
+# check 名 = job 的 `name`（缺省回落到 job id）。三个 job 都显式加 `-prod` 后缀：
+# `gh pr checks` 按 name 去重，prod 与 dev 同名时手动 dispatch 的失败会被 dev 的
+# `retest2 skipping` 掩蔽（#453）。job id / needs / outputs 仍与 dev 通道同构。
 jobs:
   benchmark:
+    name: benchmark-prod
     runs-on: ubuntu-latest
     outputs:
       suspects: ${{ steps.verdict.outputs.suspects }}
@@ -199,6 +203,7 @@ jobs:
   # 独立复测 job（#234）：在**新的 runner** 上重测疑似场景；同时做 confirm 相位，
   # 有确认候选时移交 retest2 job，不自己出 final。
   retest:
+    name: retest-prod
     needs: benchmark
     if: needs.benchmark.outputs.suspects == 'true'
     runs-on: ubuntu-latest
@@ -323,6 +328,7 @@ jobs:
 
   # 确认轮 job（#294）：第三个独立 runner 上重测确认候选并出 final 判定。
   retest2:
+    name: retest2-prod
     needs: retest
     if: needs.retest.outputs.suspects2 == 'true'
     runs-on: ubuntu-latest
