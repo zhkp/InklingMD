@@ -10,7 +10,8 @@ import { askConfirmation, showMessage } from "../../lib/dialogs";
 import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { baseName } from "../../lib/path-utils";
-import { closeTabWithConfirm } from "../../lib/close-tab";
+import { closeTabWithConfirm, keepCopiesForClose } from "../../lib/close-tab";
+import { draftWritesAllowed } from "../../lib/draft-journal";
 import "./TabContextMenu.css";
 
 interface TabContextMenuProps {
@@ -65,6 +66,45 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
     onClose();
   };
 
+  /**
+   * 批量关闭的「保留副本」步骤（#409 §7.2）：一次询问 → 按序为每个 dirty tab 立即写
+   * pinned 副本 → 全部成功才真正关闭；任一失败则整批不关（不能承诺没落盘的副本）。
+   * 隐私模式下不提供这个选项（写副本等于违背「不把正文写到磁盘」）。
+   */
+  const closeBatch = async (
+    closingPaths: string[],
+    close: (keepDraft: boolean) => void,
+  ): Promise<void> => {
+    const dirtyPaths = closingPaths.filter((path) =>
+      useWorkspace.getState().openTabs.some((t) => t.path === path && t.dirty),
+    );
+    if (dirtyPaths.length > 0 && draftWritesAllowed()) {
+      let keep = false;
+      try {
+        keep = await askConfirmation(
+          `要为这 ${dirtyPaths.length} 个未保存标签页保留恢复副本吗？保留后可在「设置 → 恢复未保存内容」里找回。`,
+          { title: "保留恢复副本", kind: "warning" },
+        );
+      } catch {
+        keep = false;
+      }
+      if (keep) {
+        if (!(await keepCopiesForClose(dirtyPaths))) {
+          await showMessage(
+            "无法建立恢复副本（可能已超过恢复空间上限或写盘失败），标签页未关闭。",
+            { kind: "error", title: "关闭失败" },
+          );
+          return;
+        }
+        close(true);
+        onClose();
+        return;
+      }
+    }
+    close(false);
+    onClose();
+  };
+
   /** 关闭其他，未保存的逐个确认 */
   const handleCloseOthers = async () => {
     const before = useWorkspace.getState().openTabs;
@@ -80,8 +120,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    closeOthers(tab.path);
-    onClose();
+    await closeBatch(closing, (keepDraft) => closeOthers(tab.path, { keepDraft }));
   };
 
   /** 关闭右侧，未保存的逐个确认 */
@@ -100,14 +139,14 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    closeToRight(tab.path);
-    onClose();
+    await closeBatch(closing, (keepDraft) => closeToRight(tab.path, { keepDraft }));
   };
 
   /** 关闭全部，未保存的逐个确认 */
   const handleCloseAll = async () => {
     const before = useWorkspace.getState().openTabs;
-    for (const t of freshTabs(before.map((x) => x.path))) {
+    const closing = before.map((x) => x.path);
+    for (const t of freshTabs(closing)) {
       if (t.dirty) {
         const ok = await askConfirmation(
           `「${baseName(t.path)}」有未保存的修改，确定关闭吗？`,
@@ -116,8 +155,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
         if (!ok) return;
       }
     }
-    closeAll();
-    onClose();
+    await closeBatch(closing, (keepDraft) => closeAll({ keepDraft }));
   };
 
   /** 复制文件路径到剪贴板 */

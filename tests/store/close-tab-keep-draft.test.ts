@@ -112,6 +112,38 @@ describe("#409 关闭标签页：keepDraft", () => {
     expect(useWorkspace.getState().openTabs).toHaveLength(0);
   });
 
+  it("批量关闭传 keepDraft：保留刚写好的副本，不清草稿与 cursor", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/keep.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+
+    useWorkspace.getState().closeOthers("/w/keep.md", { keepDraft: true });
+
+    // 调用方（TabContextMenu）刚为 a/b 写过 pinned 副本：这里清掉就等于删副本
+    expect(clearDraftMock).not.toHaveBeenCalled();
+    expect(clearCursorMock).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual(["/w/keep.md"]);
+  });
+
+  it("closeToRight / closeAll 的 keepDraft 同样保留副本", () => {
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+    useWorkspace.getState().closeToRight("/w/a.md", { keepDraft: true });
+    expect(clearDraftMock).not.toHaveBeenCalled();
+    expect(clearCursorMock).not.toHaveBeenCalled();
+
+    useWorkspace.setState({
+      openTabs: [tab("/w/a.md"), tab("/w/b.md")],
+      activeTabPath: "/w/a.md",
+    } as never);
+    useWorkspace.getState().closeAll({ keepDraft: true });
+    expect(clearDraftMock).not.toHaveBeenCalled();
+    expect(clearCursorMock).not.toHaveBeenCalled();
+  });
+
   it("closeToRight 只清关点右侧：左侧与关点不动，右侧逐个清草稿与 cursor", () => {
     useWorkspace.setState({
       openTabs: [tab("/w/a.md"), tab("/w/b.md"), tab("/w/c.md")],

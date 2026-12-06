@@ -72,6 +72,7 @@ import {
   applyRecovery,
   beginSession,
   cleanupExpiredDrafts,
+  cleanupOrphanTemps,
   discardDrafts,
   enforceDraftQuota,
   findRecoverableDrafts,
@@ -1163,6 +1164,9 @@ describe("#365 TTL 清理", () => {
   it("隐私清理：删掉当前窗口全部副本（含 pinned），其它窗口不动", async () => {
     const normal = seedDraft("/w/a.md");
     const pinned = seedDraft("/w/p.md", { pinned: true });
+    // 原子写崩溃留下的临时文件里同样是正文：隐私清理必须一并带走
+    const temp = `${DRAFTS}/.abc.json.tmp.123`;
+    files.set(temp, "临时正文");
     const otherFile = "/appdata/recovery/other/drafts/keep.json";
     files.set(
       otherFile,
@@ -1181,12 +1185,32 @@ describe("#365 TTL 清理", () => {
 
     // 生产契约：purge 只在隐私通道关闭（不写盘）时调用；通道重新打开即应放弃
     setDraftWritesEnabled(false);
-    expect((await purgeWindowDrafts()).deleted).toBe(2);
+    expect((await purgeWindowDrafts()).deleted).toBe(3);
 
     expect(files.has(normal)).toBe(false);
     expect(files.has(pinned)).toBe(false);
+    expect(files.has(temp)).toBe(false);
     // 其它窗口有自己的设置与目录，不在本窗口「不写盘」承诺范围内
     expect(files.has(otherFile)).toBe(true);
+  });
+
+  it("孤儿 temp 分级清理：超 TTL 删除，TTL 内与草稿不动", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const oldTemp = `${DRAFTS}/.old.json.tmp.123`;
+    const freshTemp = `${DRAFTS}/.fresh.json.tmp.456`;
+    const draft = seedDraft("/w/a.md", { updatedAt: now });
+    files.set(oldTemp, "陈旧临时正文");
+    // 真实 `list_dir_files` 用微秒 mtime；超过 7 天才是无主
+    fileMtimeUs.set(oldTemp, (now - DRAFT_TTL_MS - 1_000) * 1000);
+    files.set(freshTemp, "可能仍在写的临时正文");
+    fileMtimeUs.set(freshTemp, now * 1000);
+
+    expect(await cleanupOrphanTemps(now)).toBe(1);
+
+    expect(files.has(oldTemp)).toBe(false);
+    // TTL 内保留：可能是本窗口或别的窗口正在写的那一次
+    expect(files.has(freshTemp)).toBe(true);
+    expect(files.has(draft)).toBe(true);
   });
 
   it("路径锁（#409 §4.3）：同 path 并发建 tab 只成功一次，抛错后锁释放", async () => {

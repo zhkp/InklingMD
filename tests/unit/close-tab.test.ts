@@ -35,7 +35,7 @@ vi.mock("../../src/components/Editor/markdown-publisher", () => ({
   flushMarkdownPublishersForPath: mocks.flush,
 }));
 
-import { closeTabWithConfirm } from "../../src/lib/close-tab";
+import { closeTabWithConfirm, keepCopiesForClose } from "../../src/lib/close-tab";
 import { useWorkspace } from "../../src/store/workspace";
 
 function tab(overrides: Partial<OpenTab> = {}): OpenTab {
@@ -225,5 +225,43 @@ describe("#409 关闭标签页：保存 / 丢弃 / 取消 + 保留副本", () =>
     await expect(closeTabWithConfirm("/w/a.md")).resolves.toBe(false);
     expect(mocks.showMessage).toHaveBeenCalled();
     expect(mocks.closeTab).not.toHaveBeenCalled();
+  });
+});
+
+describe("#409 批量关闭的保留副本步骤（keepCopiesForClose）", () => {
+  it("按序为 dirty tab 写 pinned 副本；干净 tab 跳过", async () => {
+    install([
+      tab({ path: "/w/a.md", content: "A 未保存" }),
+      tab({ path: "/w/b.md", content: "B 已保存", dirty: false }),
+      tab({ path: "/w/c.md", content: "C 未保存" }),
+    ]);
+
+    await expect(keepCopiesForClose(["/w/a.md", "/w/b.md", "/w/c.md"])).resolves.toBe(true);
+
+    expect(mocks.keepDraftOnClose).toHaveBeenCalledTimes(2);
+    expect(mocks.keepDraftOnClose).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ path: "/w/a.md", content: "A 未保存", isUntitled: false, title: "a.md" }),
+    );
+    expect(mocks.keepDraftOnClose).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ path: "/w/c.md", content: "C 未保存" }),
+    );
+  });
+
+  it("任一副本写失败即返回 false 并停止（调用方不得关闭任何 tab）", async () => {
+    install([tab({ path: "/w/a.md" }), tab({ path: "/w/b.md" })]);
+    mocks.keepDraftOnClose.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await expect(keepCopiesForClose(["/w/a.md", "/w/b.md"])).resolves.toBe(false);
+    expect(mocks.keepDraftOnClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("隐私模式下不写任何副本", async () => {
+    mocks.draftWritesAllowed = false;
+    install([tab({ path: "/w/a.md" })]);
+
+    await expect(keepCopiesForClose(["/w/a.md"])).resolves.toBe(false);
+    expect(mocks.keepDraftOnClose).not.toHaveBeenCalled();
   });
 });

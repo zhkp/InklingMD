@@ -206,11 +206,15 @@ export interface TabsSlice {
    */
   closeTab: (filePath: string, options?: { keepDraft?: boolean }) => void;
   /** 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责） */
-  closeOthers: (keepPath: string) => void;
-  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身） */
-  closeToRight: (fromPath: string) => void;
-  /** 关闭所有 tab */
-  closeAll: () => void;
+  /**
+   * 关闭除指定 tab 外的所有 tab（不处理未保存确认，由调用方负责）。
+   * `keepDraft`：调用方已为这些 tab 写好 `pinned` 副本（#409 §7.2），不得再清草稿/cursor。
+   */
+  closeOthers: (keepPath: string, options?: { keepDraft?: boolean }) => void;
+  /** 关闭指定 tab 右侧的所有 tab（不含指定 tab 本身）；`keepDraft` 同上 */
+  closeToRight: (fromPath: string, options?: { keepDraft?: boolean }) => void;
+  /** 关闭所有 tab；`keepDraft` 同上 */
+  closeAll: (options?: { keepDraft?: boolean }) => void;
   /** 拖拽重排：把 fromPath 的 tab 移到 toPath 之前 */
   reorderTabs: (fromPath: string, toPath: string) => void;
   /** 更新当前内容（编辑器变更时调用） */
@@ -1116,7 +1120,7 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       if (splitClosing) set({ splitFile: null, splitContent: "" });
     },
 
-    closeOthers: (keepPath) => {
+    closeOthers: (keepPath, options) => {
       const { openTabs, splitFile } = get();
       const keep = openTabs.find((t) => t.path === keepPath);
       if (!keep) return;
@@ -1124,11 +1128,14 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       for (const t of openTabs) {
         if (t.path !== keepPath) flushMarkdownPublishersForPath(t.path);
       }
-      // 批量关闭 = 丢弃：与单关一致地清草稿与本 path 的 cursor checkpoint。
+      // 丢弃语义：与单关一致地清草稿与本 path 的 cursor checkpoint。
       // 不清会留下 `pinned:false` 的孤儿草稿，被恢复区规则当「删除失败」在 TTL 后回收。
-      discardClosedTabs(
-        openTabs.filter((t) => t.path !== keepPath),
-      );
+      // `keepDraft`：调用方刚为这些 tab 写好 pinned 副本（#409 §7.2），此时清掉就等于删副本。
+      if (!options?.keepDraft) {
+        discardClosedTabs(
+          openTabs.filter((t) => t.path !== keepPath),
+        );
+      }
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of openTabs) if (t.path !== keepPath) dropPathRev(t.path);
       intents.mainFile += 1;
@@ -1141,14 +1148,14 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       }));
     },
 
-    closeToRight: (fromPath) => {
+    closeToRight: (fromPath, options) => {
       const { openTabs, activeTabPath, splitFile } = get();
       const idx = openTabs.findIndex((t) => t.path === fromPath);
       if (idx === -1) return;
       // 只 flush 右侧将被关闭的文档（#431 评审 B7）
       for (const t of openTabs.slice(idx + 1)) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本
-      discardClosedTabs(openTabs.slice(idx + 1));
+      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本；keepDraft 时保留刚写的副本
+      if (!options?.keepDraft) discardClosedTabs(openTabs.slice(idx + 1));
       intents.mainFile += 1;
       const nextTabs = openTabs.slice(0, idx + 1);
       for (const t of openTabs.slice(idx + 1)) dropPathRev(t.path);
@@ -1171,11 +1178,11 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       }
     },
 
-    closeAll: () => {
+    closeAll: (options) => {
       // 只 flush 将被关闭的文档（#431 评审 B7）
       for (const t of get().openTabs) flushMarkdownPublishersForPath(t.path);
-      // 与单关「丢弃」一致：清草稿 + cursor
-      discardClosedTabs(get().openTabs);
+      // 与单关「丢弃」一致：清草稿 + cursor；keepDraft 时保留刚写的副本
+      if (!options?.keepDraft) discardClosedTabs(get().openTabs);
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of get().openTabs) dropPathRev(t.path);
       intents.mainFile += 1;

@@ -113,3 +113,30 @@ export async function closeTabWithConfirm(filePath: string): Promise<boolean> {
 function freshTabIsUntitled(filePath: string): boolean {
   return useWorkspace.getState().openTabs.some((t) => t.path === filePath && t.isUntitled);
 }
+
+/**
+ * 批量关闭前的「保留副本」步骤（#409 §7.2）：按序为每个有未保存内容的 tab
+ * **立即**写 `pinned` 副本，全部成功才返回 true。
+ *
+ * 任一失败（写盘错 / 超限）返回 false：调用方必须放弃整批关闭——已经写出的副本留在
+ * 盘上无害（下次启动在「保留的副本」里可见），但不能在承诺的副本没落盘时关 tab。
+ * 隐私模式下不写任何副本（返回 false），由调用方跳过这个选项。
+ */
+export async function keepCopiesForClose(paths: string[]): Promise<boolean> {
+  if (!draftWritesAllowed()) return false;
+  for (const path of paths) {
+    const tab = useWorkspace.getState().openTabs.find((t) => t.path === path);
+    // 干净 tab 没有内容要保，也不需要副本
+    if (!tab || !tab.dirty) continue;
+    const untitled = !!tab.isUntitled;
+    const ok = await keepDraftOnClose({
+      path,
+      isUntitled: untitled,
+      title: draftTitle({ path, isUntitled: untitled }),
+      content: tab.content,
+      docId: tab.docId,
+    });
+    if (!ok) return false;
+  }
+  return true;
+}
