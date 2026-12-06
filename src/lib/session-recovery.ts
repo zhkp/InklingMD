@@ -19,10 +19,12 @@
 // 悄悄覆盖他已经改过的文件。
 
 import { isTauri } from "@tauri-apps/api/core";
+import type { SessionTab } from "./session-tabs";
 import { appDataRoot } from "./appDataRoot";
 import {
   adoptDraft,
   currentSessionId,
+  currentSessionStartedAt,
   currentWindowLabel,
   draftFileKey,
   draftTotalBytes,
@@ -48,6 +50,8 @@ export interface RecoverableDraft {
    */
   sessionId: string;
   tabPath: string;
+  /** 文档身份（`DraftFile.docId`）：改名只换 path 不换它，孤儿判定靠它认同一份文档 */
+  docId?: string;
   isUntitled: boolean;
   title: string;
   content: string;
@@ -91,6 +95,20 @@ export interface CrashedSession {
    * 那份快照本身就可能漏掉草稿，残留检查放行反而是漏洞）。
    */
   draftsEnumerated?: boolean;
+  /**
+   * 该会话结束时打开的 tab（来自当时的 `session.tabs`）。
+   *
+   * 缺字段 = 旧版本归档或那次没写成功，**不得据此判孤儿**；有字段时可以证明
+   * 「这条草稿的 tab 在会话结束时已经关了」——那种残留只可能是删除失败。
+   */
+  tabs?: SessionTab[];
+  /**
+   * 上面那份 tab 账的写入时刻（`session.json.savedAt`）。
+   *
+   * 账是 1s 防抖写的，可能比草稿旧：账里没有某个 tab 不代表会话结束时它没开
+   * （新开 tab 后 <1s 被杀就会这样）。只有「账不旧于草稿」时才能用它判孤儿。
+   */
+  tabsSavedAt?: number;
 }
 
 interface RecoveryDirEntry {
@@ -181,6 +199,12 @@ interface SessionMarker {
   startedAt?: number;
   cleanExit?: boolean;
   savedAt?: number;
+  /**
+   * 本次会话打开过的 tab（数组顺序 = 设计 §8.1 的 `tabOrder`：按激活时间升序，
+   * **末尾为最近使用**；含 isDirty / docId / lastAccess）。写入侧见 `updateSessionTabs`；
+   * 缺字段的旧标记按「未知」处理，不得据此判孤儿。
+   */
+  tabs?: SessionTab[];
 }
 
 /** 读上次的会话标记；文件不存在 / 解析失败一律按「没有会话」处理（不猜） */
@@ -193,6 +217,116 @@ export async function readSessionMarker(): Promise<SessionMarker | null> {
     return typeof parsed === "object" && parsed !== null ? parsed : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * `session.json` 的写入链：防抖写与退出终态是**两个写者**，不串行化时退出写的
+ * `cleanExit:true` 可能被随后到点的防抖写（旧标记 `cleanExit:false`）覆盖，
+ * 下次启动就会把正常退出误判成崩溃。
+ */
+let markerChain: Promise<unknown> = Promise.resolve();
+/** 退出开始后停止元数据写：终态必须最后落盘 */
+let sessionTabsEnded = false;
+
+export function endSessionTabsWrites(): void {
+  sessionTabsEnded = true;
+}
+
+/**
+ * 退出写失败、用户取消退出继续编辑时恢复写账。
+ *
+ * 不恢复的话本次会话的 `session.tabs` 从此停更：之后再崩溃，归档只能用旧账
+ * （账龄守卫会兜住误删，但「账如实反映会话」失效）。
+ */
+export function resumeSessionTabsWrites(): void {
+  sessionTabsEnded = false;
+}
+
+/** 仅供测试：重置写入链与退出标志 */
+export function __resetSessionMarkerWrites(): void {
+  sessionTabsEnded = false;
+  markerChain = Promise.resolve();
+}
+
+function enqueueMarkerWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = markerChain.then(task, task);
+  markerChain = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * 把本次会话的 tab 元数据写进 `session.json`（#409 项 4 写入侧）。
+ *
+ * 只更新 `tabs` 与 `savedAt`，其余字段（`sessionId` / `startedAt` / `cleanExit`）原样保留。
+ * 标记里的 `sessionId` 与当前会话不一致时**不写**——那说明这份标记属于另一个窗口或上一次
+ * 运行，覆盖它会把别人的会话状态写坏（派生窗口与主窗口共用同一个 recovery 根）。
+ */
+export function updateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
+  return enqueueMarkerWrite(() => doUpdateSessionTabs(tabs));
+}
+
+async function doUpdateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
+  // 退出已经开始：终态由 markCleanExit / markUncleanExit 写，迟到的防抖写不得覆盖它
+  if (sessionTabsEnded) return false;
+  if (!isTauri()) return false;
+  const marker = await readSessionMarker();
+  if (!marker || marker.sessionId !== currentSessionId()) return false;
+  try {
+    const { session } = await sessionPaths();
+    await io.writeTextFile(
+      session,
+      JSON.stringify({
+        ...marker,
+        version: 1,
+        windowLabel: currentWindowLabel(),
+        tabs,
+        savedAt: Date.now(),
+      }),
+      { createParents: true, durability: "none" },
+    );
+    return true;
+  } catch {
+    // 元数据写不进去只影响孤儿判定（多留不少删），不能打断编辑
+    return false;
+  }
+}
+
+/**
+ * 写会话标记终态（退出链路用）。与防抖写共用同一条链，保证终态最后落盘。
+ */
+export function writeSessionMarkerFile(
+  cleanExit: boolean,
+  durability: "sync" | "none" = "none",
+  tabs?: SessionTab[],
+): Promise<boolean> {
+  return enqueueMarkerWrite(() => doWriteSessionMarkerFile(cleanExit, durability, tabs));
+}
+
+async function doWriteSessionMarkerFile(
+  cleanExit: boolean,
+  durability: "sync" | "none",
+  tabs?: SessionTab[],
+): Promise<boolean> {
+  if (!isTauri()) return true; // 浏览器 / E2E：没有 recovery 目录，视为成功
+  try {
+    const { session } = await sessionPaths();
+    await io.writeTextFile(
+      session,
+      JSON.stringify({
+        version: 1,
+        windowLabel: currentWindowLabel(),
+        sessionId: currentSessionId(),
+        startedAt: currentSessionStartedAt(),
+        cleanExit,
+        ...(tabs ? { tabs } : {}),
+        savedAt: Date.now(),
+      }),
+      { createParents: true, durability },
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -227,6 +361,25 @@ export async function beginSession(now = Date.now()): Promise<SessionMarker | nu
   // 运行自己刚写的（StrictMode 双跑 effect），不能自我归档
   await archivePreviousSession(previous, now);
   return previous;
+}
+
+/** tab 账的结构校验：**任一条**不可信就整份作废（返回 undefined） */
+function validTabs(value: unknown): SessionTab[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: SessionTab[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return undefined;
+    const tab = entry as Record<string, unknown>;
+    if (typeof tab.path !== "string" || !tab.path) return undefined;
+    out.push({
+      path: tab.path,
+      ...(typeof tab.docId === "string" && tab.docId ? { docId: tab.docId } : {}),
+      isUntitled: !!tab.isUntitled,
+      dirty: !!tab.dirty,
+      lastAccess: typeof tab.lastAccess === "number" ? tab.lastAccess : 0,
+    });
+  }
+  return out;
 }
 
 /**
@@ -271,6 +424,13 @@ async function crashedFiles(
             draftPaths: validDraftPaths ?? [],
             handledDraftIds: Array.isArray(raw.handledDraftIds) ? raw.handledDraftIds : [],
             fullyHandled: !!raw.fullyHandled,
+            // tab 账必须**整体可信**：任一 entry 结构不对就整份当「没有账」
+            // （逐条 filter 会把坏数据变成「权威空账」，进而把该会话的草稿全判孤儿）
+            tabs: validTabs(raw.tabs),
+            tabsSavedAt:
+              typeof raw.tabsSavedAt === "number" && Number.isFinite(raw.tabsSavedAt)
+                ? raw.tabsSavedAt
+                : undefined,
             draftsEnumerated: validDraftPaths
               ? typeof raw.draftsEnumerated === "boolean"
                 ? raw.draftsEnumerated
@@ -336,6 +496,14 @@ export async function archivePreviousSession(
     draftPaths,
     draftsEnumerated,
     handledDraftIds: [],
+    // 会话结束时的 tab 账跟着归档走：孤儿判定唯一的「这个 tab 当时没开」证据。
+    // 同时记下账的写入时刻——账比草稿旧时不能判孤儿（防抖窗口内新开的 tab 会漏记）
+    ...(Array.isArray(previous.tabs)
+      ? {
+          tabs: previous.tabs,
+          tabsSavedAt: Number(previous.savedAt ?? previous.startedAt ?? 0),
+        }
+      : {}),
     // 没有草稿可处理、且枚举可信的归档才算「处理完」，否则会永远留着或过早回收
     fullyHandled: draftsEnumerated && draftPaths.length === 0,
   };
@@ -358,7 +526,7 @@ export async function archivePreviousSession(
  *
  * 按**会话**写入各自的归档：旧归档里的同名路径不能给新会话的草稿授权删除。
  * `sessionId` 为空（旧版草稿，无法归属会话）的直接跳过。跳过不会导致误删：没有归档
- * 可写的草稿由 `cleanupExpiredDrafts` 的 `!crash` 分支永久保留（孤儿清理尚未实现）。
+ * 可写的草稿由 `cleanupExpiredDrafts` 的 `!crash` 分支保留（无归档时无法证明不是唯一副本）。
  */
 export async function markDraftsHandled(
   drafts: Array<Pick<RecoverableDraft, "sessionId" | "tabPath"> & { windowLabel?: string }>,
@@ -469,6 +637,8 @@ async function listDraftsDetailed(
         draftId: name.replace(/\.json$/, ""),
         sessionId,
         tabPath: parsed.tabPath,
+        // 改名只换 path、docId 不变：孤儿判定靠它把两条路径认成同一份文档
+        ...(typeof parsed.docId === "string" && parsed.docId ? { docId: parsed.docId } : {}),
         isUntitled: !!parsed.isUntitled,
         title: parsed.title ?? parsed.tabPath,
         content: parsed.content,
@@ -724,11 +894,14 @@ export function mergeDraftIntoExistingTab(
 }
 
 /**
- * 只清两类草稿（设计 §8.3）；返回删除条数。
+ * 只清三类草稿（设计 §8.3）；返回删除条数。
  *
  * ① 属于某个**已归档会话**、该会话已把这条标记为 handled，**且已超 TTL**；
- * ② 孤儿（没有对应归档、也不是本次会话）且超过 TTL —— **本片未实现**：
- *    判孤儿需要 `session.tabs`，当前标记里没有；缺了它只会「多留」，不会误删。
+ * ② 孤儿：同属已归档会话，但该归档带着会话结束时的 `session.tabs` 账，且这条草稿的
+ *    `tabPath`（或同一份文档的 `docId`）不在账里——tab 在会话结束时已关，残留只可能
+ *    是删除失败。账必须不旧于草稿（`tabsSavedAt >= updatedAt`），结构必须整体可信；
+ * ③ 无归档的草稿**仍一律保留**（无法证明它不是唯一副本；死 label 的活由跨窗口判活
+ *    另行处理）。
  *
  * 本次会话的草稿永不自动清；已归档但**未处理**的崩溃副本也永不自动清
  * ——否则「很久没打开」就等于自动丢用户内容。`pinned` 一律豁免。
@@ -761,11 +934,21 @@ export async function cleanupExpiredDrafts(
     if (options.exclude?.has(d.tabPath)) return false;
     if (!d.sessionId || d.sessionId === current) return false;
     const crash = archived.get(d.sessionId);
-    // 没有归档（归档写失败 / 旧版本残留）：一律保留。
-    // 「孤儿清理」需要 session.tabs 才能判定，本片不做——宁可占盘也不误删唯一副本
+    // 没有归档（归档写失败 / 旧版本残留 / 死 label）：一律保留——无法证明它不是
+    // 用户唯一的副本；宁可占盘也不误删。孤儿判定只走「有归档且带账」这一条
     if (!crash) return false;
     // 有归档：只在「用户已处理这条」时清
-    return (crash.handledDraftIds ?? []).includes(d.tabPath);
+    if ((crash.handledDraftIds ?? []).includes(d.tabPath)) return true;
+    // 归档带着那次会话的 tab 账、且这条草稿的 tab 不在其中 → 会话结束时这个 tab
+    // 已经关了（丢弃 / 保留后关闭），残留只可能是删除失败；保留的副本是 pinned，
+    // 上面已经滤掉。缺 tabs 的旧归档一律不动（无法证明）。
+    if (!Array.isArray(crash.tabs)) return false;
+    // 账比草稿旧：账里没有它可能只是还没写（1s 防抖 + 新开 tab），不能判孤儿
+    const tabsSavedAt = crash.tabsSavedAt ?? 0;
+    if (tabsSavedAt < d.updatedAt) return false;
+    // 站内改名只换 path、docId 不变：两条路径必须认成同一份文档，否则改名后的
+    // 旧路径草稿会被当成「tab 已关闭」的残留删掉（未处理的崩溃副本永不该自动清）
+    return !crash.tabs.some((tab) => tab.path === d.tabPath || (!!d.docId && tab.docId === d.docId));
   });
   const removed = expired.length === 0 ? 0 : await discardDrafts(expired);
 

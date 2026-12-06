@@ -19,7 +19,7 @@ import { formatCmdError } from "../../lib/cmd-error";
 import { isSamePath } from "../../lib/path-utils";
 import { clearDraft, scheduleDraft } from "../../lib/draft-journal";
 import { createDocId } from "../../lib/doc-identity";
-import { scheduleCursorCheckpoint } from "../../lib/cursor-checkpoint";
+import { clearCursorCheckpoints, scheduleCursorCheckpoint } from "../../lib/cursor-checkpoint";
 import { evaluateBaseline, reconcileDiskContent } from "../../lib/save-guard";
 import { writeErrorCode, type WriteErrorCode } from "../../lib/writeErrors";
 import { flushMarkdownPublishersForPath } from "../../components/Editor/markdown-publisher";
@@ -100,6 +100,19 @@ function enqueueSave(path: string, task: () => Promise<void>): Promise<void> {
   saveChain = queued.catch(() => undefined);
   saveQueue.set(path, queued);
   return queued;
+}
+
+/**
+ * 批量关闭 = 用户选择「丢弃」：与单关 `closeTab` 一致地清掉草稿与 cursor checkpoint。
+ *
+ * 不清会留下 `pinned:false` 的孤儿草稿：它们既不属于任何归档，也不在会话 tab 账里，
+ * 恢复区的孤儿规则会在 TTL 后把它们当「删除失败」回收——而用户从未对它们做过丢弃决定。
+ */
+function discardClosedTabs(tabs: ReadonlyArray<{ path: string }>): void {
+  for (const tab of tabs) {
+    void clearDraft(tab.path, { releaseOnKeep: true });
+    void clearCursorCheckpoints([tab.path]);
+  }
 }
 
 /** 标签页 / 活跃文档 / 分屏 slice */
@@ -740,6 +753,8 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
         // 不清掉会让恢复面板给出「可恢复」的假提示。这里 await：重载是低频动作，
         // 而「重载完草稿还在」会让 5b 立刻给出过期的恢复提示
         await clearDraft(filePath);
+        // 重载=丢弃本地修改：光标位置也不再指向「用户读到哪」，一并清掉
+        await clearCursorCheckpoints([filePath]);
         // #368：重载即以磁盘内容为基准，换行风格同步重检
         const reloadedEol = detectEol(snapshot.content);
         set((current) => {
@@ -1034,7 +1049,12 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       // 这里再删就把用户刚要求的副本删了。
       // `releaseOnKeep`：副本被 pinned 保护留下时，必须同时释放该 path 的内存登记——
       // 关闭后 `untitled-N` 会被新文档复用，残留的键/pinned 标记会让新草稿覆写这份副本。
-      if (!options?.keepDraft) void clearDraft(filePath, { releaseOnKeep: true });
+      if (!options?.keepDraft) {
+        void clearDraft(filePath, { releaseOnKeep: true });
+        // #409 项 6：关闭即撤掉该 path 的光标 checkpoint，否则反复开关文档会让
+        // `cursor.json` 里全是永远不再打开的死条目
+        void clearCursorCheckpoints([filePath]);
+      }
       // #364：关闭即移除订阅键条目（否则 pathRevs 只增不减）
       dropPathRev(filePath);
       const nextTabs = openTabs.filter((t) => t.path !== filePath);
@@ -1084,6 +1104,11 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       for (const t of openTabs) {
         if (t.path !== keepPath) flushMarkdownPublishersForPath(t.path);
       }
+      // 批量关闭 = 丢弃：与单关一致地清草稿与本 path 的 cursor checkpoint。
+      // 不清会留下 `pinned:false` 的孤儿草稿，被恢复区规则当「删除失败」在 TTL 后回收。
+      discardClosedTabs(
+        openTabs.filter((t) => t.path !== keepPath),
+      );
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of openTabs) if (t.path !== keepPath) dropPathRev(t.path);
       intents.mainFile += 1;
@@ -1102,6 +1127,8 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       if (idx === -1) return;
       // 只 flush 右侧将被关闭的文档（#431 评审 B7）
       for (const t of openTabs.slice(idx + 1)) flushMarkdownPublishersForPath(t.path);
+      // 与单关「丢弃」一致：清草稿 + cursor，别留孤儿副本
+      discardClosedTabs(openTabs.slice(idx + 1));
       intents.mainFile += 1;
       const nextTabs = openTabs.slice(0, idx + 1);
       for (const t of openTabs.slice(idx + 1)) dropPathRev(t.path);
@@ -1127,6 +1154,8 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
     closeAll: () => {
       // 只 flush 将被关闭的文档（#431 评审 B7）
       for (const t of get().openTabs) flushMarkdownPublishersForPath(t.path);
+      // 与单关「丢弃」一致：清草稿 + cursor
+      discardClosedTabs(get().openTabs);
       // #364：批量关闭也要清 pathRevs，否则重开同路径会从旧 rev 起步
       for (const t of get().openTabs) dropPathRev(t.path);
       intents.mainFile += 1;
@@ -1167,7 +1196,13 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
         // #365：编辑即排一次草稿落盘（1.2s 防抖）——崩溃 / 被 kill 后还能找回。
         // `isUntitled` 必须取 tab 的真实值：写死 false 会让无标题草稿被当成「有路径的文档」恢复
         const activeTab = openTabs.find((t) => t.path === activeTabPath);
-        scheduleDraft({ path: activeTabPath, isUntitled: !!activeTab?.isUntitled, content });
+        scheduleDraft({
+          path: activeTabPath,
+          isUntitled: !!activeTab?.isUntitled,
+          content,
+          // 改名只换 path、docId 不变：草稿带上身份，孤儿判定才认得出「同一份文档」
+          docId: activeTab?.docId,
+        });
       }
       // 更新活跃 tab 的内容与 dirty
       if (activeTabPath) {
@@ -1187,7 +1222,7 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       if (!tab || tab.content === content) return;
       // #364：内容真正变化才 bump（唯一 bump 点之一）
       bumpPathRev(path);
-      scheduleDraft({ path, isUntitled: !!tab.isUntitled, content });
+      scheduleDraft({ path, isUntitled: !!tab.isUntitled, content, docId: tab.docId });
       const nextTabs = openTabs.map((t) =>
         t.path === path ? { ...t, content, dirty: true, recovered: false } : t,
       );

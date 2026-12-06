@@ -22,6 +22,7 @@ import {
   CURSOR_THROTTLE_MS,
   __resetCursorCheckpoint,
   __setCursorIo,
+  clearCursorCheckpoints,
   flushCursorCheckpoint,
   readCursorCheckpoint,
   scheduleCursorCheckpoint,
@@ -158,5 +159,39 @@ describe("#378 光标 checkpoint", () => {
     expect(await readCursorCheckpoint("/w/a.md")).toMatchObject({ pos: 4 });
     expect(fsMocks.readRecoveryFile).toHaveBeenCalledWith("/appdata/recovery/main/cursor.json");
     expect(fsMocks.readTextFile).not.toHaveBeenCalled();
+  });
+
+  it("正常退出清理：只删指定 path 的 checkpoint，其余保留", async () => {
+    scheduleCursorCheckpoint("/w/a.md", 1, 10, 1_000);
+    scheduleCursorCheckpoint("/w/b.md", 2, 20, 1_000);
+    await flushCursorCheckpoint();
+
+    expect(await clearCursorCheckpoints(["/w/a.md"])).toBe(true);
+    expect(await readCursorCheckpoint("/w/a.md")).toBeNull();
+    expect(await readCursorCheckpoint("/w/b.md")).toMatchObject({ pos: 2, scrollTop: 20 });
+  });
+
+  it("待写队列里的同 path 快照不会把刚删的 checkpoint 写回来", async () => {
+    scheduleCursorCheckpoint("/w/a.md", 1, 10, 1_000);
+
+    // 还没 flush：清除必须同步丢掉队列里的同 path 快照
+    expect(await clearCursorCheckpoints(["/w/a.md"])).toBe(true);
+    await flushCursorCheckpoint();
+
+    expect(await readCursorCheckpoint("/w/a.md")).toBeNull();
+  });
+
+  it("读失败时不覆盖：返回 false 且不写盘", async () => {
+    const write = vi.fn(async () => undefined);
+    __setCursorIo({
+      appDataDir: async () => "/appdata",
+      readRecoveryFile: async () => {
+        throw new Error("EIO: 瞬时读失败");
+      },
+      writeTextFile: write,
+    });
+
+    expect(await clearCursorCheckpoints(["/w/a.md"])).toBe(false);
+    expect(write).not.toHaveBeenCalled();
   });
 });
