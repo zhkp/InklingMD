@@ -15,31 +15,35 @@
   },
   "metrics": {
     "inputPaintMs": {
-      "median": 17.1,
-      "p95": 17.3,
-      "max": 17.5,
+      "median": 17.2,
+      "p95": 17.4,
+      "max": 17.6,
       "n": 120,
       "history": [
         17.1,
-        17.1
+        17.1,
+        17.2
       ],
       "historyP95": [
         17.4,
-        17.3
+        17.3,
+        17.4
       ]
     },
     "inputSyncMs": {
-      "median": 1.7,
-      "p95": 1.9,
-      "max": 2.2,
+      "median": 2,
+      "p95": 2.5,
+      "max": 2.6,
       "n": 120,
       "history": [
         1.5,
-        1.7
+        1.7,
+        2
       ],
       "historyP95": [
         1.9,
-        1.9
+        1.9,
+        2.5
       ]
     },
     "longTaskCount": {
@@ -49,6 +53,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0
       ]
@@ -61,6 +66,7 @@
       "scalar": true,
       "history": [
         0,
+        0,
         0
       ]
     },
@@ -71,6 +77,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0
       ]
@@ -83,44 +90,48 @@
       "scalar": true,
       "history": [
         0,
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45.3,
+      "median": 44.85,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         34.25,
-        45.3
+        45.3,
+        44.85
       ]
     },
     "probeLayoutMs": {
-      "median": 11.3,
+      "median": 12.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         8.45,
-        11.3
+        11.3,
+        12.5
       ]
     },
     "probeCpuMs": {
-      "median": 34,
+      "median": 32.35,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         25.8,
-        34
+        34,
+        32.35
       ]
     },
     "statsMs": {
-      "median": 0.55,
+      "median": 0.85,
       "p95": null,
       "max": null,
       "n": null,
@@ -130,11 +141,12 @@
       "partial": false,
       "history": [
         0.35,
-        0.55
+        0.55,
+        0.85
       ]
     },
     "statsMaxMs": {
-      "median": 0.55,
+      "median": 0.85,
       "p95": null,
       "max": null,
       "n": null,
@@ -144,7 +156,8 @@
       "partial": false,
       "history": [
         0.35,
-        0.55
+        0.55,
+        0.85
       ]
     },
     "statsCount": {
@@ -158,11 +171,12 @@
       "partial": false,
       "history": [
         1,
+        1,
         1
       ]
     },
     "statsSettleMs": {
-      "median": 300.8,
+      "median": 300.95,
       "p95": null,
       "max": null,
       "n": null,
@@ -172,11 +186,12 @@
       "partial": false,
       "history": [
         300.55,
-        300.8
+        300.8,
+        300.95
       ]
     },
     "statsSettleMaxMs": {
-      "median": 300.8,
+      "median": 300.95,
       "p95": null,
       "max": null,
       "n": null,
@@ -186,7 +201,8 @@
       "partial": false,
       "history": [
         300.55,
-        300.8
+        300.8,
+        300.95
       ]
     },
     "statsSettleCount": {
@@ -200,10 +216,11 @@
       "partial": false,
       "history": [
         1,
+        1,
         1
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T17:38:13.153Z"
+  "updatedAt": "2026-12-06T17:57:53.136Z"
 }

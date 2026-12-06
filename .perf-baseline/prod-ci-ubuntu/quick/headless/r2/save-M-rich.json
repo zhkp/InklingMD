@@ -15,17 +15,19 @@
   },
   "metrics": {
     "saveMs": {
-      "median": 62.75,
-      "p95": 67.3,
-      "max": 67.3,
+      "median": 67.65,
+      "p95": 67.9,
+      "max": 67.9,
       "n": 2,
       "history": [
         57.6,
-        62.75
+        62.75,
+        67.65
       ],
       "historyP95": [
         61.2,
-        67.3
+        67.3,
+        67.9
       ]
     },
     "longTaskCount": {
@@ -35,6 +37,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0
       ]
@@ -47,6 +50,7 @@
       "scalar": true,
       "history": [
         0,
+        0,
         0
       ]
     },
@@ -57,6 +61,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0
       ]
@@ -69,43 +74,47 @@
       "scalar": true,
       "history": [
         0,
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45.45,
+      "median": 43.6,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         33.45,
-        45.45
+        45.45,
+        43.6
       ]
     },
     "probeLayoutMs": {
-      "median": 12.1,
+      "median": 11.15,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         7.8,
-        12.1
+        12.1,
+        11.15
       ]
     },
     "probeCpuMs": {
-      "median": 33.35,
+      "median": 32.45,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         25.65,
-        33.35
+        33.35,
+        32.45
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T17:38:13.159Z"
+  "updatedAt": "2026-12-06T17:57:53.139Z"
 }

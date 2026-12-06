@@ -15,17 +15,19 @@
   },
   "metrics": {
     "ttiMs": {
-      "median": 712.95,
-      "p95": 713.2,
-      "max": 713.2,
+      "median": 754.8,
+      "p95": 763.2,
+      "max": 763.2,
       "n": 2,
       "history": [
         605.3,
-        712.95
+        712.95,
+        754.8
       ],
       "historyP95": [
         613.5,
-        713.2
+        713.2,
+        763.2
       ]
     },
     "longTaskCount": {
@@ -36,18 +38,20 @@
       "scalar": true,
       "history": [
         1,
+        1,
         1
       ]
     },
     "longTaskMs": {
-      "median": 363,
+      "median": 399,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         272,
-        363
+        363,
+        399
       ]
     },
     "cls": {
@@ -57,6 +61,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0,
         0
       ]
@@ -69,44 +74,48 @@
       "scalar": true,
       "history": [
         0,
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45,
+      "median": 43.6,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         33.55,
-        45
+        45,
+        43.6
       ]
     },
     "probeLayoutMs": {
-      "median": 10.85,
+      "median": 11.3,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         7.6,
-        10.85
+        10.85,
+        11.3
       ]
     },
     "probeCpuMs": {
-      "median": 34.15,
+      "median": 32.3,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
         25.95,
-        34.15
+        34.15,
+        32.3
       ]
     },
     "statsMs": {
-      "median": 5.65,
+      "median": 5.45,
       "p95": null,
       "max": null,
       "n": null,
@@ -116,11 +125,12 @@
       "partial": false,
       "history": [
         4,
-        5.65
+        5.65,
+        5.45
       ]
     },
     "statsMaxMs": {
-      "median": 5.65,
+      "median": 5.45,
       "p95": null,
       "max": null,
       "n": null,
@@ -130,7 +140,8 @@
       "partial": false,
       "history": [
         4,
-        5.65
+        5.65,
+        5.45
       ]
     },
     "statsCount": {
@@ -144,6 +155,7 @@
       "partial": false,
       "history": [
         1,
+        1,
         1
       ]
     }
@@ -154,5 +166,5 @@
     "expectedRounds": 2,
     "unmeasured": false
   },
-  "updatedAt": "2026-12-06T17:38:13.157Z"
+  "updatedAt": "2026-12-06T17:57:53.138Z"
 }
