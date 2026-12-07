@@ -1,0 +1,322 @@
+{
+  "schemaVersion": 2,
+  "env": "prod-ci-ubuntu",
+  "profile": "full",
+  "mode": "uncapped",
+  "scenario": "input-source",
+  "tier": "M",
+  "kind": "rich",
+  "rounds": 3,
+  "fixture": {
+    "version": 2,
+    "hash": "6864ff7ce0c9",
+    "lines": 5000,
+    "source": "generated:rich"
+  },
+  "metrics": {
+    "inputPaintMs": {
+      "median": 6.3,
+      "p95": 12.7,
+      "max": 32.6,
+      "n": 180,
+      "history": [
+        6.3
+      ],
+      "historyP95": [
+        12.7
+      ]
+    },
+    "inputSyncMs": {
+      "median": 0.3,
+      "p95": 0.5,
+      "max": 0.8,
+      "n": 180,
+      "history": [
+        0.3
+      ],
+      "historyP95": [
+        0.5
+      ]
+    },
+    "longTaskCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "longTaskMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "cls": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "heapDeltaMB": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "probeMs": {
+      "median": 43.5,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        43.5
+      ]
+    },
+    "probeLayoutMs": {
+      "median": 11,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        11
+      ]
+    },
+    "probeCpuMs": {
+      "median": 32.5,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        32.5
+      ]
+    },
+    "statsMs": {
+      "median": 2.3,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        2.3
+      ]
+    },
+    "statsMaxMs": {
+      "median": 2.3,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        2.3
+      ]
+    },
+    "statsCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "statsSettleMs": {
+      "median": 302.5,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        302.5
+      ]
+    },
+    "statsSettleMaxMs": {
+      "median": 302.5,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        302.5
+      ]
+    },
+    "statsSettleCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "outlineExtractMs": {
+      "median": 5.07,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        5.07
+      ]
+    },
+    "outlineExtractMaxMs": {
+      "median": 5.07,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        5.07
+      ]
+    },
+    "outlineExtractCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "outlineSettleMs": {
+      "median": 210.67,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        210.67
+      ]
+    },
+    "outlineSettleMaxMs": {
+      "median": 210.67,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        210.67
+      ]
+    },
+    "outlineSettleCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "headingLocateMs": {
+      "median": 0.07,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        0.07
+      ]
+    },
+    "headingLocateMaxMs": {
+      "median": 0.07,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        0.07
+      ]
+    },
+    "headingLocateCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "outlinePublishCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        0
+      ]
+    }
+  },
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-06T18:59:03.462Z"
+}
