@@ -121,6 +121,27 @@ describe("#365 默认 IO 的命令名", () => {
   });
 });
 
+describe("#409 草稿身份（docId）", () => {
+  it("编辑防抖写出的草稿带上 docId（改名后孤儿判定靠它认同一份文档）", async () => {
+    vi.useFakeTimers();
+    try {
+      useWorkspace.setState({
+        openTabs: [tab("/w/a.md", { docId: "doc-a", content: "" })],
+        activeTabPath: "/w/a.md",
+      } as never);
+      useWorkspace.getState().setContent("改过的正文");
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      const call = invokeMock.mock.calls.filter((c) => c[0] === "write_recovery_file").pop();
+      const payload = JSON.parse(String((call?.[1] as { content?: string })?.content));
+      expect(payload.docId).toBe("doc-a");
+      expect(payload.content).toBe("改过的正文");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("#365 多窗口隔离", () => {
   it("窗口 label 来自 getCurrentWindow()，草稿落在 recovery/<label>/ 下", async () => {
     await ensureWindowLabel();
@@ -214,8 +235,13 @@ describe("#365 草稿元信息与清理时机", () => {
 
     await flushAllDrafts({ durability: "sync" });
 
+    // 未命名 tab 的草稿键在 base 后带随机后缀（与可复用的 `untitled-N` 解耦）
     const key = draftFileKey("untitled-1");
-    const draft = JSON.parse(files.get(`/appdata/recovery/main/drafts/${key}.json`)!);
+    const file = [...files.keys()].find(
+      (k) => k.startsWith("/appdata/recovery/main/drafts/") && k.slice(k.lastIndexOf("/") + 1).startsWith(`${key}-`),
+    );
+    expect(file).toBeDefined();
+    const draft = JSON.parse(files.get(file!)!);
     expect(draft.isUntitled).toBe(true);
     expect(draft.content).toBe("草稿正文 2");
   });

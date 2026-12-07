@@ -72,11 +72,14 @@ import {
   applyRecovery,
   beginSession,
   cleanupExpiredDrafts,
+  cleanupOrphanTemps,
   discardDrafts,
   enforceDraftQuota,
   findRecoverableDrafts,
   listDrafts,
+  listDraftsForUi,
   markDraftsHandled,
+  purgeWindowDrafts,
   readSessionMarker,
 } from "../../src/lib/session-recovery";
 import {
@@ -86,7 +89,9 @@ import {
   clearDraft,
   currentSessionId,
   draftFileKey,
+  lastDraftWriteOk,
   __draftQuotaSaturated,
+  setDraftWritesEnabled,
   writeDraftNow,
 } from "../../src/lib/draft-journal";
 import {
@@ -95,13 +100,21 @@ import {
   flushCursorCheckpoint,
   scheduleCursorCheckpoint,
 } from "../../src/lib/cursor-checkpoint";
-import { flushAllDrafts } from "../../src/lib/exit-session";
-import { useWorkspace } from "../../src/store/workspace";
+import {
+  __resetJournalHealth,
+  countDraftlessTabs,
+  flushAllDrafts,
+  journalHealth,
+} from "../../src/lib/exit-session";
+import { useWorkspace, type OpenTab } from "../../src/store/workspace";
+import { withPathLock } from "../../src/store/workspace/shared";
 
 const SESSION = "/appdata/recovery/main/session.json";
 const DRAFTS = "/appdata/recovery/main/drafts";
 
 const files = new Map<string, string>();
+/** 已发生的目录枚举次数：断言「在途写未落定前 purge 不得开始枚举」 */
+let listDirCalls = 0;
 /** 文件 mtime（微秒）：模拟旧归档缺 archivedAt 时用磁盘时间判龄 */
 const fileMtimeUs = new Map<string, number>();
 let failDelete = false;
@@ -145,8 +158,27 @@ function seedDraft(
   return file;
 }
 
+/** 恢复建 tab 用的快照对象（与 openTabWithSnapshot 入参同形） */
+function snapshotTab(path: string, content = "恢复内容"): OpenTab {
+  return {
+    path,
+    docId: `doc-${path}`,
+    content,
+    dirty: true,
+    isUntitled: false,
+    lastSavedAt: null,
+    cursorPos: null,
+    scrollTop: null,
+    diskContent: "",
+    diskStat: { mtimeUs: 0, size: 0 },
+    diskMtime: 0,
+    recovered: true,
+  } as OpenTab;
+}
+
 beforeEach(() => {
   files.clear();
+  listDirCalls = 0;
   fileMtimeUs.clear();
   failDelete = false;
   failDeleteOnlyPrefix = null;
@@ -170,8 +202,10 @@ beforeEach(() => {
     writeTextFile: async (path, content) => {
       files.set(path, content);
     },
-    listDir: async (path) => {
-      // 与真实 `list_dir_files` 一致：同时给出子目录（isDir）与当前层文件。
+    listDir: async (path, options) => {
+      listDirCalls += 1;
+      // 与真实 `list_dir_files` 一致：同时给出子目录（isDir）与当前层文件，
+      // 且**只有显式 includeTemps 才列出临时文件**（原子写崩溃残留）。
       // 总量配额要跨窗口统计，必须能列出 `recovery/` 下的 label 目录。
       const prefix = path.endsWith("/") ? path : `${path}/`;
       const dirs = new Set<string>();
@@ -183,17 +217,20 @@ beforeEach(() => {
         if (slash === -1) names.add(rest);
         else dirs.add(rest.slice(0, slash));
       }
+      const includeTemps = options?.includeTemps === true;
       return [
         ...[...dirs].map((name) => ({ name, isDir: true, size: 0 })),
-        ...[...names].map((name) => {
-          const content = files.get(`${prefix}${name}`) ?? "";
-          return {
-            name,
-            isDir: false,
-            size: new TextEncoder().encode(content).length,
-            mtimeUs: fileMtimeUs.get(`${prefix}${name}`),
-          };
-        }),
+        ...[...names]
+          .filter((name) => includeTemps || !(name.startsWith(".") && name.includes(".tmp.")))
+          .map((name) => {
+            const content = files.get(`${prefix}${name}`) ?? "";
+            return {
+              name,
+              isDir: false,
+              size: new TextEncoder().encode(content).length,
+              mtimeUs: fileMtimeUs.get(`${prefix}${name}`),
+            };
+          }),
       ];
     },
     deletePath: async (path) => {
@@ -203,6 +240,9 @@ beforeEach(() => {
     },
   });
   useWorkspace.setState({ openTabs: [], activeTabPath: null, dirty: false } as never);
+  // 隐私模式与退出健康度是模块级状态：逐条用例复位，避免顺序依赖
+  setDraftWritesEnabled(true);
+  __resetJournalHealth();
 });
 
 afterEach(() => {
@@ -214,6 +254,203 @@ describe("#365 崩溃检测", () => {
   it("上次正常退出（cleanExit:true）→ 不提示、不返回草稿", async () => {
     files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
     seedDraft("/w/a.md");
+
+    expect(await findRecoverableDrafts()).toEqual([]);
+  });
+
+  it("正常退出也返回 pinned 副本（关闭时显式保留的内容不能消失）", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    seedDraft("/w/kept.md", { content: "留一份", pinned: true });
+    // 同目录下还有一份非 pinned 的崩溃残留：正常退出后不该再打扰用户
+    seedDraft("/w/crash.md", { content: "旧的" });
+
+    const drafts = await findRecoverableDrafts();
+
+    expect(drafts.map((d) => d.tabPath)).toEqual(["/w/kept.md"]);
+    expect(drafts[0].pinned).toBe(true);
+  });
+
+  it("恢复未命名保留副本后编辑并保存成功：原副本文件被清掉（不留永远清不掉的 pinned）", async () => {
+    // 未命名 tab 的键在 base 后带随机后缀：模拟上一会话保留下来的一份
+    const base = draftFile("untitled-9").split("/").pop()!.replace(/\.json$/, "");
+    const key = `${base}-abc123`;
+    const file = `${DRAFTS}/${key}.json`;
+    files.set(
+      file,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-old",
+        tabPath: "untitled-9",
+        isUntitled: true,
+        title: "未命名 9",
+        content: "保留的旧内容",
+        pinned: true,
+        updatedAt: 1,
+      }),
+    );
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    expect((await applyRecovery(await listDrafts())).restored).toBe(1);
+
+    // 恢复后编辑必须写回**同一文件**（键被 adopt），否则原副本永远清不掉
+    expect(await writeDraftNow({ path: "untitled-9", isUntitled: true, content: "改过的内容" })).toBe(
+      true,
+    );
+    expect(JSON.parse(files.get(file)!)).toMatchObject({
+      content: "改过的内容",
+      pinned: true,
+    });
+
+    await clearDraft("untitled-9", { force: true });
+    expect(files.has(file)).toBe(false);
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
+  });
+
+  it("恢复后不编辑直接保存：保留副本同样被清掉（journaled 不能是唯一判据）", async () => {
+    const base = draftFile("untitled-8").split("/").pop()!.replace(/\.json$/, "");
+    const key = `${base}-noedit1`;
+    const file = `${DRAFTS}/${key}.json`;
+    files.set(
+      file,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-old",
+        tabPath: "untitled-8",
+        isUntitled: true,
+        title: "未命名 8",
+        content: "保留的旧内容",
+        pinned: true,
+        updatedAt: 1,
+      }),
+    );
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    await applyRecovery(await listDrafts());
+
+    // 用户没编辑，直接 Ctrl+S：内容已落盘，副本应被清掉
+    await clearDraft("untitled-8", { force: true });
+    expect(files.has(file)).toBe(false);
+  });
+
+  it("恢复其它窗口 label 的副本：收编到当前 label，保存成功两个目录都不再有它", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = `${draftFile("/w/b.md").split("/").pop()!.replace(/\.json$/, "")}-foreign1`;
+    const foreignFile = `/appdata/recovery/other/drafts/${key}.json`;
+    const foreignContent = JSON.stringify({
+      version: 1,
+      draftId: key,
+      sessionId: "s-other",
+      tabPath: "/w/b.md",
+      isUntitled: false,
+      title: "b.md",
+      content: "副窗口保留的内容",
+      pinned: true,
+      updatedAt: 1,
+    });
+    files.set(foreignFile, foreignContent);
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    const drafts = await findRecoverableDrafts();
+    const foreign = drafts.find((d) => d.tabPath === "/w/b.md")!;
+    await applyRecovery([foreign]);
+
+    // 收编：内容搬到当前 label（同键），源文件删除
+    expect(files.has(foreignFile)).toBe(false);
+    expect(files.get(`${DRAFTS}/${key}.json`)).toBe(foreignContent);
+
+    await clearDraft("/w/b.md", { force: true });
+    expect([...files.keys()].filter((k) => k.endsWith(`${key}.json`))).toHaveLength(0);
+  });
+
+  it("副窗口保留的副本：正常退出也能看到，且能按来源 label 丢弃", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = draftFile("/w/b.md").split("/").pop()!;
+    const otherPath = `/appdata/recovery/other/drafts/${key}`;
+    files.set(
+      otherPath,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-other",
+        tabPath: "/w/b.md",
+        isUntitled: false,
+        title: "b.md",
+        content: "副窗口保留的内容",
+        pinned: true,
+        updatedAt: 5,
+      }),
+    );
+
+    const drafts = await findRecoverableDrafts();
+    const kept = drafts.find((d) => d.tabPath === "/w/b.md");
+
+    // 主窗口看不到它 = 用户永远找不回，却照样占着 32MB
+    expect(kept?.pinned).toBe(true);
+    expect(kept?.windowLabel).toBe("other");
+
+    expect(await discardDrafts([kept!])).toBe(1);
+    // 删的是 other 窗口目录下那份，不是主窗口同名文件
+    expect(files.has(otherPath)).toBe(false);
+  });
+
+  it("别的窗口的非 pinned 残留不会混进主窗口的恢复列表", async () => {
+    files.set(SESSION, JSON.stringify({ version: 1, cleanExit: true }));
+    const key = draftFile("/w/c.md").split("/").pop()!;
+    files.set(
+      `/appdata/recovery/other/drafts/${key}`,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-other",
+        tabPath: "/w/c.md",
+        isUntitled: false,
+        title: "c.md",
+        content: "旧的",
+        pinned: false,
+        updatedAt: 5,
+      }),
+    );
 
     expect(await findRecoverableDrafts()).toEqual([]);
   });
@@ -792,6 +1029,915 @@ describe("#365 TTL 清理", () => {
     expect(files.has(recentFile)).toBe(true);
     // 同样标了 handled 且超期，能留下只因 pinned
     expect(files.has(pinnedFile)).toBe(true);
+  });
+
+  it("孤儿判定：归档的 tab 账证明该 tab 会话结束时已关闭 → 超期后回收；账里有的保留", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    // 会话结束时只开着 /w/open.md；/w/closed.md 是关闭 tab 后残留的副本
+    const closedFile = seedDraft("/w/closed.md", { updatedAt: old, sessionId: "s0" });
+    const openFile = seedDraft("/w/open.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/open.md", "/w/closed.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        tabs: [{ path: "/w/open.md", isUntitled: false, dirty: true, lastAccess: 1 }],
+        tabsSavedAt: now,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(1);
+    expect(files.has(closedFile)).toBe(false);
+    // 会话结束时还开着的 tab：内容可能只在草稿里，不能当孤儿删
+    expect(files.has(openFile)).toBe(true);
+  });
+
+  it("归档没有 tab 账（旧版本）：一律不判孤儿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/legacy.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/legacy.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("账比草稿旧（防抖窗口内新开 tab 被漏记）：不判孤儿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/late.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/late.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        // 账里没有它，但账的写入时刻早于草稿：说明这 1s 内刚开过 tab，不能当「已关闭」
+        tabs: [],
+        tabsSavedAt: old - 1,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("改名：账里是同一份文档的新路径（docId 相同）→ 旧路径草稿不当孤儿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/old-name.md", { updatedAt: old, sessionId: "s0" });
+    // 草稿带 docId：改名只换 path
+    const draft = JSON.parse(files.get(file)!);
+    files.set(file, JSON.stringify({ ...draft, docId: "doc-a" }));
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/old-name.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        tabs: [
+          { path: "/w/new-name.md", docId: "doc-a", isUntitled: false, dirty: true, lastAccess: 1 },
+        ],
+        tabsSavedAt: now,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("tab 账含坏条目：整份作废，不删任何草稿", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const old = now - DRAFT_TTL_MS - 1;
+    const file = seedDraft("/w/a.md", { updatedAt: old, sessionId: "s0" });
+    files.set(
+      "/appdata/recovery/main/crashed-1.json",
+      JSON.stringify({
+        version: 1,
+        sessionId: "s0",
+        windowLabel: "main",
+        startedAt: 1,
+        archivedAt: 2,
+        cleanExit: false,
+        draftPaths: ["/w/a.md"],
+        handledDraftIds: [],
+        fullyHandled: false,
+        // 一条坏条目 → 不能退化成「权威空账」
+        tabs: [{ path: "/w/b.md" }, { dirty: true }],
+        tabsSavedAt: now,
+      }),
+    );
+
+    expect(await cleanupExpiredDrafts(now)).toBe(0);
+    expect(files.has(file)).toBe(true);
+  });
+
+  it("隐私清理：删掉当前窗口全部副本（含 pinned），其它窗口不动", async () => {
+    const normal = seedDraft("/w/a.md");
+    const pinned = seedDraft("/w/p.md", { pinned: true });
+    // 原子写崩溃留下的临时文件里同样是正文：隐私清理必须一并带走
+    const temp = `${DRAFTS}/.abc.json.tmp.123`;
+    files.set(temp, "临时正文");
+    const otherFile = "/appdata/recovery/other/drafts/keep.json";
+    files.set(
+      otherFile,
+      JSON.stringify({
+        version: 1,
+        draftId: "keep",
+        sessionId: "s-other",
+        tabPath: "/w/o.md",
+        isUntitled: false,
+        title: "o.md",
+        content: "别人的内容",
+        pinned: false,
+        updatedAt: 1,
+      }),
+    );
+
+    // 生产契约：purge 只在隐私通道关闭（不写盘）时调用；通道重新打开即应放弃
+    setDraftWritesEnabled(false);
+    expect((await purgeWindowDrafts()).deleted).toBe(3);
+
+    expect(files.has(normal)).toBe(false);
+    expect(files.has(pinned)).toBe(false);
+    expect(files.has(temp)).toBe(false);
+    // 其它窗口有自己的设置与目录，不在本窗口「不写盘」承诺范围内
+    expect(files.has(otherFile)).toBe(true);
+  });
+
+  it("孤儿 temp 分级清理：超 TTL 删除，TTL 内与草稿不动", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const oldTemp = `${DRAFTS}/.old.json.tmp.123`;
+    const freshTemp = `${DRAFTS}/.fresh.json.tmp.456`;
+    const draft = seedDraft("/w/a.md", { updatedAt: now });
+    files.set(oldTemp, "陈旧临时正文");
+    // 真实 `list_dir_files` 用微秒 mtime；超过 7 天才是无主
+    fileMtimeUs.set(oldTemp, (now - DRAFT_TTL_MS - 1_000) * 1000);
+    files.set(freshTemp, "可能仍在写的临时正文");
+    fileMtimeUs.set(freshTemp, now * 1000);
+
+    expect(await cleanupOrphanTemps(now)).toBe(1);
+
+    expect(files.has(oldTemp)).toBe(false);
+    // TTL 内保留：可能是本窗口或别的窗口正在写的那一次
+    expect(files.has(freshTemp)).toBe(true);
+    expect(files.has(draft)).toBe(true);
+  });
+
+  it("cleanupExpiredDrafts 顺带清超 TTL 的孤儿 temp（生产触发链）", async () => {
+    const now = 10 * DRAFT_TTL_MS;
+    const oldTemp = `${DRAFTS}/.old.json.tmp.123`;
+    const freshTemp = `${DRAFTS}/.fresh.json.tmp.456`;
+    files.set(oldTemp, "陈旧临时正文");
+    fileMtimeUs.set(oldTemp, (now - DRAFT_TTL_MS - 1_000) * 1000);
+    files.set(freshTemp, "可能仍在写的临时正文");
+    fileMtimeUs.set(freshTemp, now * 1000);
+
+    // 启动清理路径（cleanupExpiredDrafts 末尾）必须真的走到孤儿 temp 扫描：
+    // 去掉那句调用，超 TTL 的临时文件会留在盘上
+    await cleanupExpiredDrafts(now);
+
+    expect(files.has(oldTemp)).toBe(false);
+    expect(files.has(freshTemp)).toBe(true);
+  });
+
+  it("路径锁（#409 §4.3）：同 path 并发建 tab 只成功一次，抛错后锁释放", async () => {
+    const store = useWorkspace.getState();
+    const results = await Promise.all([
+      withPathLock("/w/lock.md", async () => store.openTabWithSnapshot(snapshotTab("/w/lock.md"))),
+      withPathLock("/w/lock.md", async () => store.openTabWithSnapshot(snapshotTab("/w/lock.md"))),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(useWorkspace.getState().openTabs.filter((t) => t.path === "/w/lock.md")).toHaveLength(1);
+
+    // 前一笔记抛错时锁也必须释放，否则该 path 的打开会永久挂住
+    await expect(
+      withPathLock("/w/boom.md", async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    await expect(
+      withPathLock("/w/boom.md", async () => "next"),
+    ).resolves.toBe("next");
+  });
+
+  it("合并分支走同一把 path 锁：在途建 tab 未释放前，applyRecovery 不会插进去改内容", async () => {
+    seedDraft("/w/serial.md", { content: "草稿里的内容" });
+    useWorkspace.setState({
+      openTabs: [{ ...snapshotTab("/w/serial.md", "编辑器里的内容"), dirty: false }],
+      activeTabPath: "/w/serial.md",
+    } as never);
+    const draft = {
+      draftId: draftFile("/w/serial.md"),
+      sessionId: "s1",
+      tabPath: "/w/serial.md",
+      isUntitled: false,
+      title: "serial.md",
+      content: "草稿里的内容",
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const holding = withPathLock("/w/serial.md", () => gate);
+
+    let settled = false;
+    const pending = applyRecovery([draft]).then((r) => {
+      settled = true;
+      return r;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 锁未释放：合并必须还在排队，不能先把草稿内容写进 tab
+    expect(settled).toBe(false);
+    expect(useWorkspace.getState().openTabs[0].content).toBe("编辑器里的内容");
+
+    release();
+    await holding;
+    const result = await pending;
+    expect(result.restored).toBe(0);
+    expect(result.restoredPaths).toEqual(["/w/serial.md"]);
+    const tabs = useWorkspace.getState().openTabs.filter((t) => t.path === "/w/serial.md");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].content).toBe("草稿里的内容");
+    expect(tabs[0].dirty).toBe(true);
+  });
+
+  it("applyRecovery 锁内读盘未完成时，并发建 tab 必须等锁释放（生产路径）", async () => {
+    seedDraft("/w/locked.md", { content: "草稿正文" });
+    let releaseRead!: () => void;
+    let readEntered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      readEntered = resolve;
+    });
+    readDocumentMock.mockImplementationOnce(async () => {
+      readEntered();
+      await gate;
+      return { content: "磁盘内容", stat: { mtimeUs: 5_000, size: 4 } };
+    });
+    const draft = {
+      draftId: draftFile("/w/locked.md"),
+      sessionId: "s1",
+      tabPath: "/w/locked.md",
+      isUntitled: false,
+      title: "locked.md",
+      content: "草稿正文",
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+
+    const recovering = applyRecovery([draft]);
+    await entered;
+
+    // 模拟并发 openFile：生产里 ensureTab 在同一把 path 锁内建 tab
+    const competing = withPathLock("/w/locked.md", async () =>
+      useWorkspace.getState().openTabWithSnapshot(snapshotTab("/w/locked.md", "并发内容")),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 恢复的临界区（读盘 → 建 tab）未结束：并发建 tab 不得插入
+    expect(useWorkspace.getState().openTabs).toHaveLength(0);
+
+    releaseRead();
+    const result = await recovering;
+    await expect(competing).resolves.toBe(false);
+
+    expect(result.restored).toBe(1);
+    const tabs = useWorkspace.getState().openTabs.filter((t) => t.path === "/w/locked.md");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].content).toBe("草稿正文");
+    expect(tabs[0].dirty).toBe(true);
+  });
+
+  it("恢复过程中关闭已建 tab：结束激活不指向已关闭的 tab", async () => {
+    const one = "/w/one.md";
+    const two = "/w/two.md";
+    seedDraft(one, { content: "一号草稿" });
+    seedDraft(two, { content: "二号草稿" });
+    const drafts = [one, two].map((path) => ({
+      draftId: draftFile(path),
+      sessionId: "s1",
+      tabPath: path,
+      isUntitled: false,
+      title: path.slice(path.lastIndexOf("/") + 1),
+      content: path === one ? "一号草稿" : "二号草稿",
+      pinned: false,
+      updatedAt: Date.now(),
+    }));
+    let releaseSecond!: () => void;
+    let secondRead!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      secondRead = resolve;
+    });
+    readDocumentMock.mockImplementation(async (path: string) => {
+      if (path === two) {
+        secondRead();
+        await gate;
+      }
+      return { content: "磁盘内容", stat: { mtimeUs: 5_000, size: 4 } };
+    });
+
+    const recovering = applyRecovery(drafts);
+    await entered;
+    // 第一个恢复 tab 已出现在标签栏，用户在恢复结束前把它关掉
+    expect(useWorkspace.getState().openTabs.map((t) => t.path)).toEqual([one]);
+    useWorkspace.getState().closeTab(one);
+    releaseSecond();
+
+    const result = await recovering;
+    expect(result.restored).toBe(2);
+    const state = useWorkspace.getState();
+    expect(state.openTabs.map((t) => t.path)).toEqual([two]);
+    // 不能激活已关闭的 one：否则 saveTab 找不到目标会静默 return
+    expect(state.activeTabPath).toBe(two);
+    expect(state.currentFile).toBe(two);
+    expect(state.currentContent).toBe("二号草稿");
+  });
+
+  it("applyRecovery 对同一已打开 path 走合并分支，不会建出重复 tab", async () => {
+    seedDraft("/w/dup.md", { content: "草稿正文" });
+    useWorkspace.setState({
+      openTabs: [{ ...snapshotTab("/w/dup.md", "旧内容"), dirty: false }],
+      activeTabPath: "/w/dup.md",
+    } as never);
+    const draft = {
+      draftId: draftFile("/w/dup.md"),
+      sessionId: "s1",
+      tabPath: "/w/dup.md",
+      isUntitled: false,
+      title: "dup.md",
+      content: "草稿正文",
+      pinned: false,
+      updatedAt: Date.now(),
+    };
+
+    const result = await applyRecovery([draft]);
+    expect(result.restored).toBe(0);
+    expect(result.restoredPaths).toEqual(["/w/dup.md"]);
+    const tabs = useWorkspace.getState().openTabs.filter((t) => t.path === "/w/dup.md");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].content).toBe("草稿正文");
+    expect(tabs[0].dirty).toBe(true);
+  });
+
+  it("归档带上上一会话的 tab 账（孤儿判定的证据来源）", async () => {
+    const tabs = [{ path: "/w/a.md", isUntitled: false, dirty: true, lastAccess: 1 }];
+    files.set(
+      SESSION,
+      JSON.stringify({
+        version: 1,
+        sessionId: "s-prev",
+        startedAt: 5,
+        cleanExit: false,
+        tabs,
+      }),
+    );
+
+    await beginSession(9_000);
+
+    const archived = JSON.parse(files.get("/appdata/recovery/main/crashed-5.json")!);
+    expect(archived.tabs).toEqual(tabs);
+  });
+});
+
+describe("#409 §8.7 隐私模式：不把正文写到磁盘", () => {
+  it("恢复其它窗口的 pinned 副本：不复制、不删源、不登记盘上副本", async () => {
+    const key = `${draftFile("/w/privacy.md").split("/").pop()!.replace(/\.json$/, "")}-foreign`;
+    const foreignFile = `/appdata/recovery/other/drafts/${key}.json`;
+    const foreignContent = JSON.stringify({
+      version: 1,
+      draftId: key,
+      sessionId: "s-other",
+      tabPath: "/w/privacy.md",
+      isUntitled: false,
+      title: "privacy.md",
+      content: "其它窗口的敏感正文",
+      pinned: true,
+      updatedAt: 1,
+    });
+    files.set(foreignFile, foreignContent);
+
+    setDraftWritesEnabled(false);
+    const drafts = await listDraftsForUi();
+    expect(drafts).toHaveLength(1);
+
+    expect(await applyRecovery(drafts)).toMatchObject({ restored: 1 });
+
+    // 当前窗口不得出现任何正文文件（收编会复制一份过来）
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
+    // 源文件原样保留（收编成功会把源删走）
+    expect(files.get(foreignFile)).toBe(foreignContent);
+    // 恢复出的 tab 没有可信副本：退出确认必须如实提示
+    expect(lastDraftWriteOk.get("/w/privacy.md")).toBe(false);
+  });
+
+  it("清理先等待在途写落定：放行后盘上无草稿", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        entered();
+        await gate;
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+
+    const writing = writeDraftNow({
+      path: "/w/inflight.md",
+      isUntitled: false,
+      content: "在途正文",
+    });
+    await enteredP;
+    // 写已越过隐私守卫、卡在 IO 上：现在开启隐私并清理
+    setDraftWritesEnabled(false);
+    const listedBeforePurge = listDirCalls;
+    let settled = false;
+    const purge = purgeWindowDrafts().then((result) => {
+      settled = true;
+      return result;
+    });
+    // 给清理足够的调度机会：若没有 drain，它会在放行前就枚举目录、删空返回
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(listDirCalls).toBe(listedBeforePurge);
+
+    release();
+    expect(await writing).toBe(true);
+    expect(await purge).toEqual({ deleted: 1, failed: 0, unknown: false });
+
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
+    expect(lastDraftWriteOk.get("/w/inflight.md")).not.toBe(true);
+  });
+
+  it("跨窗口收编也在写链里：在途复制未落定前清理不会返回", async () => {
+    const key = `${draftFile("/w/adopt.md").split("/").pop()!.replace(/\.json$/, "")}-foreign2`;
+    const foreignFile = `/appdata/recovery/other/drafts/${key}.json`;
+    files.set(
+      foreignFile,
+      JSON.stringify({
+        version: 1,
+        draftId: key,
+        sessionId: "s-other",
+        tabPath: "/w/adopt.md",
+        isUntitled: false,
+        title: "adopt.md",
+        content: "其它窗口的正文",
+        pinned: true,
+        updatedAt: 1,
+      }),
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        entered();
+        await gate;
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    const recovering = applyRecovery(await listDraftsForUi());
+    await enteredP;
+    setDraftWritesEnabled(false);
+    const listedBeforePurge = listDirCalls;
+    let settled = false;
+    const purge = purgeWindowDrafts().then((result) => {
+      settled = true;
+      return result;
+    });
+    // 在途复制未落定前不得开始枚举 / 删除：否则复制会在清理之后落盘
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    expect(listDirCalls).toBe(listedBeforePurge);
+
+    release();
+    await recovering;
+    expect((await purge).deleted).toBe(1);
+    // 收编复制出来、落在当前窗口的那份被清理掉；源文件因隐私已开启而保留
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
+    expect(files.has(foreignFile)).toBe(true);
+  });
+
+  it("部分删除失败：逐条告警、上报失败条数，已删成功的登记同步清掉", async () => {
+    __setNoticeSink(() => {});
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+    expect(
+      await writeDraftNow({ path: "/w/freed.md", isUntitled: false, content: "已删" }),
+    ).toBe(true);
+    expect(
+      await writeDraftNow({ path: "/w/locked.md", isUntitled: false, content: "锁定" }),
+    ).toBe(true);
+    expect(lastDraftWriteOk.get("/w/freed.md")).toBe(true);
+    expect(lastDraftWriteOk.get("/w/locked.md")).toBe(true);
+
+    const freedFile = draftFile("/w/freed.md");
+    const lockedFile = draftFile("/w/locked.md");
+    failDeleteOnlyPrefix = lockedFile;
+    setDraftWritesEnabled(false);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await purgeWindowDrafts()).toEqual({ deleted: 1, failed: 1, unknown: false });
+      expect(files.has(freedFile)).toBe(false);
+      expect(files.has(lockedFile)).toBe(true);
+      // 已删成功的登记必须清掉：否则退出确认会凭一条历史 true 放行
+      expect(lastDraftWriteOk.get("/w/freed.md")).not.toBe(true);
+      // 删不掉的保留登记：故障解除后保存仍能把它清掉
+      expect(lastDraftWriteOk.get("/w/locked.md")).toBe(true);
+      expect(
+        warn.mock.calls.some((args) => String(args[0]).includes("隐私清理")),
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+
+    failDeleteOnlyPrefix = null;
+    await clearDraft("/w/locked.md", { force: true });
+    expect(files.has(lockedFile)).toBe(false);
+  });
+
+  it("收编复制期间开启隐私：源文件保留，只清掉当前窗口副本", async () => {
+    const key = `${draftFile("/w/mid.md").split("/").pop()!.replace(/\.json$/, "")}-foreign3`;
+    const foreignFile = `/appdata/recovery/other/drafts/${key}.json`;
+    const foreignContent = JSON.stringify({
+      version: 1,
+      draftId: key,
+      sessionId: "s-other",
+      tabPath: "/w/mid.md",
+      isUntitled: false,
+      title: "mid.md",
+      content: "源正文",
+      pinned: true,
+      updatedAt: 1,
+    });
+    files.set(foreignFile, foreignContent);
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+        // 复制落盘的同时打开隐私开关：随后那次「删源文件」必须被拒绝
+        setDraftWritesEnabled(false);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+      readFile: async (path) => {
+        const value = files.get(path);
+        if (value === undefined) throw new Error("not found");
+        return value;
+      },
+    });
+
+    await applyRecovery(await listDraftsForUi());
+
+    expect(files.get(foreignFile)).toBe(foreignContent);
+    // 当前窗口那份复制由隐私清理删掉，盘上只剩源文件
+    expect((await purgeWindowDrafts()).deleted).toBe(1);
+    expect(files.get(foreignFile)).toBe(foreignContent);
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
+  });
+
+  it("清理期间关闭隐私：本次清理放弃，不删关闭后新写的草稿", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const enteredP = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        entered();
+        await gate;
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+
+    const inflight = writeDraftNow({
+      path: "/w/inflight.md",
+      isUntitled: false,
+      content: "在途正文",
+    });
+    await enteredP;
+    // 开启隐私：purge 卡在等待这条已越过守卫的在途写
+    setDraftWritesEnabled(false);
+    const listedBeforePurge = listDirCalls;
+    const purge = purgeWindowDrafts();
+    // 让 purge 先跑起来、进入 drain 等待：随后关闭隐私必须能被「drain 之后」的复核看到
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // 清理尚未结束，用户关闭隐私；随后新写的草稿不能被这次清理带走
+    setDraftWritesEnabled(true);
+    release();
+    expect(await inflight).toBe(true);
+    expect(
+      await writeDraftNow({ path: "/w/after.md", isUntitled: false, content: "关闭后新写" }),
+    ).toBe(true);
+
+    expect(await purge).toEqual({ deleted: 0, failed: 0, unknown: false });
+    // drain 之后就应该发现通道已打开并放弃：不得再枚举目录
+    expect(listDirCalls).toBe(listedBeforePurge);
+    expect(files.has(draftFile("/w/after.md"))).toBe(true);
+    expect(files.has(draftFile("/w/inflight.md"))).toBe(true);
+    // 放弃清理时不得清登记 / 改配额：新副本仍按「有副本」记账
+    expect(lastDraftWriteOk.get("/w/after.md")).toBe(true);
+  });
+
+  it("删除过程中关闭隐私：立即中止，已删副本清登记、剩余副本保留", async () => {
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+    expect(await writeDraftNow({ path: "/w/one.md", isUntitled: false, content: "一" })).toBe(true);
+    expect(await writeDraftNow({ path: "/w/two.md", isUntitled: false, content: "二" })).toBe(true);
+    const oneFile = draftFile("/w/one.md");
+    const twoFile = draftFile("/w/two.md");
+    setDraftWritesEnabled(false);
+    let deletes = 0;
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async () => {
+        throw new Error("unused");
+      },
+      writeTextFile: async () => undefined,
+      listDir: async (path) =>
+        path.endsWith("/drafts")
+          ? [...files.keys()]
+              .filter((key) => key.startsWith(`${DRAFTS}/`))
+              .map((key) => ({ name: key.slice(DRAFTS.length + 1), isDir: false, size: 1 }))
+          : [],
+      deletePath: async (path) => {
+        files.delete(path);
+        deletes += 1;
+        // 第一份删完后用户关闭隐私：剩下的副本不能再删
+        if (deletes === 1) setDraftWritesEnabled(true);
+      },
+    });
+
+    expect(await purgeWindowDrafts()).toEqual({ deleted: 1, failed: 0, unknown: false });
+    const remaining = [oneFile, twoFile].filter((file) => files.has(file));
+    expect(remaining).toHaveLength(1);
+    const keptPath = remaining[0] === oneFile ? "/w/one.md" : "/w/two.md";
+    const deletedPath = keptPath === "/w/one.md" ? "/w/two.md" : "/w/one.md";
+    // 已删副本的登记同步清掉；未删副本仍按「有副本」记账
+    expect(lastDraftWriteOk.get(deletedPath)).not.toBe(true);
+    expect(lastDraftWriteOk.get(keptPath)).toBe(true);
+  });
+
+  it("删除在途时关闭隐私并写同名副本：新正文不被在途删除带走", async () => {
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+    expect(
+      await writeDraftNow({ path: "/w/race.md", isUntitled: false, content: "旧正文" }),
+    ).toBe(true);
+    const raceFile = draftFile("/w/race.md");
+    setDraftWritesEnabled(false);
+    let lateWrite: Promise<boolean> | null = null;
+    let writeDone = false;
+    let writeCompletedBeforeDelete = true;
+    let recoveryListCalls = 0;
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async () => {
+        throw new Error("unused");
+      },
+      writeTextFile: async () => undefined,
+      listDir: async (path) => {
+        recoveryListCalls += 1;
+        return path.endsWith("/drafts")
+          ? [...files.keys()]
+              .filter((key) => key.startsWith(`${DRAFTS}/`))
+              .map((key) => ({ name: key.slice(DRAFTS.length + 1), isDir: false, size: 1 }))
+          : [];
+      },
+      deletePath: async (path) => {
+        // 删除在途时打开草稿通道并写同名副本：写盘必须等这次删除落定后再落笔
+        setDraftWritesEnabled(true);
+        lateWrite = writeDraftNow({ path: "/w/race.md", isUntitled: false, content: "新正文" });
+        void lateWrite.then(
+          () => {
+            writeDone = true;
+          },
+          () => {
+            writeDone = true;
+          },
+        );
+        // 只让出一个宏任务：等待期间的写只经过微任务，有屏障时不可能已经完成
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        writeCompletedBeforeDelete = writeDone;
+        files.delete(path);
+      },
+    });
+
+    expect(await purgeWindowDrafts()).toEqual({ deleted: 1, failed: 0, unknown: false });
+    expect(writeCompletedBeforeDelete).toBe(false);
+    // 末次删除后也要复核：中止时不进入配额重算（只发生一次枚举）
+    expect(recoveryListCalls).toBe(1);
+    expect(lateWrite).not.toBeNull();
+    expect(await lateWrite!).toBe(true);
+    // 新内容落在删除之后：同名文件被重建，不能丢
+    expect(files.get(raceFile)).toContain("新正文");
+    expect(lastDraftWriteOk.get("/w/race.md")).toBe(true);
+  });
+
+  it("删除在途时关闭隐私并重写未命名副本：键登记不丢，保存仍能清掉", async () => {
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+    expect(await writeDraftNow({ path: "untitled-1", isUntitled: true, content: "旧正文" })).toBe(
+      true,
+    );
+    const draftPath = [...files.keys()].find((key) => key.startsWith(`${DRAFTS}/`))!;
+    setDraftWritesEnabled(false);
+    let lateWrite: Promise<boolean> | null = null;
+    __setRecoveryIo({
+      appDataDir: async () => "/appdata",
+      readTextFile: async () => {
+        throw new Error("unused");
+      },
+      writeTextFile: async () => undefined,
+      listDir: async (path) =>
+        path.endsWith("/drafts")
+          ? [...files.keys()]
+              .filter((key) => key.startsWith(`${DRAFTS}/`))
+              .map((key) => ({ name: key.slice(DRAFTS.length + 1), isDir: false, size: 1 }))
+          : [],
+      deletePath: async (path) => {
+        setDraftWritesEnabled(true);
+        lateWrite = writeDraftNow({ path: "untitled-1", isUntitled: true, content: "新正文" });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        files.delete(path);
+      },
+    });
+
+    expect(await purgeWindowDrafts()).toEqual({ deleted: 1, failed: 0, unknown: false });
+    expect(lateWrite).not.toBeNull();
+    expect(await lateWrite!).toBe(true);
+    // 新内容必须写回同一份未命名副本（键被重新登记），而不是另起新键
+    expect(JSON.parse(files.get(draftPath)!).content).toBe("新正文");
+
+    // 保存成功必须能清掉它；键丢失时会按 base 键删错文件、留下孤儿副本
+    await clearDraft("untitled-1", { force: true });
+    expect(files.has(draftPath)).toBe(false);
+  });
+
+  it("枚举失败：报告 unknown，不谎称已清空", async () => {
+    __setRecoveryIo({
+      appDataDir: async () => {
+        throw new Error("EACCES: appdata 不可读");
+      },
+      readTextFile: async () => {
+        throw new Error("not found");
+      },
+      writeTextFile: async () => undefined,
+      listDir: async () => [],
+      deletePath: async () => undefined,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setDraftWritesEnabled(false);
+    try {
+      expect(await purgeWindowDrafts()).toEqual({ deleted: 0, failed: 0, unknown: true });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("清理后重新核算配额：饱和态解除，通道恢复后新文档首次写盘成功", async () => {
+    __setDraftTotalBytes(1_024);
+    seedDraft("/w/big.md", { content: "x".repeat(2_000) });
+    await enforceDraftQuota();
+    expect(__draftQuotaSaturated()).toBe(true);
+
+    setDraftWritesEnabled(false);
+    expect((await purgeWindowDrafts()).deleted).toBe(1);
+    // 目录刚被清空：不能继续沿用旧的饱和态拒绝新文档
+    expect(__draftQuotaSaturated()).toBe(false);
+
+    __setJournalIo({
+      appDataDir: async () => "/appdata",
+      writeTextFile: async (path, content) => {
+        files.set(path, content);
+      },
+      removeFile: async (path) => {
+        files.delete(path);
+      },
+    });
+    setDraftWritesEnabled(true);
+    expect(
+      await writeDraftNow({ path: "/w/new.md", isUntitled: false, content: "新正文" }),
+    ).toBe(true);
+  });
+
+  it("退出确认：全部 dirty tab 计为无副本，正文一个字节都没落盘", async () => {
+    __setNoticeSink(() => {});
+    useWorkspace.setState({
+      openTabs: [
+        { path: "/w/a.md", content: "A", dirty: true, isUntitled: false },
+        { path: "/w/b.md", content: "B", dirty: true, isUntitled: false },
+      ],
+      activeTabPath: "/w/a.md",
+    } as never);
+    setDraftWritesEnabled(false);
+
+    await flushAllDrafts({ durability: "sync" });
+
+    expect(journalHealth).toBe("degraded");
+    expect(countDraftlessTabs(["/w/a.md", "/w/b.md"])).toBe(2);
+    expect([...files.keys()].filter((k) => k.startsWith(`${DRAFTS}/`))).toHaveLength(0);
   });
 });
 
@@ -1606,6 +2752,53 @@ describe("#409 旧 crashed 归档回收", () => {
       expect(readRecoveryFileMock).toHaveBeenCalled();
       expect(readTextFileMock).not.toHaveBeenCalled();
     } finally {
+      __setRecoveryIo(null);
+    }
+  });
+
+  it("默认 IO：孤儿 temp 扫描 / 隐私清理要求 includeTemps=true，普通草稿枚举为 false", async () => {
+    const tempName = ".old.json.tmp.123";
+    const tempFile = `${DRAFTS}/${tempName}`;
+    listDirFilesMock.mockResolvedValue([]);
+    __setRecoveryIo(null);
+    try {
+      // 普通草稿枚举：临时文件必须被过滤，否则会被当成草稿解析
+      await listDrafts();
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, false);
+
+      // 孤儿 temp 扫描：显式要求列出临时文件，并按 mtime 删掉超 TTL 的
+      listDirFilesMock.mockClear();
+      deletePathMock.mockClear();
+      listDirFilesMock.mockImplementation(async (dir: string) =>
+        dir === DRAFTS
+          ? [
+              {
+                name: tempName,
+                isDir: false,
+                size: 4,
+                mtimeUs: (NOW - DRAFT_TTL_MS - 1_000) * 1000,
+              },
+            ]
+          : [],
+      );
+      await expect(cleanupOrphanTemps(NOW)).resolves.toBe(1);
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, true);
+      expect(deletePathMock).toHaveBeenCalledWith(tempFile);
+
+      // 隐私清理：临时文件里同样是正文，必须一并列出并删除
+      listDirFilesMock.mockClear();
+      deletePathMock.mockClear();
+      setDraftWritesEnabled(false);
+      listDirFilesMock.mockImplementation(async (dir: string) =>
+        dir === DRAFTS
+          ? [{ name: tempName, isDir: false, size: 4, mtimeUs: NOW * 1000 }]
+          : [],
+      );
+      await purgeWindowDrafts();
+      expect(listDirFilesMock).toHaveBeenCalledWith(DRAFTS, true);
+      expect(deletePathMock).toHaveBeenCalledWith(tempFile);
+    } finally {
+      setDraftWritesEnabled(true);
       __setRecoveryIo(null);
     }
   });

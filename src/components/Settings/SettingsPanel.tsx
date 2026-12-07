@@ -10,7 +10,7 @@ import { RecoveryPanel } from "../Recovery/RecoveryPanel";
 import {
   applyRecovery,
   discardDrafts,
-  listDrafts,
+  listDraftsForUi,
   markDraftsHandled,
   type RecoverableDraft,
 } from "../../lib/session-recovery";
@@ -28,12 +28,14 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const typewriterMode = useSettings((s) => s.typewriterMode);
   const autoPair = useSettings((s) => s.autoPair);
   const spellcheck = useSettings((s) => s.spellcheck);
+  const privacyNoDraftOnDisk = useSettings((s) => s.privacyNoDraftOnDisk);
   const setFormulaAutoNumber = useSettings((s) => s.setFormulaAutoNumber);
   const setCodeBlockTheme = useSettings((s) => s.setCodeBlockTheme);
   const setFocusMode = useSettings((s) => s.setFocusMode);
   const setTypewriterMode = useSettings((s) => s.setTypewriterMode);
   const setAutoPair = useSettings((s) => s.setAutoPair);
   const setSpellcheck = useSettings((s) => s.setSpellcheck);
+  const setPrivacyNoDraftOnDisk = useSettings((s) => s.setPrivacyNoDraftOnDisk);
   const reset = useSettings((s) => s.reset);
 
   // 恢复面板：打开时才读盘（正常情况下 recovery/ 目录可能还不存在）
@@ -124,6 +126,21 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             />
           </label>
 
+          <label className="settings-row">
+            <div className="settings-label">
+              <span className="settings-name">隐私模式：不把正文写到磁盘</span>
+              <span className="settings-desc">
+                关闭崩溃恢复副本；开启时会清掉本窗口已保留的副本，崩溃后未保存内容无法找回
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              className="settings-toggle"
+              checked={privacyNoDraftOnDisk}
+              onChange={(e) => setPrivacyNoDraftOnDisk(e.target.checked)}
+            />
+          </label>
+
           <div className="settings-row settings-row-select">
             <div className="settings-label">
               <span className="settings-name">代码块语法高亮主题</span>
@@ -151,7 +168,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             </div>
             <button
               onClick={async () => {
-                setRecoveryDrafts(await listDrafts());
+                setRecoveryDrafts(await listDraftsForUi());
                 setRecoveryOpen(true);
               }}
             >
@@ -174,7 +191,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             onDiscard={async (selected) => {
               await discardDrafts(selected);
               await markDraftsHandled(selected);
-              setRecoveryDrafts(await listDrafts());
+              setRecoveryDrafts(await listDraftsForUi());
             }}
           />
         )}

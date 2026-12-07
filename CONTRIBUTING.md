@@ -461,6 +461,13 @@ gh workflow run benchmark-prod.yml -f profile=quick -f update_baseline=true   # 
 
 也可在 Actions → **Benchmark (prod build)** → Run workflow 里点选。
 
+**核对入口（#453）**：prod 三段 job 的 check 名带 `-prod` 后缀——`benchmark-prod` /
+`retest-prod` / `retest2-prod`，与 dev 通道的 `benchmark` / `retest` / `retest2` 不重名。
+手动 dispatch 落在 PR head SHA 上时，`gh pr checks <PR>` 会**分别列出两套**，prod 的
+failure 不会再被 dev 的 `retest2 skipping` 遮蔽。判定结论仍以 prod run 本身为准：
+`gh run list --workflow=benchmark-prod.yml` 定位 run，`gh run view <RUN_ID>` 看 Job Summary
+里的「判定覆盖：N/M」——`gh pr checks` 只给通过/失败，不给覆盖行。
+
 > ⚠️ **前提（分两阶段）**：
 > 1. **工作流尚未合入 `main` 时**：无法通过 `workflow_dispatch` 触发——**即使显式传 `--ref <branch>` 同样返回 `HTTP 404: workflow not found on the default branch`**（GitHub 的 dispatch API 要求工作流文件先存在于默认分支），必须先将该工作流合入 `main`；
 > 2. **合入 `main` 之后**：若需在特性分支上试跑分支代码或工作流修改，再使用 `gh workflow run benchmark-prod.yml --ref <branch>`（且该 ref 里包含该工作流文件）。

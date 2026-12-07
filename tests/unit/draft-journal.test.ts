@@ -39,7 +39,9 @@ import {
   __setDraftTotalBytes,
   __setJournalIo,
   __setNoticeSink,
+  adoptDraft,
   clearDraft,
+  keepDraftOnClose,
   currentSessionId,
   draftFileKey,
   __draftQuotaSaturated,
@@ -83,6 +85,31 @@ function tab(path: string, extra: Partial<OpenTab> = {}): OpenTab {
 
 const DRAFT_DIR = "/appdata/recovery/main/drafts";
 
+/** 同一份内存文件表上的 journal IO（重装一次 = 模拟一次进程重启，内存态清零） */
+function makeIo() {
+  return {
+    writeTextFile: async (
+      path: string,
+      content: string,
+      options?: { durability?: "sync" | "none"; createParents?: boolean },
+    ) => {
+      if (failWrite) throw new Error("disk full");
+      files.set(path, content);
+      writes.push({ path, options });
+    },
+    appDataDir: async () => "/appdata",
+    removeFile: async (path: string) => {
+      if (failRemove) throw new Error("EBUSY: 副本被占用");
+      files.delete(path);
+    },
+    readFile: async (path: string) => {
+      const value = files.get(path);
+      if (value === undefined) throw new Error("not found");
+      return value;
+    },
+  };
+}
+
 beforeEach(() => {
   files.clear();
   writes.length = 0;
@@ -91,18 +118,7 @@ beforeEach(() => {
   vi.mocked(writeTextFile).mockClear();
   __resetSession("main");
   __resetJournalHealth();
-  __setJournalIo({
-    writeTextFile: async (path, content, options) => {
-      if (failWrite) throw new Error("disk full");
-      files.set(path, content);
-      writes.push({ path, options });
-    },
-    appDataDir: async () => "/appdata",
-    removeFile: async (path) => {
-      if (failRemove) throw new Error("EBUSY: 副本被占用");
-      files.delete(path);
-    },
-  });
+  __setJournalIo(makeIo());
   useWorkspace.setState({ openTabs: [], activeTabPath: null } as never);
 });
 
@@ -893,5 +909,231 @@ describe("#409 配额：单条 10MB 上限 + 总量 32MB 淘汰", () => {
       await writeDraftNow({ path: "/w/restored.md", isUntitled: false, content: "继续编辑" }),
     ).toBe(false);
     expect(lastDraftWriteOutcome.get("/w/restored.md")).toBe("quota");
+  });
+});
+
+describe("#409 关闭保留副本（pinned close-keep-draft）", () => {
+  it("keepDraftOnClose 写出 pinned:true 的副本，并同步落盘", async () => {
+    expect(
+      await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" }),
+    ).toBe(true);
+
+    const file = `${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`;
+    const draft = JSON.parse(files.get(file)!);
+    expect(draft.pinned).toBe(true);
+    expect(draft.content).toBe("留一份");
+    expect(writes.at(-1)?.options?.durability).toBe("sync");
+  });
+
+  it("在途的普通防抖写不会覆盖关闭时的 pinned 写（按 path 串行）", async () => {
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstCall = true;
+    const baseIo = makeIo();
+    __setJournalIo({
+      ...baseIo,
+      writeTextFile: async (path, content, options) => {
+        // 第一次普通写卡住：模拟 1.2s 防抖写已在途
+        if (firstCall) {
+          firstCall = false;
+          await gate;
+        }
+        files.set(path, content);
+        writes.push({ path, options });
+      },
+    });
+
+    const plain = writeDraftNow({ path: "/w/a.md", isUntitled: false, content: "旧内容" });
+    // 关闭并保留：必须等前一次写完成后再写 pinned，否则完成顺序可能反过来
+    const pinnedWrite = keepDraftOnClose({
+      path: "/w/a.md",
+      isUntitled: false,
+      content: "关闭时内容",
+    });
+    releaseFirst();
+    await Promise.all([plain, pinnedWrite]);
+
+    const draft = JSON.parse(files.get(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)!);
+    expect(draft.pinned).toBe(true);
+    expect(draft.content).toBe("关闭时内容");
+  });
+
+  it("保留 untitled-1 后新 tab 复用同一路径：不覆盖那份副本，也不继承 pinned", async () => {
+    await keepDraftOnClose({ path: "untitled-1", isUntitled: true, content: "用户保留的旧内容" });
+    const all = () => [...files.keys()].filter((k) => k.startsWith(`${DRAFT_DIR}/`));
+    expect(all()).toHaveLength(1);
+    const keptFile = all()[0];
+    expect(JSON.parse(files.get(keptFile)!)).toMatchObject({
+      pinned: true,
+      content: "用户保留的旧内容",
+    });
+
+    // 新建 tab 复用 untitled-1，触发普通草稿写
+    expect(await writeDraftNow({ path: "untitled-1", isUntitled: true, content: "新草稿内容" })).toBe(
+      true,
+    );
+
+    // 旧副本原样保留（内容与 pinned 都不变）
+    expect(JSON.parse(files.get(keptFile)!)).toMatchObject({
+      pinned: true,
+      content: "用户保留的旧内容",
+    });
+    // 新文档写到另一个文件，且不是 pinned
+    const after = all();
+    expect(after).toHaveLength(2);
+    const freshFile = after.find((k) => k !== keptFile)!;
+    expect(JSON.parse(files.get(freshFile)!)).toMatchObject({
+      pinned: false,
+      content: "新草稿内容",
+    });
+  });
+
+  it("恢复出的保留副本被「丢弃关闭」后，复用同一 untitled 路径不会覆写它", async () => {
+    await keepDraftOnClose({ path: "untitled-1", isUntitled: true, content: "用户保留的旧内容" });
+    const all = () => [...files.keys()].filter((k) => k.startsWith(`${DRAFT_DIR}/`));
+    const keptFile = all()[0];
+    const keptId = keptFile.split("/").pop()!.replace(/\.json$/, "");
+
+    // 模拟恢复：把这份副本绑定到同一路径（与 applyRecovery 一致）
+    await adoptDraft("untitled-1", keptId, { pinned: true });
+
+    // 用户对该恢复出的 tab 选「丢弃关闭」：store 走非 force 的 clearDraft
+    await clearDraft("untitled-1", { releaseOnKeep: true });
+    expect(files.has(keptFile)).toBe(true);
+
+    // 新建 tab 复用 untitled-1 并写入
+    expect(await writeDraftNow({ path: "untitled-1", isUntitled: true, content: "新文档的内容" })).toBe(
+      true,
+    );
+
+    // 旧副本内容与 pinned 不变，新内容写在新键上
+    expect(JSON.parse(files.get(keptFile)!)).toMatchObject({
+      pinned: true,
+      content: "用户保留的旧内容",
+    });
+    expect(all()).toHaveLength(2);
+    const freshFile = all().find((k) => k !== keptFile)!;
+    expect(JSON.parse(files.get(freshFile)!)).toMatchObject({
+      pinned: false,
+      content: "新文档的内容",
+    });
+  });
+
+  it("重启后复用 untitled-2 也不会覆盖上一会话保留的副本", async () => {
+    await keepDraftOnClose({ path: "untitled-2", isUntitled: true, content: "上一会话保留" });
+    const keptFile = [...files.keys()].find((k) => k.startsWith(`${DRAFT_DIR}/`))!;
+
+    // 模拟重启：内存键映射与 pinned 追踪全部清零
+    __setJournalIo(makeIo());
+    expect(await writeDraftNow({ path: "untitled-2", isUntitled: true, content: "重启后的新草稿" })).toBe(
+      true,
+    );
+
+    expect(JSON.parse(files.get(keptFile)!)).toMatchObject({
+      pinned: true,
+      content: "上一会话保留",
+    });
+    const drafts = [...files.keys()].filter((k) => k.startsWith(`${DRAFT_DIR}/`));
+    expect(drafts).toHaveLength(2);
+    const freshFile = drafts.find((k) => k !== keptFile)!;
+    expect(JSON.parse(files.get(freshFile)!).pinned).toBe(false);
+  });
+
+  it("链忙 + 有待触发定时器：clearDraft 之后副本不会复活", async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let firstCall = true;
+    const baseIo = makeIo();
+    __setJournalIo({
+      ...baseIo,
+      writeTextFile: async (path, content, options) => {
+        if (firstCall) {
+          firstCall = false;
+          await gate;
+        }
+        files.set(path, content);
+        writes.push({ path, options });
+      },
+    });
+
+    // 在途写占住写链
+    const inflight = writeDraftNow({ path: "/w/a.md", isUntitled: false, content: "在途内容" });
+    // 关闭前发布器又排了一次防抖写
+    scheduleDraft({ path: "/w/a.md", isUntitled: false, content: "关闭前最后内容" });
+    // 丢弃：取消防抖必须同步发生，不能等写链空出来
+    const cleared = clearDraft("/w/a.md");
+    await vi.advanceTimersByTimeAsync(1_500);
+    release();
+    await Promise.all([inflight, cleared]);
+    // 把可能被排在链尾的定时器写也跑完：正确实现里它应已被同步取消，根本不该入链
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(files.has(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)).toBe(false);
+  });
+
+  it("保留后的副本仍能被保存成功清掉（force：内容已落盘，副本只剩旧内容）", async () => {
+    await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" });
+    const file = `${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`;
+    expect(files.has(file)).toBe(true);
+
+    await clearDraft("/w/a.md", { force: true });
+    expect(files.has(file)).toBe(false);
+  });
+
+  it("显式保留的副本不会被「正常退出清已保存草稿」顺手删掉", async () => {
+    await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" });
+    const file = `${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`;
+
+    // 重开该文件但没编辑 → 关闭窗口时 markCleanExit 会按「已保存 tab」清草稿
+    await clearDraft("/w/a.md");
+
+    expect(files.has(file)).toBe(true);
+    expect(JSON.parse(files.get(file)!).pinned).toBe(true);
+  });
+
+  it("重开同一文件继续编辑：普通写盘不会把 pinned 降级回 false", async () => {
+    await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" });
+
+    // 模拟重启后重开该文件编辑：内存里的 pinned 追踪已清零，只能从盘上读回
+    __setJournalIo(makeIo());
+    expect(await writeDraftNow({ path: "/w/a.md", isUntitled: false, content: "又改了" })).toBe(true);
+
+    const draft = JSON.parse(files.get(`${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`)!);
+    expect(draft.pinned).toBe(true);
+    expect(draft.content).toBe("又改了");
+  });
+
+  it("未命名 tab 的草稿标题是「未命名 N」（与标签栏同一口径）", async () => {
+    expect(
+      await writeDraftNow({ path: "untitled-3", isUntitled: true, content: "草稿" }),
+    ).toBe(true);
+
+    // 未命名 tab 的键带随机后缀（与 path 解耦），按目录里唯一那份读取
+    const file = [...files.keys()].find(
+      (k) => k.startsWith(`${DRAFT_DIR}/`) && k.endsWith(".json"),
+    )!;
+    expect(JSON.parse(files.get(file)!).title).toBe("未命名 3");
+  });
+
+  it("保留会取消该 path 的防抖写，避免 1.2s 后把 pinned 覆盖回 false", async () => {
+    vi.useFakeTimers();
+    scheduleDraft({ path: "/w/a.md", isUntitled: false, content: "旧的待写内容" });
+    expect(
+      await keepDraftOnClose({ path: "/w/a.md", isUntitled: false, content: "留一份" }),
+    ).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(DRAFT_DEBOUNCE_MS + 10);
+
+    const file = `${DRAFT_DIR}/${draftFileKey("/w/a.md")}.json`;
+    const draft = JSON.parse(files.get(file)!);
+    expect(draft.pinned).toBe(true);
+    expect(draft.content).toBe("留一份");
   });
 });

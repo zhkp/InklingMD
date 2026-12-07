@@ -3,9 +3,12 @@
 // 与草稿正文分开存：光标变化时只写一份很小的 `recovery/<label>/cursor.json`，
 // 不重刷整篇文档。5s 节流 + 失焦 / 页面隐藏 / 退出时立即落盘。
 //
-// 实现偏差（需在 PR 描述里声明）：设计把光标放在 `session.tabs`，
-// 本片用独立的 `cursor.json`；`session.tabs` 元数据（tabOrder / isDirty / draftId 等）
-// 与依赖它的孤儿判定都**未实现**，留给后续片。
+// 实现偏差（已在 #409 PR 描述登记）：设计把光标放在 `session.tabs`，这里用独立的
+// `cursor.json`；会话账（tabOrder / isDirty / docId / lastAccess）与依赖它的孤儿判定
+// 见 `session-tabs.ts` / `session-recovery.ts` 的 `cleanupExpiredDrafts`。
+//
+// 清理点：正常退出清「已保存 tab」的条目（`clearCursorCheckpoints`），关闭 / 重载
+// 单个 tab 时由 store 同步撤掉该 path 的条目，避免反复开关文档留下死条目。
 
 import { isTauri } from "@tauri-apps/api/core";
 import { currentWindowLabel, ensureWindowLabel } from "./draft-journal";
@@ -186,6 +189,45 @@ async function doFlush(durability: "sync" | "none"): Promise<boolean> {
     // 写/读失败：状态放回队列（等待期间的新值优先），并安排一次自动重试
     pending = new Map([...batch, ...pending]);
     armRetry();
+    return false;
+  }
+}
+
+/**
+ * 正常退出清理（#409 项 6）：删掉这些 tab 的 checkpoint。
+ *
+ * 这些 tab 的内容都已落盘，下次打开是「新读一遍文件」，旧光标位置没有恢复价值；
+ * 留着只会让 `cursor.json` 无限增长。仍需恢复的（dirty）tab 由调用方排除在外。
+ *
+ * 与 `flushCursorCheckpoint` 共用同一条链：否则并发 flush 会基于旧表把刚删的条目写回来。
+ * 读失败（`ok=false`，文件可能存在只是这次没读到）时不写，避免按空表覆盖别人的记录。
+ */
+export function clearCursorCheckpoints(paths: readonly string[]): Promise<boolean> {
+  if (!isTauri() || paths.length === 0) return Promise.resolve(true);
+  const result = flushChain.then(() => doClear(paths));
+  flushChain = result.catch(() => true as unknown as boolean);
+  return result;
+}
+
+async function doClear(paths: readonly string[]): Promise<boolean> {
+  const drop = new Set(paths);
+  // 待写队列里同一 path 的快照也要丢掉：否则下一次 flush 会把刚删的 checkpoint 写回来
+  for (const path of drop) pending.delete(path);
+  try {
+    const { ok, file } = await readFile();
+    if (!ok) return false;
+    let changed = false;
+    for (const path of drop) {
+      if (Object.prototype.hasOwnProperty.call(file.tabs, path)) {
+        delete file.tabs[path];
+        changed = true;
+      }
+    }
+    if (!changed) return true;
+    await io.writeTextFile(await cursorPath(), JSON.stringify(file), "sync");
+    return true;
+  } catch {
+    // 删不掉就留着：checkpoint 只是体验优化，不能因此阻断退出
     return false;
   }
 }

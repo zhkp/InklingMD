@@ -17,7 +17,7 @@ import { LinkDialog } from "./components/Editor/LinkDialog";
 import { EditorTopbar } from "./components/Topbar/EditorTopbar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
-import { useSettings } from "./store/settings";
+import { initPrivacyMode, useSettings } from "./store/settings";
 import { useAutoSave } from "./lib/useAutoSave";
 import { useFileWatcher } from "./lib/useFileWatcher";
 import { useWorkspaceDirWatcher } from "./lib/workspaceDirWatcher";
@@ -27,6 +27,7 @@ import { resolveModalAction, type ModalId } from "./lib/modals";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
+import { useSessionTabsSync } from "./lib/useSessionTabsSync";
 import { useCursorCheckpoint } from "./lib/useCursorCheckpoint";
 import { type EditorOutlineSnapshot } from "./lib/outline";
 import { useOutline } from "./store/outline";
@@ -133,6 +134,11 @@ function App() {
     }
   }, [mainSourceMode]);
 
+  // 隐私模式（#409 §8.7）：按持久化设置初始化草稿通道，开启时清掉本窗口旧副本
+  useEffect(() => {
+    void initPrivacyMode();
+  }, []);
+
   // Ctrl/Cmd + 滚轮缩放文档：拦截浏览器原生页面缩放，改用应用内 zoom
   // 性能关键：仅在 Ctrl/Cmd 按下时才挂载 passive:false 监听器，
   // 普通滚动时无任何 wheel 监听器，让浏览器走合成线程快速滚动路径。
@@ -150,6 +156,8 @@ function App() {
   useStartupFile();
   // 上次未正常退出时提示恢复草稿（#365 / #378）
   useStartupRecovery();
+  // 会话 tab 元数据（tabOrder / isDirty / docId / lastAccess）落进 session.json（#409 项 4）
+  useSessionTabsSync();
   // 失焦 / 页面隐藏时把光标 checkpoint 落盘（#378）
   useCursorCheckpoint();
   useExitHandler();

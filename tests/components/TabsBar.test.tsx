@@ -5,12 +5,22 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+
+// 关闭决策（弹窗 + 可选保留副本）在 close-tab.ts 里单测；这里只验接线
+const { closeTabWithConfirmMock } = vi.hoisted(() => ({
+  closeTabWithConfirmMock: vi.fn(async () => true),
+}));
+vi.mock("../../src/lib/close-tab", () => ({
+  closeTabWithConfirm: closeTabWithConfirmMock,
+}));
+
 import { TabsBar } from "../../src/components/Tabs/TabsBar";
 import { useWorkspace, type OpenTab } from "../../src/store/workspace";
 
 function makeTab(overrides: Partial<OpenTab> = {}): OpenTab {
   return {
     path: "/test.md",
+    docId: "doc-test",
     content: "",
     cursorPos: null,
     scrollTop: 0,
@@ -142,43 +152,31 @@ describe("TabsBar", () => {
     expect(switchTab).toHaveBeenCalledWith("/b.md");
   });
 
-  it("关闭已保存 tab 直接调用 closeTab", () => {
-    const closeTab = vi.fn();
+  it("关闭已保存 tab 也走统一入口", async () => {
+    closeTabWithConfirmMock.mockClear();
     useWorkspace.setState({
       openTabs: [makeTab({ path: "/test.md", dirty: false })],
       activeTabPath: "/test.md",
-      closeTab,
     });
     render(<TabsBar />);
-    fireEvent.click(screen.getByTitle("关闭"));
-    expect(closeTab).toHaveBeenCalledWith("/test.md");
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("关闭"));
+    });
+    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md", "doc-test");
   });
 
-  it("关闭未保存 tab 弹确认，取消则不关闭", () => {
-    const closeTab = vi.fn();
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+  it("关闭未保存 tab 时决策返回「取消」→ tab 仍在", async () => {
+    closeTabWithConfirmMock.mockClear().mockResolvedValueOnce(false);
     useWorkspace.setState({
       openTabs: [makeTab({ path: "/test.md", dirty: true })],
       activeTabPath: "/test.md",
-      closeTab,
     });
     render(<TabsBar />);
-    fireEvent.click(screen.getByTitle("关闭"));
-    expect(confirmSpy).toHaveBeenCalled();
-    expect(closeTab).not.toHaveBeenCalled();
-  });
-
-  it("关闭未保存 tab 确认后关闭", async () => {
-    const closeTab = vi.fn();
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    useWorkspace.setState({
-      openTabs: [makeTab({ path: "/test.md", dirty: true })],
-      activeTabPath: "/test.md",
-      closeTab,
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("关闭"));
     });
-    render(<TabsBar />);
-    await fireEvent.click(screen.getByTitle("关闭"));
-    expect(closeTab).toHaveBeenCalledWith("/test.md");
+    expect(closeTabWithConfirmMock).toHaveBeenCalledWith("/test.md", "doc-test");
+    expect(useWorkspace.getState().openTabs).toHaveLength(1);
   });
 
   it("滚轮按 deltaMode 归一化后横向滚动 tab 条", () => {

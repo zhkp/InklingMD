@@ -6,7 +6,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { RecoveryPanel } from "../../src/components/Recovery/RecoveryPanel";
 import type { RecoverableDraft } from "../../src/lib/session-recovery";
 
-function draft(tabPath: string, content: string, updatedAt = Date.now()): RecoverableDraft {
+function draft(
+  tabPath: string,
+  content: string,
+  updatedAt = Date.now(),
+  pinned = false,
+): RecoverableDraft {
   return {
     draftId: tabPath,
     sessionId: "s1",
@@ -14,7 +19,7 @@ function draft(tabPath: string, content: string, updatedAt = Date.now()): Recove
     isUntitled: false,
     title: tabPath.split("/").pop() ?? tabPath,
     content,
-    pinned: false,
+    pinned,
     updatedAt,
   };
 }
@@ -88,5 +93,68 @@ describe("RecoveryPanel", () => {
 
     expect((screen.getByText("恢复选中") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText("丢弃选中") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("同一路径、不同窗口的两份副本可分别勾选，丢弃只删所选那份", () => {
+    const onDiscard = vi.fn();
+    const mainDraft = { ...draft("/w/a.md", "主窗口保留"), windowLabel: "main" };
+    const otherDraft = { ...draft("/w/a.md", "副窗口保留"), windowLabel: "other" };
+    render(
+      <RecoveryPanel
+        drafts={[mainDraft, otherDraft]}
+        onRestore={vi.fn()}
+        onDiscard={onDiscard}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const boxes = screen.getAllByRole("checkbox");
+    fireEvent.click(boxes[0]);
+    fireEvent.click(screen.getByText("丢弃选中"));
+
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+    const selected = onDiscard.mock.calls[0][0] as RecoverableDraft[];
+    // 只勾一份就只该删一份（按 tabPath 做键会把另一窗口的副本一起删掉）
+    expect(selected).toHaveLength(1);
+    expect(selected[0].windowLabel).toBe("main");
+  });
+
+  it("同窗口、同路径、不同 draftId 的两份副本也能分别勾选", () => {
+    const onDiscard = vi.fn();
+    const a = { ...draft("/w/a.md", "第一份"), draftId: "key-a", windowLabel: "main" };
+    const b = { ...draft("/w/a.md", "第二份"), draftId: "key-b", windowLabel: "main" };
+    render(
+      <RecoveryPanel
+        drafts={[a, b]}
+        onRestore={vi.fn()}
+        onDiscard={onDiscard}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const boxes = screen.getAllByRole("checkbox");
+    fireEvent.click(boxes[1]);
+    fireEvent.click(screen.getByText("丢弃选中"));
+
+    const selected = onDiscard.mock.calls[0][0] as RecoverableDraft[];
+    // 复用 `untitled-N` 会留下同 label 的两份副本：键落到 draftId 才唯一
+    expect(selected).toHaveLength(1);
+    expect(selected[0].draftId).toBe("key-b");
+  });
+
+  it("保留的副本与崩溃残留分成两组（后者会过期，前者不会）", () => {
+    render(
+      <RecoveryPanel
+        drafts={[draft("/w/kept.md", "保留", 1, true), draft("/w/crash.md", "崩溃", 2, false)]}
+        onRestore={vi.fn()}
+        onDiscard={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("保留的副本（1）")).toBeTruthy();
+    expect(screen.getByText("崩溃残留（1）")).toBeTruthy();
+    expect(screen.getByText("kept.md")).toBeTruthy();
+    expect(screen.getByText("crash.md")).toBeTruthy();
   });
 });

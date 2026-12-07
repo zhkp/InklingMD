@@ -19,19 +19,28 @@
 // 悄悄覆盖他已经改过的文件。
 
 import { isTauri } from "@tauri-apps/api/core";
+import type { SessionTab } from "./session-tabs";
 import { appDataRoot } from "./appDataRoot";
 import {
+  adoptDraft,
+  clearOnDiskDraftSnapshot,
   currentSessionId,
+  currentSessionStartedAt,
   currentWindowLabel,
   draftFileKey,
   draftTotalBytes,
+  draftWritesAllowed,
+  drainDraftWrites,
   ensureWindowLabel,
+  forgetDeletedDraftFiles,
   syncDraftQuotaState,
+  trackDraftDeletion,
 } from "./draft-journal";
 import { detectEol } from "./eol";
 import { createDocId } from "./doc-identity";
 import { readCursorCheckpoint } from "./cursor-checkpoint";
-import { useWorkspace } from "../store/workspace";
+import { useWorkspace, type OpenTab } from "../store/workspace";
+import { withPathLock } from "../store/workspace/shared";
 
 /** 设计 §8.3：7 天 TTL（是否可清还取决于会话归属与 handled，见 cleanupExpiredDrafts） */
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -47,11 +56,20 @@ export interface RecoverableDraft {
    */
   sessionId: string;
   tabPath: string;
+  /** 文档身份（`DraftFile.docId`）：改名只换 path 不换它，孤儿判定靠它认同一份文档 */
+  docId?: string;
   isUntitled: boolean;
   title: string;
   content: string;
   pinned: boolean;
   updatedAt: number;
+  /**
+   * 这份副本写在哪个窗口 label 的 `recovery/<label>/drafts/` 下。
+   *
+   * 副窗口的 label 随机且不复用（`newWindow`），它的草稿必须按 label 定位目录才能
+   * 列出 / 丢弃；缺省（或等于当前 label）时按当前窗口处理。
+   */
+  windowLabel?: string;
 }
 
 /** 归档的一次「未正常退出」会话（`recovery/<label>/crashed-<startedAt>.json`） */
@@ -83,6 +101,20 @@ export interface CrashedSession {
    * 那份快照本身就可能漏掉草稿，残留检查放行反而是漏洞）。
    */
   draftsEnumerated?: boolean;
+  /**
+   * 该会话结束时打开的 tab（来自当时的 `session.tabs`）。
+   *
+   * 缺字段 = 旧版本归档或那次没写成功，**不得据此判孤儿**；有字段时可以证明
+   * 「这条草稿的 tab 在会话结束时已经关了」——那种残留只可能是删除失败。
+   */
+  tabs?: SessionTab[];
+  /**
+   * 上面那份 tab 账的写入时刻（`session.json.savedAt`）。
+   *
+   * 账是 1s 防抖写的，可能比草稿旧：账里没有某个 tab 不代表会话结束时它没开
+   * （新开 tab 后 <1s 被杀就会这样）。只有「账不旧于草稿」时才能用它判孤儿。
+   */
+  tabsSavedAt?: number;
 }
 
 interface RecoveryDirEntry {
@@ -102,7 +134,7 @@ export interface RecoveryIo {
     content: string,
     options?: { createParents?: boolean; durability?: "sync" | "none" },
   ): Promise<void>;
-  listDir(path: string): Promise<RecoveryDirEntry[]>;
+  listDir(path: string, options?: { includeTemps?: boolean }): Promise<RecoveryDirEntry[]>;
   deletePath(path: string): Promise<void>;
 }
 
@@ -119,10 +151,11 @@ const defaultIo: RecoveryIo = {
     const { writeRecoveryFile } = await import("./fs");
     await writeRecoveryFile(path, content, options?.durability === "sync" ? "sync" : "none");
   },
-  async listDir(path) {
-    // `list_dir_files` 只列一层，正好是草稿目录需要的粒度（`drafts/*.json`）
+  async listDir(path, options) {
+    // `list_dir_files` 只列一层，正好是草稿目录需要的粒度（`drafts/*.json`）；
+    // 临时文件默认被过滤，清理孤儿 temp 时才显式要求列出
     const { listDirFiles } = await import("./fs");
-    const entries = await listDirFiles(path);
+    const entries = await listDirFiles(path, options?.includeTemps === true);
     return entries.map((e) => ({
       name: e.name,
       isDir: e.isDir,
@@ -173,6 +206,12 @@ interface SessionMarker {
   startedAt?: number;
   cleanExit?: boolean;
   savedAt?: number;
+  /**
+   * 本次会话打开过的 tab（数组顺序 = 设计 §8.1 的 `tabOrder`：按激活时间升序，
+   * **末尾为最近使用**；含 isDirty / docId / lastAccess）。写入侧见 `updateSessionTabs`；
+   * 缺字段的旧标记按「未知」处理，不得据此判孤儿。
+   */
+  tabs?: SessionTab[];
 }
 
 /** 读上次的会话标记；文件不存在 / 解析失败一律按「没有会话」处理（不猜） */
@@ -185,6 +224,116 @@ export async function readSessionMarker(): Promise<SessionMarker | null> {
     return typeof parsed === "object" && parsed !== null ? parsed : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * `session.json` 的写入链：防抖写与退出终态是**两个写者**，不串行化时退出写的
+ * `cleanExit:true` 可能被随后到点的防抖写（旧标记 `cleanExit:false`）覆盖，
+ * 下次启动就会把正常退出误判成崩溃。
+ */
+let markerChain: Promise<unknown> = Promise.resolve();
+/** 退出开始后停止元数据写：终态必须最后落盘 */
+let sessionTabsEnded = false;
+
+export function endSessionTabsWrites(): void {
+  sessionTabsEnded = true;
+}
+
+/**
+ * 退出写失败、用户取消退出继续编辑时恢复写账。
+ *
+ * 不恢复的话本次会话的 `session.tabs` 从此停更：之后再崩溃，归档只能用旧账
+ * （账龄守卫会兜住误删，但「账如实反映会话」失效）。
+ */
+export function resumeSessionTabsWrites(): void {
+  sessionTabsEnded = false;
+}
+
+/** 仅供测试：重置写入链与退出标志 */
+export function __resetSessionMarkerWrites(): void {
+  sessionTabsEnded = false;
+  markerChain = Promise.resolve();
+}
+
+function enqueueMarkerWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = markerChain.then(task, task);
+  markerChain = run.catch(() => undefined);
+  return run;
+}
+
+/**
+ * 把本次会话的 tab 元数据写进 `session.json`（#409 项 4 写入侧）。
+ *
+ * 只更新 `tabs` 与 `savedAt`，其余字段（`sessionId` / `startedAt` / `cleanExit`）原样保留。
+ * 标记里的 `sessionId` 与当前会话不一致时**不写**——那说明这份标记属于另一个窗口或上一次
+ * 运行，覆盖它会把别人的会话状态写坏（派生窗口与主窗口共用同一个 recovery 根）。
+ */
+export function updateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
+  return enqueueMarkerWrite(() => doUpdateSessionTabs(tabs));
+}
+
+async function doUpdateSessionTabs(tabs: SessionTab[]): Promise<boolean> {
+  // 退出已经开始：终态由 markCleanExit / markUncleanExit 写，迟到的防抖写不得覆盖它
+  if (sessionTabsEnded) return false;
+  if (!isTauri()) return false;
+  const marker = await readSessionMarker();
+  if (!marker || marker.sessionId !== currentSessionId()) return false;
+  try {
+    const { session } = await sessionPaths();
+    await io.writeTextFile(
+      session,
+      JSON.stringify({
+        ...marker,
+        version: 1,
+        windowLabel: currentWindowLabel(),
+        tabs,
+        savedAt: Date.now(),
+      }),
+      { createParents: true, durability: "none" },
+    );
+    return true;
+  } catch {
+    // 元数据写不进去只影响孤儿判定（多留不少删），不能打断编辑
+    return false;
+  }
+}
+
+/**
+ * 写会话标记终态（退出链路用）。与防抖写共用同一条链，保证终态最后落盘。
+ */
+export function writeSessionMarkerFile(
+  cleanExit: boolean,
+  durability: "sync" | "none" = "none",
+  tabs?: SessionTab[],
+): Promise<boolean> {
+  return enqueueMarkerWrite(() => doWriteSessionMarkerFile(cleanExit, durability, tabs));
+}
+
+async function doWriteSessionMarkerFile(
+  cleanExit: boolean,
+  durability: "sync" | "none",
+  tabs?: SessionTab[],
+): Promise<boolean> {
+  if (!isTauri()) return true; // 浏览器 / E2E：没有 recovery 目录，视为成功
+  try {
+    const { session } = await sessionPaths();
+    await io.writeTextFile(
+      session,
+      JSON.stringify({
+        version: 1,
+        windowLabel: currentWindowLabel(),
+        sessionId: currentSessionId(),
+        startedAt: currentSessionStartedAt(),
+        cleanExit,
+        ...(tabs ? { tabs } : {}),
+        savedAt: Date.now(),
+      }),
+      { createParents: true, durability },
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -219,6 +368,25 @@ export async function beginSession(now = Date.now()): Promise<SessionMarker | nu
   // 运行自己刚写的（StrictMode 双跑 effect），不能自我归档
   await archivePreviousSession(previous, now);
   return previous;
+}
+
+/** tab 账的结构校验：**任一条**不可信就整份作废（返回 undefined） */
+function validTabs(value: unknown): SessionTab[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: SessionTab[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return undefined;
+    const tab = entry as Record<string, unknown>;
+    if (typeof tab.path !== "string" || !tab.path) return undefined;
+    out.push({
+      path: tab.path,
+      ...(typeof tab.docId === "string" && tab.docId ? { docId: tab.docId } : {}),
+      isUntitled: !!tab.isUntitled,
+      dirty: !!tab.dirty,
+      lastAccess: typeof tab.lastAccess === "number" ? tab.lastAccess : 0,
+    });
+  }
+  return out;
 }
 
 /**
@@ -263,6 +431,13 @@ async function crashedFiles(
             draftPaths: validDraftPaths ?? [],
             handledDraftIds: Array.isArray(raw.handledDraftIds) ? raw.handledDraftIds : [],
             fullyHandled: !!raw.fullyHandled,
+            // tab 账必须**整体可信**：任一 entry 结构不对就整份当「没有账」
+            // （逐条 filter 会把坏数据变成「权威空账」，进而把该会话的草稿全判孤儿）
+            tabs: validTabs(raw.tabs),
+            tabsSavedAt:
+              typeof raw.tabsSavedAt === "number" && Number.isFinite(raw.tabsSavedAt)
+                ? raw.tabsSavedAt
+                : undefined,
             draftsEnumerated: validDraftPaths
               ? typeof raw.draftsEnumerated === "boolean"
                 ? raw.draftsEnumerated
@@ -328,6 +503,14 @@ export async function archivePreviousSession(
     draftPaths,
     draftsEnumerated,
     handledDraftIds: [],
+    // 会话结束时的 tab 账跟着归档走：孤儿判定唯一的「这个 tab 当时没开」证据。
+    // 同时记下账的写入时刻——账比草稿旧时不能判孤儿（防抖窗口内新开的 tab 会漏记）
+    ...(Array.isArray(previous.tabs)
+      ? {
+          tabs: previous.tabs,
+          tabsSavedAt: Number(previous.savedAt ?? previous.startedAt ?? 0),
+        }
+      : {}),
     // 没有草稿可处理、且枚举可信的归档才算「处理完」，否则会永远留着或过早回收
     fullyHandled: draftsEnumerated && draftPaths.length === 0,
   };
@@ -350,16 +533,21 @@ export async function archivePreviousSession(
  *
  * 按**会话**写入各自的归档：旧归档里的同名路径不能给新会话的草稿授权删除。
  * `sessionId` 为空（旧版草稿，无法归属会话）的直接跳过。跳过不会导致误删：没有归档
- * 可写的草稿由 `cleanupExpiredDrafts` 的 `!crash` 分支永久保留（孤儿清理尚未实现）。
+ * 可写的草稿由 `cleanupExpiredDrafts` 的 `!crash` 分支保留（无归档时无法证明不是唯一副本）。
  */
 export async function markDraftsHandled(
-  drafts: Array<Pick<RecoverableDraft, "sessionId" | "tabPath">>,
+  drafts: Array<Pick<RecoverableDraft, "sessionId" | "tabPath"> & { windowLabel?: string }>,
   now = Date.now(),
 ): Promise<void> {
   if (drafts.length === 0) return;
+  await ensureWindowLabel();
+  const currentLabel = currentWindowLabel();
   const bySession = new Map<string, string[]>();
   for (const draft of drafts) {
     if (!draft.sessionId) continue;
+    // 别的窗口的归档在它自己的 label 目录下：本次只删文件，不动那份账本
+    //（那个窗口的账本在它下次启动时仍会做残留检查，不会误删未处理的内容）
+    if (draft.windowLabel && draft.windowLabel !== currentLabel) continue;
     bySession.set(draft.sessionId, [...(bySession.get(draft.sessionId) ?? []), draft.tabPath]);
   }
   if (bySession.size === 0) return;
@@ -405,8 +593,12 @@ export async function markDraftsHandled(
  * 账本被回收后漏掉的那份草稿永远没有会话归属。
  *
  * `draftsDirOverride` 供跨窗口配额枚举其它 label 的 `drafts/`；不传则用当前窗口路径。
+ * `labelOverride` 用于把来源窗口记进 `windowLabel`（丢弃时要按它定位目录）。
  */
-async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
+async function listDraftsDetailed(
+  draftsDirOverride?: string,
+  labelOverride?: string,
+): Promise<{
   drafts: RecoverableDraft[];
   enumerated: boolean;
 }> {
@@ -446,14 +638,20 @@ async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
         console.warn("[recovery] 草稿缺少 sessionId，无法归属会话，本次枚举不可信:", name);
       }
       out.push({
-        draftId: parsed.draftId ?? name.replace(/\.json$/, ""),
+        // 文件名就是唯一身份：未命名 tab 的键带随机后缀，与 `tabPath` 不一致，
+        // 以文件内 `draftId` 为准也可能被旧数据写坏（历史测试 / 手工副本），
+        // 而枚举到的文件名一定是真实可删的那一个。
+        draftId: name.replace(/\.json$/, ""),
         sessionId,
         tabPath: parsed.tabPath,
+        // 改名只换 path、docId 不变：孤儿判定靠它把两条路径认成同一份文档
+        ...(typeof parsed.docId === "string" && parsed.docId ? { docId: parsed.docId } : {}),
         isUntitled: !!parsed.isUntitled,
         title: parsed.title ?? parsed.tabPath,
         content: parsed.content,
         pinned: !!parsed.pinned,
         updatedAt: Number(parsed.updatedAt ?? 0),
+        windowLabel: labelOverride ?? currentWindowLabel(),
       });
     } catch (err) {
       // 单条损坏不影响其它：跳过，但这次枚举不再完整（要有诊断线索，不能静默）
@@ -464,37 +662,238 @@ async function listDraftsDetailed(draftsDirOverride?: string): Promise<{
   return { drafts: out.sort((a, b) => b.updatedAt - a.updatedAt), enumerated };
 }
 
-/** 读出所有草稿（含内容）；只有上次非正常退出时才有意义 */
+/** 读出所有草稿（含内容）；只有上次非正常退出时才有意义（仅当前窗口 label） */
 export async function listDrafts(): Promise<RecoverableDraft[]> {
   return (await listDraftsDetailed()).drafts;
 }
 
 /**
+ * 列出其它窗口 label 下「已保留」的副本。
+ *
+ * 副窗口（`newWindow`）的 label 随机且不复用，它的 pinned 副本不会出现在主窗口的
+ * `listDrafts()` 里，也没法丢弃——却照样计入 32MB 总量。这里把它们带 label 一起捞出来，
+ * 启动提示与设置面板才能显示，丢弃时也能定位到各自目录。
+ */
+async function listPinnedDraftsFromOtherWindows(): Promise<RecoverableDraft[]> {
+  if (!isTauri()) return [];
+  let base: string;
+  try {
+    base = await io.appDataDir();
+  } catch (err) {
+    console.warn("[recovery] 读取应用数据目录失败，跳过其它窗口的保留副本:", err);
+    return [];
+  }
+  await ensureWindowLabel();
+  const current = currentWindowLabel();
+  let labels: string[];
+  try {
+    labels = (await io.listDir(recoveryRootFrom(base)))
+      .filter((entry) => entry.isDir)
+      .map((entry) => entry.name);
+  } catch {
+    // 根目录不存在（从没写过草稿）：没有别的窗口
+    return [];
+  }
+  const out: RecoverableDraft[] = [];
+  for (const label of labels) {
+    if (label === current) continue;
+    const { drafts } = await listDraftsDetailed(pathsForLabel(base, label).drafts, label);
+    out.push(...drafts.filter((draft) => draft.pinned));
+  }
+  return out;
+}
+
+/** 设置面板 / 启动提示用：当前窗口的全部草稿 + 其它窗口的 pinned 副本 */
+export async function listDraftsForUi(): Promise<RecoverableDraft[]> {
+  const [own, pinnedElsewhere] = await Promise.all([
+    listDrafts(),
+    listPinnedDraftsFromOtherWindows(),
+  ]);
+  return [...own, ...pinnedElsewhere].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/**
  * 找出「值得提示恢复」的草稿。
  *
- * 上次正常退出（`cleanExit === true`）→ 返回空：正常退出时草稿已被 markCleanExit 清掉，
- * 残留的只可能是删除失败的，不应该拿它打扰用户。
+ * 上次正常退出（`cleanExit === true`）→ 只返回 `pinned` 副本：正常退出时草稿已被
+ * markCleanExit 清掉，残留的崩溃副本只可能是删除失败的，不该拿它打扰用户；
+ * 但「关闭时显式保留」的副本必须一直可见（#409 §7.2），否则用户关掉 tab 后
+ * 重启就再也找不到自己要求保留的内容。
  */
 export async function findRecoverableDrafts(
   previousMarker?: SessionMarker | null,
 ): Promise<RecoverableDraft[]> {
   // 传进来就用它（启动流程里 `beginSession()` 已经把标记覆盖成 false 了）
   const marker = previousMarker ?? (await readSessionMarker());
-  if (marker?.cleanExit !== false) return [];
-  return listDrafts();
+  // 副窗口留下的 pinned 副本也要能看到，否则「关闭时保留」在那边等于石沉大海
+  const drafts = await listDraftsForUi();
+  // 上次正常退出：崩溃副本已被清掉，残留的只可能是删除失败的，不该拿它打扰用户；
+  // 但「关闭时显式保留」的 pinned 副本必须一直可见（#409 §7.2），
+  // 否则用户关掉 tab 后重启就再也找不到自己要求保留的内容。
+  if (marker?.cleanExit !== false) return drafts.filter((draft) => draft.pinned);
+  return drafts;
 }
 
 export async function discardDrafts(drafts: RecoverableDraft[]): Promise<number> {
   if (!isTauri()) return 0;
-  const sep = sepOf(await io.appDataDir());
-  const { drafts: draftsDir } = await sessionPaths();
+  const base = await io.appDataDir();
+  const sep = sepOf(base);
+  const { drafts: ownDraftsDir } = await sessionPaths();
   let deleted = 0;
   for (const draft of drafts) {
+    // 其它窗口的副本按它自己的 label 定位目录，否则删的是当前窗口的同名文件
+    const draftsDir =
+      draft.windowLabel && draft.windowLabel !== currentWindowLabel()
+        ? pathsForLabel(base, draft.windowLabel).drafts
+        : ownDraftsDir;
     try {
-      await io.deletePath(`${draftsDir}${sep}${draftFileKey(draft.tabPath)}.json`);
+      // 文件名以 `draftId`（枚举时读到的文件名）为准：未命名 tab 的键带随机后缀，
+      // 再按 tabPath 反推会删错文件 / 删不掉
+      await io.deletePath(`${draftsDir}${sep}${draft.draftId}.json`);
       deleted += 1;
     } catch {
       // 删不掉就留着：下次启动还会提示，不会静默丢内容
+    }
+  }
+  return deleted;
+}
+
+/** 隐私清理结果：`unknown` = 枚举失败，盘上是否还有副本无法确认 */
+export interface PurgeDraftsResult {
+  deleted: number;
+  failed: number;
+  unknown: boolean;
+}
+
+/** 串行化：同一窗口可能同时被本地开关与 storage 同步触发，两次枚举会删同一批文件 */
+let purgeChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * 隐私模式开启时清掉**当前窗口**已落盘的全部副本（#409 §8.7）。
+ *
+ * 包括 `pinned`：用户刚选择「不把正文写到磁盘」，留着旧副本与这个承诺冲突。
+ * 只动当前 label 的目录，其它窗口有自己的设置与目录。
+ *
+ * 直接调用者契约：调用前必须已关闭草稿通道（`draftWritesAllowed() === false`）。
+ * 清理期间通道若被重新打开（用户关闭隐私），本次清理立即中止：已删除的文件同步
+ * 清登记，未删的原样保留；不会把关闭后新写出的副本当成清理对象。
+ */
+export function purgeWindowDrafts(): Promise<PurgeDraftsResult> {
+  const run = purgeChain.then(() => purgeWindowDraftsUnlocked());
+  purgeChain = run.catch(() => undefined);
+  return run;
+}
+
+async function purgeWindowDraftsUnlocked(): Promise<PurgeDraftsResult> {
+  if (!isTauri()) return { deleted: 0, failed: 0, unknown: false };
+  // 先等在途写落定：隐私开关只挡住了新写；已经越过守卫的写会继续落盘，
+  // 不等它们结束就删，刚清掉的正文会被重新写回来。
+  await drainDraftWrites();
+  // 等待期间用户可能已经关闭隐私（草稿通道重新打开）：本次清理必须放弃，
+  // 否则会把关闭之后新写出的正文一并删掉。不枚举、不清登记、不改配额。
+  if (draftWritesAllowed()) return { deleted: 0, failed: 0, unknown: false };
+  let draftsDir: string;
+  let entries: RecoveryDirEntry[];
+  try {
+    ({ drafts: draftsDir } = await sessionPaths());
+    // 一并列出临时文件：原子写崩溃留下的 `.name.tmp.*` 里同样是正文，隐私清理必须带走
+    entries = await io.listDir(draftsDir, { includeTemps: true });
+  } catch (err) {
+    // 列不出目录 ≠ 没有副本：调用方不能把这次清理当成「已清空」
+    console.warn("[recovery] 隐私清理：无法枚举草稿目录，盘上副本可能仍在:", err);
+    return { deleted: 0, failed: 0, unknown: true };
+  }
+  const sep = sepOf(draftsDir);
+  const deletedFiles = new Set<string>();
+  let deleted = 0;
+  let failed = 0;
+  for (const entry of entries) {
+    if (entry.isDir) continue;
+    const isDraft = entry.name.endsWith(".json");
+    const isTemp = isRecoveryTempName(entry.name);
+    if (!isDraft && !isTemp) continue;
+    // 删除过程中用户可能关闭隐私：立即中止，后面的文件不再删。
+    // 已删掉的文件要同步忘掉登记（否则退出确认会凭旧 true 误判有副本）；
+    // 未删的保留登记，后续保存 / 下次清理还能继续处理。
+    if (draftWritesAllowed()) {
+      if (deleted > 0) forgetDeletedDraftFiles(deletedFiles);
+      return { deleted, failed, unknown: false };
+    }
+    try {
+      // 删除也要与同路径写盘串行：检查通过后到 deletePath 完成之间，用户可能重新
+      // 打开草稿通道并写出同名副本；写盘路径会等这次删除落定后再写。
+      const filePath = `${draftsDir}${sep}${entry.name}`;
+      await trackDraftDeletion(filePath, () => io.deletePath(filePath));
+      if (isDraft) deletedFiles.add(entry.name);
+      deleted += 1;
+    } catch (err) {
+      // 文件被占用 / 权限失败时正文仍留在盘上：必须留痕并让设置层告诉用户
+      failed += 1;
+      console.warn("[recovery] 隐私清理：删除草稿失败，正文可能仍在盘上:", entry.name, err);
+    }
+  }
+  // 末次删除期间用户也可能关闭隐私：不能再按「全部清空」抹掉新写副本的登记
+  if (draftWritesAllowed()) {
+    if (deleted > 0) forgetDeletedDraftFiles(deletedFiles);
+    return { deleted, failed, unknown: false };
+  }
+  // 全部删成功就丢弃所有按 path 的登记；有删不掉的副本时只忘掉已删成功的——
+  // 残留路径必须保留登记，保存成功或下次清理才能继续删；已删路径若不清，
+  // 退出确认会凭一条历史 true 误判「还有副本」。
+  if (failed === 0) clearOnDiskDraftSnapshot();
+  else forgetDeletedDraftFiles(deletedFiles);
+  // 目录刚被清空：重新核算总量，否则旧的饱和态会继续拒绝当前窗口的新文档
+  await enforceDraftQuota();
+  return { deleted, failed, unknown: false };
+}
+
+/** 原子写的临时文件：`.name.tmp.<pid/时间戳>`（`list_dir_files` 默认过滤，清理时才枚举） */
+function isRecoveryTempName(name: string): boolean {
+  return name.startsWith(".") && name.includes(".tmp.");
+}
+
+/**
+ * 清理孤儿临时文件（#409 §8.3）。**分级**：只删超过 TTL 的。
+ *
+ * 崩溃 / 断电可能留下 `.<file>.tmp.*`；它们不是草稿（枚举默认过滤），但里面同样是正文。
+ * TTL 内的临时文件可能是别的窗口或本窗口正在写的那一次（删除会打断在途写），
+ * 一律保留；超过 TTL 已不可能是任何在途写，视为无主删除。返回删除条数。
+ */
+export async function cleanupOrphanTemps(
+  now = Date.now(),
+  ttlMs = DRAFT_TTL_MS,
+): Promise<number> {
+  if (!isTauri()) return 0;
+  let dirs: string[];
+  try {
+    const { dir, drafts } = await sessionPaths();
+    // label 根目录也可能有 session.json 的临时残留
+    dirs = [drafts, dir];
+  } catch {
+    return 0;
+  }
+  let deleted = 0;
+  for (const dir of dirs) {
+    let entries: RecoveryDirEntry[];
+    try {
+      entries = await io.listDir(dir, { includeTemps: true });
+    } catch {
+      // 列不出来（目录不存在 / 权限）：没有可清的，不据此判定任何状态
+      continue;
+    }
+    const sep = sepOf(dir);
+    for (const entry of entries) {
+      if (entry.isDir || !isRecoveryTempName(entry.name)) continue;
+      // mtime 缺失按「刚刚」处理：宁可不删，也不删一个可能还在写的临时文件
+      const mtimeUs = entry.mtimeUs ?? 0;
+      const mtimeMs = mtimeUs > 0 ? mtimeUs / 1000 : now;
+      if (now - mtimeMs <= ttlMs) continue;
+      try {
+        await io.deletePath(`${dir}${sep}${entry.name}`);
+        deleted += 1;
+      } catch {
+        // 删不掉留着：下次启动还会再清
+      }
     }
   }
   return deleted;
@@ -512,93 +911,135 @@ export async function applyRecovery(
   drafts: RecoverableDraft[],
 ): Promise<{ restored: number; restoredPaths: string[] }> {
   if (drafts.length === 0) return { restored: 0, restoredPaths: [] };
-  const state = useWorkspace.getState();
   const { readDocument } = await import("./fs");
-  const restored = [];
+  const createdTabs: OpenTab[] = [];
   /** 合并进已打开 tab 的 path：内容已被接手，但仍要排除在本次 TTL 清理之外 */
   const mergedPaths: string[] = [];
   for (const draft of drafts) {
-    // 已打开的 tab 走合并：不能因为「这个文件已经开着」就把草稿丢掉，
-    // 也不能无条件用草稿覆盖用户手上正在改的内容
-    if (state.openTabs.some((t) => t.path === draft.tabPath)) {
-      const cursor = await readCursorCheckpoint(draft.tabPath);
-      if (mergeDraftIntoExistingTab(draft, cursor) === "merged") mergedPaths.push(draft.tabPath);
-      continue;
-    }
-    // 有路径的草稿必须先取一次「当前磁盘基线」：否则 `saveTab` 的一致性预检
-    // 因为基线为空而永远判「没冲突」，用户点恢复再保存就会静默覆盖外部改动
-    let diskContent: string | undefined;
-    let diskStat: { mtimeUs: number; size: number } | undefined;
-    let diskMtime: number | undefined;
-    let eol: ReturnType<typeof detectEol> | undefined;
-    if (!draft.isUntitled) {
-      try {
-        const snapshot = await readDocument(draft.tabPath);
-        diskContent = snapshot.content;
-        diskStat = snapshot.stat;
-        diskMtime = snapshot.stat.mtimeUs / 1000;
-        // 换行风格必须跟磁盘一致：恢复出的 tab 没有这份元信息时，
-        // 保存会用 LF 重写整份 CRLF 文件（#401 刚做完的换行保真就白做了）
-        eol = detectEol(snapshot.content);
-      } catch {
-        // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
-      }
-    }
-    // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
-    const cursor = await readCursorCheckpoint(draft.tabPath);
-    restored.push({
-      path: draft.tabPath,
-      docId: createDocId(),
-      content: draft.content,
-      dirty: true,
-      isUntitled: draft.isUntitled,
-      lastSavedAt: null,
-      cursorPos: cursor?.pos ?? null,
-      scrollTop: cursor?.scrollTop ?? null,
-      diskContent,
-      diskStat,
-      diskMtime,
-      // 与 openFile 同源：不填就会按 LF 写回，整份 CRLF 文件被重写
-      eol: eol?.eol,
-      eolMixed: eol?.mixed,
-      finalNewline: eol?.finalNewline,
-      // 用户还没动过：不排自动保存（否则 2s 后把停机期间的外部修改静默覆盖）
-      recovered: true,
-    });
+    // 单 path 一把锁（#409 §4.3）：读盘快照 / 合并 / 建 tab 属同一个临界区，
+    // 否则并发 openFile 会在「读盘完成到建 tab 之间」插进来，建出两个同 path tab。
+    // `withPathLock` 在正常结束与抛错时都会释放（tail 的 then 双分支），不会挂住该 path。
+    const outcome = await withPathLock(
+      draft.tabPath,
+      async (): Promise<"created" | "merged" | "kept"> => {
+        // 锁内复查：等待锁期间这个 path 可能已被别的入口打开，转合并分支
+        if (useWorkspace.getState().openTabs.some((t) => t.path === draft.tabPath)) {
+          const cursor = await readCursorCheckpoint(draft.tabPath);
+          if (mergeDraftIntoExistingTabLocked(draft, cursor) === "merged") {
+            // 这份 tab 之后写到哪个草稿文件，必须仍是这份副本（否则它永远清不掉）
+            await adoptDraft(draft.tabPath, draft.draftId, {
+              pinned: draft.pinned,
+              windowLabel: draft.windowLabel,
+            });
+            return "merged";
+          }
+          return "kept";
+        }
+
+        // 有路径的草稿必须先取一次「当前磁盘基线」：否则 `saveTab` 的一致性预检
+        // 因为基线为空而永远判「没冲突」，用户点恢复再保存就会静默覆盖外部改动
+        let diskContent: string | undefined;
+        let diskStat: { mtimeUs: number; size: number } | undefined;
+        let diskMtime: number | undefined;
+        let eol: ReturnType<typeof detectEol> | undefined;
+        if (!draft.isUntitled) {
+          try {
+            // 成对读取（内容与 stat 同源），且与建 tab 同处锁内
+            const snapshot = await readDocument(draft.tabPath);
+            diskContent = snapshot.content;
+            diskStat = snapshot.stat;
+            diskMtime = snapshot.stat.mtimeUs / 1000;
+            // 换行风格必须跟磁盘一致：恢复出的 tab 没有这份元信息时，
+            // 保存会用 LF 重写整份 CRLF 文件（#401 刚做完的换行保真就白做了）
+            eol = detectEol(snapshot.content);
+          } catch {
+            // 文件已不在：留空基线，保存时会走「必须存在」的写盘并被拒
+          }
+        }
+        // 绑定来源副本：恢复出的 tab 编辑时写回同一文件，保存成功才清得掉它；
+        // 其它窗口的副本会被收编到当前 label
+        await adoptDraft(draft.tabPath, draft.draftId, {
+          pinned: draft.pinned,
+          windowLabel: draft.windowLabel,
+        });
+        // #378：光标/滚动与草稿正文分开存，恢复时从 checkpoint 取回（没有就保持 null）
+        const cursor = await readCursorCheckpoint(draft.tabPath);
+        const restoredTab: OpenTab = {
+          path: draft.tabPath,
+          docId: createDocId(),
+          content: draft.content,
+          dirty: true,
+          isUntitled: draft.isUntitled,
+          lastSavedAt: null,
+          cursorPos: cursor?.pos ?? null,
+          scrollTop: cursor?.scrollTop ?? null,
+          diskContent,
+          diskStat,
+          diskMtime,
+          // 与 openFile 同源：不填就会按 LF 写回，整份 CRLF 文件被重写
+          ...(eol && eol.eol !== null ? { eol: eol.eol } : {}),
+          ...(eol?.mixed ? { eolMixed: true } : {}),
+          ...(eol ? { finalNewline: eol.finalNewline } : {}),
+          // 用户还没动过：不排自动保存（否则 2s 后把停机期间的外部修改静默覆盖）
+          recovered: true,
+        };
+        if (useWorkspace.getState().openTabWithSnapshot(restoredTab)) {
+          createdTabs.push(restoredTab);
+          return "created";
+        }
+        // 锁内已存在（理论不可达，防御）：回到合并语义，不建重复 tab
+        if (mergeDraftIntoExistingTabLocked(draft, cursor) === "merged") {
+          await adoptDraft(draft.tabPath, draft.draftId, {
+            pinned: draft.pinned,
+            windowLabel: draft.windowLabel,
+          });
+          return "merged";
+        }
+        return "kept";
+      },
+    );
+    if (outcome === "merged") mergedPaths.push(draft.tabPath);
   }
 
-  if (restored.length > 0) {
-    const first = restored[0];
-    // 必须重取：循环里的 mergeDraftIntoExistingTab 已经改过 openTabs，
-    // 用进入函数时那份快照整体替换会把合并结果回滚（内容还在草稿里，但 tab 又变干净）
-    const latest = useWorkspace.getState();
+  // 恢复期间 tab 已逐个进入标签栏，用户可能在这期间关掉它们，也可能编辑，或在关闭后
+  // 重新打开同 path 的新 tab（那是另一份文档）。结束激活前必须按 docId 在当前 openTabs
+  // 里找回恢复出的 tab：把 activeTabPath 指向已关闭的 tab 后，saveTab 找不到目标会直接
+  // return，Ctrl+S 静默无效；只按 path 匹配则会认错重新打开的 tab，用旧对象镜像还会
+  // 回滚用户刚编辑的内容。也**不能**用进入函数时的快照整体替换 openTabs：循环里的合并
+  // 分支改过它。全部恢复 tab 都不在了就保持当前激活状态。
+  const latestTabs = useWorkspace.getState().openTabs;
+  const first = createdTabs
+    .map((tab) => latestTabs.find((t) => t.docId === tab.docId))
+    .find((tab) => tab !== undefined);
+  if (first) {
     useWorkspace.setState({
-      openTabs: [...latest.openTabs, ...restored],
       activeTabPath: first.path,
       // 与 mainTabPatch 的约定一致：无标题草稿也有虚拟路径（untitled-N）
       currentFile: first.path,
       currentContent: first.content,
-      dirty: true,
-      // 新激活的 tab 是「未保存的新内容」：旧 tab 的保存状态不能继承过来
-      saving: false,
-      saveError: null,
-      conflictPending: false,
-      lastSavedAt: null,
+      dirty: first.dirty,
+      saving: !!first.saving,
+      saveError: first.saveError ?? null,
+      conflictPending: !!first.conflictPending,
+      lastSavedAt: first.lastSavedAt,
     } as never);
   }
   return {
-    restored: restored.length,
-    restoredPaths: [...restored.map((tab) => tab.path), ...mergedPaths],
+    restored: createdTabs.length,
+    restoredPaths: [...createdTabs.map((tab) => tab.path), ...mergedPaths],
   };
 }
 
 /**
- * 把草稿合并进**已打开**的 tab。
+ * 把草稿合并进**已打开**的 tab（锁内实现）。
  *
  * 只在该 tab 是干净的（没有本地修改）时合并：否则用户手上有一份可能更新的内容，
  * 用草稿覆盖它就是拿旧副本砸新内容。保留草稿文件，交给「保存成功」或 TTL 收尾。
+ *
+ * 只能由已持锁的调用方使用（`applyRecovery` 在同一把 `withPathLock` 里直接调它，
+ * 避免重复取锁死锁）。
  */
-export function mergeDraftIntoExistingTab(
+function mergeDraftIntoExistingTabLocked(
   draft: RecoverableDraft,
   cursor: { pos: number | null; scrollTop: number | null } | null = null,
 ): "merged" | "kept-existing" {
@@ -630,11 +1071,14 @@ export function mergeDraftIntoExistingTab(
 }
 
 /**
- * 只清两类草稿（设计 §8.3）；返回删除条数。
+ * 只清三类草稿（设计 §8.3）；返回删除条数。
  *
  * ① 属于某个**已归档会话**、该会话已把这条标记为 handled，**且已超 TTL**；
- * ② 孤儿（没有对应归档、也不是本次会话）且超过 TTL —— **本片未实现**：
- *    判孤儿需要 `session.tabs`，当前标记里没有；缺了它只会「多留」，不会误删。
+ * ② 孤儿：同属已归档会话，但该归档带着会话结束时的 `session.tabs` 账，且这条草稿的
+ *    `tabPath`（或同一份文档的 `docId`）不在账里——tab 在会话结束时已关，残留只可能
+ *    是删除失败。账必须不旧于草稿（`tabsSavedAt >= updatedAt`），结构必须整体可信；
+ * ③ 无归档的草稿**仍一律保留**（无法证明它不是唯一副本；死 label 的活由跨窗口判活
+ *    另行处理）。
  *
  * 本次会话的草稿永不自动清；已归档但**未处理**的崩溃副本也永不自动清
  * ——否则「很久没打开」就等于自动丢用户内容。`pinned` 一律豁免。
@@ -667,11 +1111,21 @@ export async function cleanupExpiredDrafts(
     if (options.exclude?.has(d.tabPath)) return false;
     if (!d.sessionId || d.sessionId === current) return false;
     const crash = archived.get(d.sessionId);
-    // 没有归档（归档写失败 / 旧版本残留）：一律保留。
-    // 「孤儿清理」需要 session.tabs 才能判定，本片不做——宁可占盘也不误删唯一副本
+    // 没有归档（归档写失败 / 旧版本残留 / 死 label）：一律保留——无法证明它不是
+    // 用户唯一的副本；宁可占盘也不误删。孤儿判定只走「有归档且带账」这一条
     if (!crash) return false;
     // 有归档：只在「用户已处理这条」时清
-    return (crash.handledDraftIds ?? []).includes(d.tabPath);
+    if ((crash.handledDraftIds ?? []).includes(d.tabPath)) return true;
+    // 归档带着那次会话的 tab 账、且这条草稿的 tab 不在其中 → 会话结束时这个 tab
+    // 已经关了（丢弃 / 保留后关闭），残留只可能是删除失败；保留的副本是 pinned，
+    // 上面已经滤掉。缺 tabs 的旧归档一律不动（无法证明）。
+    if (!Array.isArray(crash.tabs)) return false;
+    // 账比草稿旧：账里没有它可能只是还没写（1s 防抖 + 新开 tab），不能判孤儿
+    const tabsSavedAt = crash.tabsSavedAt ?? 0;
+    if (tabsSavedAt < d.updatedAt) return false;
+    // 站内改名只换 path、docId 不变：两条路径必须认成同一份文档，否则改名后的
+    // 旧路径草稿会被当成「tab 已关闭」的残留删掉（未处理的崩溃副本永不该自动清）
+    return !crash.tabs.some((tab) => tab.path === d.tabPath || (!!d.docId && tab.docId === d.docId));
   });
   const removed = expired.length === 0 ? 0 : await discardDrafts(expired);
 
@@ -714,10 +1168,14 @@ export async function cleanupExpiredDrafts(
             if (typeof p !== "string" || p.length === 0) {
               throw new TypeError(`invalid draft path: ${String(p)}`);
             }
-            return `${draftFileKey(p)}.json`;
+            return draftFileKey(p);
           });
-          // 该会话还有草稿在磁盘上（删除失败 / 本次刚恢复 / pinned / 未 handled）→ 账本必须留着
-          stillPresent = keys.some((k) => present.has(k));
+          // 该会话还有草稿在磁盘上（删除失败 / 本次刚恢复 / pinned / 未 handled）→ 账本必须留着。
+          // 未命名 tab 的文件名在键后带随机后缀，按前缀匹配，否则会漏判「副本还在」
+          const names = [...present];
+          stillPresent = keys.some(
+            (k) => present.has(`${k}.json`) || names.some((n) => n.startsWith(`${k}-`)),
+          );
         } catch (err) {
           // 坏归档里的路径算不出文件名（如孤立代理项、非字符串或空字符串）：不回收，等人工处理
           console.warn("[recovery] 归档 draftPaths 无法映射为文件名，跳过回收:", file, err);
@@ -735,6 +1193,8 @@ export async function cleanupExpiredDrafts(
   }
   // 启动清理顺带做一次总量校准：上一次会话可能留下超过 32MB 的副本
   await enforceDraftQuota();
+  // 顺带清孤儿临时文件（原子写崩溃残留）：只删超过 TTL 的，见 cleanupOrphanTemps
+  await cleanupOrphanTemps(now, ttlMs);
   return removed;
 }
 
@@ -889,15 +1349,9 @@ export async function enforceDraftQuota(): Promise<number> {
       // 本次会话的副本永不淘汰（窗口自己的活草稿）
       if (!draft.sessionId || draft.sessionId === current || draft.pinned) continue;
       if (!handledBySession.get(draft.sessionId)?.has(draft.tabPath)) continue;
-      let key: string;
-      try {
-        key = draftFileKey(draft.tabPath);
-      } catch (err) {
-        // 坏路径算不出文件名：跳过，不因为一条坏数据中断整轮淘汰
-        console.warn("[recovery] 草稿路径无法映射为文件名，跳过总量淘汰:", draft.tabPath, err);
-        continue;
-      }
-      const fileName = `${key}.json`;
+      // 文件名以枚举读到的 `draftId` 为准：未命名 tab 的键带随机后缀，按 tabPath
+      // 反推会漏掉这些副本（它们也不该被当候选淘汰，但缺 size 时不能兜 0）
+      const fileName = `${draft.draftId}.json`;
       const size = sizes.get(fileName);
       if (size === undefined) continue;
       candidates.push({
