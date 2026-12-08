@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 2,
+  "env": "prod-ci-ubuntu",
+  "profile": "full",
+  "mode": "uncapped",
+  "scenario": "search",
+  "tier": "L",
+  "kind": "rich",
+  "rounds": 3,
+  "fixture": {
+    "version": 2,
+    "hash": "c0580cf40b67",
+    "lines": 20000,
+    "source": "generated:rich"
+  },
+  "metrics": {
+    "searchMs": {
+      "median": 1248.2,
+      "p95": 1282,
+      "max": 1282,
+      "n": 3,
+      "history": [
+        1248.2
+      ],
+      "historyP95": [
+        1282
+      ]
+    },
+    "longTaskCount": {
+      "median": 17,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        17
+      ]
+    },
+    "longTaskMs": {
+      "median": 1323.67,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        1323.67
+      ]
+    },
+    "cls": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "heapDeltaMB": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "probeMs": {
+      "median": 74.2,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        74.2
+      ]
+    },
+    "probeLayoutMs": {
+      "median": 41.9,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        41.9
+      ]
+    },
+    "probeCpuMs": {
+      "median": 32.3,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        32.3
+      ]
+    }
+  },
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-06T18:59:03.466Z"
+}

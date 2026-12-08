@@ -1,0 +1,146 @@
+{
+  "schemaVersion": 2,
+  "env": "prod-ci-ubuntu",
+  "profile": "full",
+  "mode": "uncapped",
+  "scenario": "open",
+  "tier": "L",
+  "kind": "plain",
+  "rounds": 3,
+  "fixture": {
+    "version": 2,
+    "hash": "52f9b70176ff",
+    "lines": 20000,
+    "source": "generated:plain"
+  },
+  "metrics": {
+    "ttiMs": {
+      "median": 3161,
+      "p95": 3353.3,
+      "max": 3353.3,
+      "n": 3,
+      "history": [
+        3161
+      ],
+      "historyP95": [
+        3353.3
+      ]
+    },
+    "longTaskCount": {
+      "median": 2,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        2
+      ]
+    },
+    "longTaskMs": {
+      "median": 2894.33,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        2894.33
+      ]
+    },
+    "cls": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "heapDeltaMB": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
+      ]
+    },
+    "probeMs": {
+      "median": 43.6,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        43.6
+      ]
+    },
+    "probeLayoutMs": {
+      "median": 11.2,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        11.2
+      ]
+    },
+    "probeCpuMs": {
+      "median": 32.4,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        32.4
+      ]
+    },
+    "statsMs": {
+      "median": 33.17,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        33.17
+      ]
+    },
+    "statsMaxMs": {
+      "median": 33.17,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        33.17
+      ]
+    },
+    "statsCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 3,
+      "expectedRounds": 3,
+      "partial": false,
+      "history": [
+        1
+      ]
+    }
+  },
+  "formulaCoverage": {
+    "expectedNodes": 0,
+    "measuredRounds": 0,
+    "expectedRounds": 3,
+    "unmeasured": false
+  },
+  "updatedAt": "2026-12-06T18:59:03.463Z"
+}

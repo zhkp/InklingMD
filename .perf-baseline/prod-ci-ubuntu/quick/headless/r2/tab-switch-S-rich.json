@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 2,
+  "env": "prod-ci-ubuntu",
+  "profile": "quick",
+  "mode": "headless",
+  "scenario": "tab-switch",
+  "tier": "S",
+  "kind": "rich",
+  "rounds": 2,
+  "fixture": {
+    "version": 2,
+    "hash": "02bd30f6342c",
+    "lines": 1000,
+    "source": "generated:rich"
+  },
+  "metrics": {
+    "switchMs": {
+      "median": 198.4,
+      "p95": 229.7,
+      "max": 229.7,
+      "n": 4,
+      "history": [
+        178.6,
+        200.9,
+        196.25,
+        198.4
+      ],
+      "historyP95": [
+        180.3,
+        213.1,
+        212.9,
+        229.7
+      ]
+    },
+    "longTaskCount": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "longTaskMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "cls": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "heapDeltaMB": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "probeMs": {
+      "median": 45.5,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        34.15,
+        46.2,
+        44.75,
+        45.5
+      ]
+    },
+    "probeLayoutMs": {
+      "median": 13.45,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        8.2,
+        11.8,
+        12.8,
+        13.45
+      ]
+    },
+    "probeCpuMs": {
+      "median": 32.05,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        25.95,
+        34.4,
+        31.95,
+        32.05
+      ]
+    }
+  },
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-06T18:09:25.852Z"
+}
