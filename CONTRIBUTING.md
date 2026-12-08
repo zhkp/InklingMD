@@ -461,12 +461,37 @@ gh workflow run benchmark-prod.yml -f profile=quick -f update_baseline=true   # 
 
 也可在 Actions → **Benchmark (prod build)** → Run workflow 里点选。
 
-**核对入口（#453）**：prod 三段 job 的 check 名带 `-prod` 后缀——`benchmark-prod` /
-`retest-prod` / `retest2-prod`，与 dev 通道的 `benchmark` / `retest` / `retest2` 不重名。
-手动 dispatch 落在 PR head SHA 上时，`gh pr checks <PR>` 会**分别列出两套**，prod 的
-failure 不会再被 dev 的 `retest2 skipping` 遮蔽。判定结论仍以 prod run 本身为准：
-`gh run list --workflow=benchmark-prod.yml` 定位 run，`gh run view <RUN_ID>` 看 Job Summary
-里的「判定覆盖：N/M」——`gh pr checks` 只给通过/失败，不给覆盖行。
+**核对入口（#453 / #455）**：prod 三段 job 的 check 名带 `-prod` 后缀——`benchmark-prod` /
+`retest-prod` / `retest2-prod`，与 dev 通道的 `benchmark` / `retest` / `retest2` 不重名，
+在 **commit 级** check-runs 列表里一眼可辨。
+
+> ⚠️ **`gh pr checks` / PR 的 `statusCheckRollup` 不含 prod 结果**（实测 gh 2.97.0，#455）：
+> 手动 dispatch 的 check run 虽然挂在 PR head commit 上（REST `GET /commits/<sha>/check-runs`
+> 可见），但 GitHub 不把它们并进 PR 的 rollup——**不是**被同名 dev check 遮蔽，而是整组
+> 缺席。所以**不要**用 `gh pr checks` 判断 prod 是否通过：prod 根本不在这个列表里，
+> 不存在「被 dev 遮蔽」这回事。
+
+**可靠的核对入口**（prod 结论以 run 本身为准）：
+
+```bash
+# 1) 定位 run：dispatch 的 head_branch 就是 --ref 传的分支；用 headSha 对齐 PR head
+gh run list --workflow=benchmark-prod.yml --branch <PR head 分支> --limit 5 \
+  --json databaseId,headSha,status,conclusion
+# 2) 逐 job 结论（三段 job 都列出）；「判定覆盖：N/M」在网页 Job Summary 里（--web 打开）
+gh run view <RUN_ID>
+# 3) 取判定产物：无复测取 perf-prod-<profile>，复测取 -retest，确认轮取 -retest2
+#    （播种同理——取错＝本次播种静默丢失；不确定时以 Job Summary 的提示为准）
+gh run download <RUN_ID> -n perf-prod-<profile>
+#    确认轮 FAIL 时最终判定在 -retest2，把 -n 换成：
+gh run download <RUN_ID> -n perf-prod-<profile>-retest2
+```
+
+已知 PR head SHA 时，也可直接查 commit 级 check-runs（按 `-prod` 后缀过滤）：
+
+```bash
+gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
+  --jq '.check_runs[]|select(.name|endswith("-prod"))|{name,status,conclusion}'
+```
 
 > ⚠️ **前提（分两阶段）**：
 > 1. **工作流尚未合入 `main` 时**：无法通过 `workflow_dispatch` 触发——**即使显式传 `--ref <branch>` 同样返回 `HTTP 404: workflow not found on the default branch`**（GitHub 的 dispatch API 要求工作流文件先存在于默认分支），必须先将该工作流合入 `main`；
