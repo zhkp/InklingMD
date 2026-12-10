@@ -261,6 +261,17 @@ export interface RawFile {
     expectedRounds: number;
     unmeasured: boolean;
   };
+  /**
+   * statsSettle 逐次事件（#457 阶段 0 可观测性）：每轮的时间戳与触发来源。
+   * 聚合桶回答不了「一个 burst 里 settle 了几次、何时发生」，此字段补齐；
+   * 仅安装探针（trace 开启）的场景有值，缺省表示未采集。
+   */
+  statsSettleTrace?: {
+    round: number;
+    trigger: string;
+    start: number;
+    end: number;
+  }[];
 }
 
 /**

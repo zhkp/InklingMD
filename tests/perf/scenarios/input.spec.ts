@@ -23,6 +23,7 @@ import {
   installObservers,
   installPerfProbe,
   readObservers,
+  readPerfProbeEvents,
   runInputBurst,
   waitForProbeBuckets,
   waitRenderStable,
@@ -59,6 +60,8 @@ for (const tier of ctx.tiers) {
       const longTaskMax: number[] = [];
       const clsValues: number[] = [];
       const heapDeltas: number[] = [];
+      // #457 阶段 0：statsSettle 逐次事件（时间戳 + 触发来源），随 raw 落盘
+      const settleTrace: { round: number; trigger: string; start: number; end: number }[] = [];
 
       for (let round = 0; round < ctx.warmups + ctx.rounds; round += 1) {
         // 一轮 = 重新 goto + 注入 + 测量。输入未全部落地时**重来一轮**：
@@ -86,10 +89,12 @@ for (const tier of ctx.tiers) {
             // 要多久」，不能反过来解释上面的 inputPaintMs/inputSyncMs。
             // 等待用轮询：L 档发布前要序列化全文，固定 700ms 采不到（首轮实测缺失）。
             const buckets = await waitForProbeBuckets(page, ["statsSettle"]);
+            // 逐次事件与桶同轮采集（探针状态随每轮 goto 重置，不会跨轮累积）
+            const settleEvents = await page.evaluate(readPerfProbeEvents);
 
             // 假阴性守卫：输入必须真的落到文档里
             if (burst.allApplied && burst.inserted >= CHARS) {
-              return { burst, observers, buckets };
+              return { burst, observers, buckets, settleEvents };
             }
             if (attempt >= INPUT_LANDING_RETRIES) {
               expect(
@@ -97,7 +102,7 @@ for (const tier of ctx.tiers) {
                 `${id}：execCommand 未能插入文本（含 ${INPUT_LANDING_RETRIES} 次重试）`,
               ).toBe(true);
               expect(burst.inserted).toBeGreaterThanOrEqual(CHARS);
-              return { burst, observers, buckets };
+              return { burst, observers, buckets, settleEvents };
             }
             console.warn(
               `[perf] ${id} 第 ${round + 1} 轮输入未全部落地（allApplied=${burst.allApplied}, ` +
@@ -105,12 +110,20 @@ for (const tier of ctx.tiers) {
             );
           }
         })();
-        const { burst, observers, buckets } = measured;
+        const { burst, observers, buckets, settleEvents } = measured;
 
         if (round >= ctx.warmups) {
           // 标定负载：#236 与编辑器代码无关的固定工作量，用于把「机器慢」与「代码回归」分开
           await probe.measure(page);
           attribution.add(buckets);
+          for (const ev of settleEvents) {
+            settleTrace.push({
+              round,
+              trigger: ev.trigger,
+              start: Math.round(ev.start * 100) / 100,
+              end: Math.round(ev.end * 100) / 100,
+            });
+          }
           paintSamples.push(...burst.paint);
           syncSamples.push(...burst.sync);
           longTaskCount.push(observers.longTaskCount);
@@ -154,6 +167,7 @@ for (const tier of ctx.tiers) {
           heapDeltaMB: avg(heapDeltas),
         },
         attributionCoverage: attribution.coverage(),
+        statsSettleTrace: settleTrace,
       });
     });
   }

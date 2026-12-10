@@ -480,6 +480,8 @@ export function installPerfProbe(): void {
   (window as unknown as { __inklingPerfProbe?: unknown }).__inklingPerfProbe = {
     enabled: true,
     buckets: {},
+    // #457 阶段 0：开启逐次事件记录（时间戳 + 触发来源），仅 perf 页安装时生效
+    trace: true,
   };
 }
 
@@ -493,6 +495,22 @@ export function readPerfProbe(): PerfProbeBuckets {
     __inklingPerfProbe?: { buckets?: PerfProbeBuckets };
   }).__inklingPerfProbe;
   return state?.buckets ?? {};
+}
+
+/** 逐次事件记录（#457 阶段 0）：与 readPerfProbe 同源的页面侧读取函数 */
+export interface PerfProbeEvent {
+  name: string;
+  trigger: string;
+  start: number;
+  end: number;
+}
+
+/** 读出逐次事件；未安装探针或未开 trace 时返回空数组（不伪造数据） */
+export function readPerfProbeEvents(): PerfProbeEvent[] {
+  const state = (window as unknown as {
+    __inklingPerfProbe?: { events?: PerfProbeEvent[] };
+  }).__inklingPerfProbe;
+  return state?.events ?? [];
 }
 
 /**
