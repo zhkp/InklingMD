@@ -172,6 +172,26 @@ describe("分片水合（#426）", () => {
     view.destroy();
   });
 
+  it("默认分片 250 块：片数由块数/250 决定，不再用 32 块/片把总时长拖长", async () => {
+    const { view, metas } = mountView(1000);
+    startDocHydration({ view, fullDoc: makeDoc(1000), fromCache: true });
+
+    // 首片同步挂载 250 块（旧实现切 tab 路径是 32 块）
+    expect(view.state.doc.childCount).toBe(250);
+
+    await waitForMacrotask();
+    expect(view.state.doc.childCount).toBe(500);
+    await waitForMacrotask();
+    expect(view.state.doc.childCount).toBe(750);
+    await waitForMacrotask();
+    expect(view.state.doc.childCount).toBe(1000);
+
+    // 1000 块 = 4 个任务（1 首片 + 3 尾片）；32 块/片时是 32 个宏任务，
+    // 光 setTimeout(0) 的排队下限就多出 ~100ms（20k 块时 ≥2.5s）。
+    expect(metas.length).toBe(4);
+    view.destroy();
+  });
+
   it("取消后不再追加任何分片", async () => {
     const { view } = mountView(40);
     const task = startDocHydration({

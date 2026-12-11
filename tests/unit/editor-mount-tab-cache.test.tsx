@@ -132,7 +132,9 @@ describe("MarkdownEditor 真实挂载（#431 评审）", () => {
   });
 
   it("水合窗口内点击已挂载前缀后切走：缓存的是现场选区，不是启动水合前的旧选区", async () => {
-    const BLOCKS = 80;
+    // 分片大小为 250 块（HYDRATION_CHUNK_SIZE）：必须 >250 块才会走「首片 + 尾部宏任务」
+    // 的分片路径；<=250 块会单步同步替换，本用例就复现不出「水合在途」的窗口。
+    const BLOCKS = 400;
     const bigContent =
       Array.from({ length: BLOCKS }, (_, i) => `block-${i}`).join("\n\n") + "\n";
     useWorkspace.setState({

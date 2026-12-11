@@ -17,15 +17,17 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type { EditorOutlineSnapshot } from "../../lib/outline";
 
 /**
- * 分片大小按路径分档（#426 实测）：
- * - 首次打开（无缓存、要从 Markdown 解析）：可选块多、没有历史高度可占位，
- *   TTI 由总工作量决定，分片越大帧数越少、总耗时越短（实测 250 块/片比 32 块/片
- *   快 2.6 倍），因此用大分片；
- * - 切回已缓存的 tab：高度占位已经把「等高度收敛」的窗口缩到首帧，
- *   单帧越小越不会顶出长任务，因此用小分片。
+ * 水合分片大小（块/片）。
+ *
+ * 总水合时长 ≈ 真实工作量 + 片数 × 宏任务排队延迟：每片之间用 `setTimeout(0)` 让出主线程，
+ * 浏览器对嵌套定时器有 ~4ms 下限，所以片数越多，光排队就越久。实测 250 块/片比
+ * 32 块/片快 2.6 倍（#426）；20k 块文档在 32 块/片下要 625 个宏任务，仅排队就 ≥2.5s。
+ *
+ * 曾按路径分档：切 tab 用 32 块/片，只为把单帧压到 50ms 以下——但 50ms 是 Long Task 的
+ * 统计定义线，不是体感线。切 tab 时用户感知到的是「内容多久全部出来」，单帧 40–60ms
+ * 的卡顿在一次性操作里不可感；为了指标牺牲总时长是本末倒置，因此统一为同一个值。
  */
-export const HYDRATION_CHUNK_SIZE_FIRST_OPEN = 250;
-export const HYDRATION_CHUNK_SIZE_TAB_SWITCH = 32;
+export const HYDRATION_CHUNK_SIZE = 250;
 
 /** 默认最多缓存的标签页数量 */
 export const DEFAULT_MAX_CACHED_TABS = 12;
@@ -256,7 +258,7 @@ export function startDocHydration({
   historyState,
   initialOutline,
   heightPlaceholder,
-  chunkSize = HYDRATION_CHUNK_SIZE_TAB_SWITCH,
+  chunkSize = HYDRATION_CHUNK_SIZE,
   renumberFormulas = false,
   onComplete,
 }: StartHydrationOptions): HydrationTask {

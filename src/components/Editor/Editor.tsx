@@ -50,8 +50,7 @@ import {
   createTabEditorCache,
   flushActiveHydration,
   hydrationMetaKey,
-  HYDRATION_CHUNK_SIZE_FIRST_OPEN,
-  HYDRATION_CHUNK_SIZE_TAB_SWITCH,
+  HYDRATION_CHUNK_SIZE,
   readHistoryState,
   startDocHydration,
   type HydrationMeta,
@@ -586,7 +585,7 @@ function EditorInner({
               wysiwygEl && cached.totalHeight > 0
                 ? { el: wysiwygEl, height: cached.totalHeight }
                 : null,
-            chunkSize: HYDRATION_CHUNK_SIZE_TAB_SWITCH,
+            chunkSize: HYDRATION_CHUNK_SIZE,
             renumberFormulas,
             onComplete: () => {
               if (hydrationTaskRef.current === task) {
@@ -632,7 +631,7 @@ function EditorInner({
           selection: { anchor: restored, head: restored },
           historyState: undefined,
           initialOutline: null,
-          chunkSize: HYDRATION_CHUNK_SIZE_FIRST_OPEN,
+          chunkSize: HYDRATION_CHUNK_SIZE,
           onComplete: () => {
             if (hydrationTaskRef.current === task) {
               hydrationTaskRef.current = null;
@@ -640,7 +639,7 @@ function EditorInner({
             if (
               !view.isDestroyed &&
               mountedDocRef.current?.filePath === filePath &&
-              parsedDoc.childCount <= HYDRATION_CHUNK_SIZE_FIRST_OPEN
+              parsedDoc.childCount <= HYDRATION_CHUNK_SIZE
             ) {
               try {
                 lastSyncedRef.current = serializer(normalizeListPlaceholders(view.state.doc));
