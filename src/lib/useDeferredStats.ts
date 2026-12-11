@@ -16,6 +16,8 @@
 //   · 幅度：间隔 > GAP_MAX_MS 视为「输入会话已结束」而非节奏，不入样本；
 //   · 时效：样本超过 GAP_FRESH_MS 未刷新即过期，停笔后的下一次输入
 //     从 300ms 下限重新起算（不继承旧窗口）。
+// 幅度上限与时效对齐（GAP_MAX_MS = GAP_FRESH_MS）：任何超过时效阈值的
+// 间隔都不会入样本，「停笔后从 300ms 下限起算」无条件成立。
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { perfProbeEnd, perfProbeStart, perfProbeTrace } from "./perf-probe";
@@ -29,13 +31,17 @@ export const STATS_MAX_QUIET_MS = 1500;
 const GAP_SAMPLES = 8;
 /** 静默窗口 = 最大观测间隔 × 该系数（>1 才能盖住字符间隔、合并 burst） */
 const QUIET_GAP_FACTOR = 1.5;
-/**
- * 间隔样本的幅度上限：超过此值的间隔视为「输入会话已结束」而不是
- * 输入节奏（例如停笔 5s 后敲一个字），不入样本、不参与窗口计算。
- */
-const GAP_MAX_MS = 4000;
 /** 间隔样本的时效（ms）：超过未刷新即过期，停笔后从静默窗口下限重新起算 */
 const GAP_FRESH_MS = 3000;
+/**
+ * 间隔样本的幅度上限：超过此值的间隔视为「输入会话已结束」而不是
+ * 输入节奏（例如停笔后敲一个字），不入样本、不参与窗口计算。
+ * 必须与 GAP_FRESH_MS 相等：若幅度上限大于时效，(GAP_FRESH_MS, GAP_MAX_MS]
+ * 区间的间隔会入样本、又因「刚 push」必然新鲜，停笔 3s 多的单字输入
+ * 会继承 1500ms 旧窗口，破坏「停笔后从 300ms 下限刷新」契约
+ * （#462 评审阻塞 2：曾为 4000 > 3000）。
+ */
+const GAP_MAX_MS = GAP_FRESH_MS;
 
 /**
  * @param content 当前文档全文（已是 store 的事实源）

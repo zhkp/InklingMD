@@ -234,7 +234,7 @@ describe("useDeferredStats（#374）", () => {
 // 逐字符间隔超过 300ms 时每个字符之间都落地一次（input-L-rich 实测
 // 一个 burst 17 次 settle）。新实现观测最近内容变化间隔，静默窗口 =
 // 1.5 × 最大间隔（下限 300ms、上限 STATS_MAX_QUIET_MS），burst 合并为
-// 少量 settle；settle 后清空间隔历史。这里锁住行为契约。
+// 少量 settle；settle 后保留间隔历史，样本靠时效（GAP_FRESH_MS）自然过期。这里锁住行为契约。
 // ---------------------------------------------------------------------------
 
 describe("useDeferredStats 节奏感知静默窗口（#457）", () => {
@@ -289,7 +289,7 @@ describe("useDeferredStats 节奏感知静默窗口（#457）", () => {
   });
 
   it("静默窗口有上限：极端间隔下不超过 STATS_MAX_QUIET_MS", () => {
-    // 构造 ~2900ms 的间隔（≤ 幅度上限 4000ms，算节奏样本）：
+    // 构造 ~2900ms 的间隔（≤ 幅度上限 3000ms，算节奏样本）：
     // 1.5×2900 = 4350 应被钉到上限 1500ms。
     // 没有上限的话，慢机器上「停笔后刷新」会被拖到秒级以上。
     const { rerender } = renderStats({
@@ -345,6 +345,35 @@ describe("useDeferredStats 节奏感知静默窗口（#457）", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(countStatsMock).toHaveBeenCalledTimes(3);
     expect(countStatsMock).toHaveBeenLastCalledWith("abcd");
+  });
+
+  it("停笔 3.5s（介于时效 3000 与原幅度上限 4000 之间）后的单字输入仍从 300ms 下限刷新", () => {
+    // #462 评审阻塞 2 回归：GAP_MAX_MS 曾为 4000 > GAP_FRESH_MS 3000，
+    // (3000, 4000] 区间的间隔会入样本、又因「刚 push」必然新鲜，静默窗口
+    // 被钉到 1500ms——停笔 3.5s 后只打一个字也要等 1.5s 才刷新，违反
+    // 「停笔后的单字输入仍从 300ms 下限刷新」契约。修复后幅度上限与
+    // 时效对齐（GAP_MAX_MS = GAP_FRESH_MS = 3000），该区间间隔不入样本。
+    const { rerender } = renderStats({
+      content: "a",
+      file: "a.md",
+      flushOn: false,
+    });
+    countStatsMock.mockClear();
+
+    // t=0 首次变化（无间隔样本）→ 300ms 下限，先落地一次建立基线
+    act(() => rerender({ content: "ab", file: "a.md", flushOn: false }));
+    act(() => vi.advanceTimersByTime(300));
+    expect(countStatsMock).toHaveBeenCalledTimes(1);
+
+    // 停笔 3200ms（距上次变化累计 3500ms ∈ (3000, 4000]）后敲一个字：
+    // 间隔 3500 超幅度上限不入样本，旧样本也已过期 → 必须从 300ms 下限刷新
+    act(() => vi.advanceTimersByTime(3200)); // t=3500
+    act(() => rerender({ content: "abc", file: "a.md", flushOn: false }));
+    act(() => vi.advanceTimersByTime(STATS_DEBOUNCE_MS - 1));
+    expect(countStatsMock).toHaveBeenCalledTimes(1); // 299ms 未到下限不落地
+    act(() => vi.advanceTimersByTime(1));
+    expect(countStatsMock).toHaveBeenCalledTimes(2); // 恰好 300ms 下限落地
+    expect(countStatsMock).toHaveBeenLastCalledWith("abc");
   });
 
   it("快机器行为不变：间隔远小于下限时仍按 STATS_DEBOUNCE_MS 落地", () => {
