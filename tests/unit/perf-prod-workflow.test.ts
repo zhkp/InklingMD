@@ -261,6 +261,11 @@ describe("benchmark-prod 工作流契约", () => {
     expect(doc).toContain("确认轮取 -retest2");
     expect(doc).toContain("gh run download <RUN_ID> -n perf-prod-<profile>");
     expect(doc).toContain("perf-prod-<profile>-retest2");
+    // -retest 中档（PR #460 评审阻塞项）：复测轮就地出 final 时，最终判定与手工播种的基线
+    // 只在 perf-prod-<profile>-retest 里。无后缀锚点是前缀，会被 -retest / -retest2 行
+    // 顺带满足，不能当中档锚点——缺了这两句，删掉文档「复测取 -retest，」用例仍全绿（评审实测）。
+    expect(doc).toContain("复测取 -retest");
+    expect(doc).toContain("无复测取 perf-prod-<profile>，复测取 -retest，确认轮取 -retest2");
     expect(doc).toContain("check-runs?per_page=100");
     expect(WORKFLOW).toContain("不进 PR 的 statusCheckRollup");
   });
