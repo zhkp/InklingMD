@@ -812,11 +812,22 @@ export function createAttributionAggregator(
  * 连续输入采集：每个字符一次 execCommand('insertText')（走真实 beforeinput 路径，
  * 全程在页面内，不受 CDP 往返噪声污染）。
  * 返回两类延迟 + 实际插入长度，供上层做「是否真的插进去了」的假阴性校验。
+ *
+ * t0/t1 是 burst 在页面时间轴（performance.now）上的起止（#463）：
+ * CDP 诊断需要把 profile 采样与 burst 窗口对齐到同一时间轴；
+ * 对 input 场景是新增字段，既有指标（sync/paint/inserted/allApplied）口径不变。
  */
 export function runInputBurst(opts: {
   count: number;
   text: string;
-}): Promise<{ sync: number[]; paint: number[]; inserted: number; allApplied: boolean }> {
+}): Promise<{
+  sync: number[];
+  paint: number[];
+  inserted: number;
+  allApplied: boolean;
+  t0: number;
+  t1: number;
+}> {
   const editor = document.querySelector(".ProseMirror") as HTMLElement | null;
   if (!editor) throw new Error("perf: 未找到 .ProseMirror");
   const before = (editor.textContent ?? "").length;
@@ -828,18 +839,20 @@ export function runInputBurst(opts: {
     new Promise<void>((r) => requestAnimationFrame(() => r()));
 
   return (async () => {
+    const t0 = performance.now();
     for (let i = 0; i < opts.count; i += 1) {
       await nextFrame();
-      const t0 = performance.now();
+      const a = performance.now();
       const applied = document.execCommand("insertText", false, opts.text);
-      const t1 = performance.now();
+      const b = performance.now();
       await nextFrame();
-      const t2 = performance.now();
+      const c = performance.now();
       if (!applied) allApplied = false;
-      sync.push(t1 - t0);
-      paint.push(t2 - t0);
+      sync.push(b - a);
+      paint.push(c - a);
     }
+    const t1 = performance.now();
     const after = (editor.textContent ?? "").length;
-    return { sync, paint, inserted: after - before, allApplied };
+    return { sync, paint, inserted: after - before, allApplied, t0, t1 };
   })();
 }

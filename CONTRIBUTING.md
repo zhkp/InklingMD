@@ -172,6 +172,31 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
 （本项目最重的渲染元素）、每 5 节含一张真实可解码的图片。这是**有意为之**——负载太轻会测不出
 真实卡顿；代价是大档位在无 GPU 的 CI 上更接近帧预算边界，因此 CI 侧只做相对回归判定。
 
+### CDP CPU Profiler 诊断（opt-in，#457/#463 沉淀）
+
+benchmark 的 longtask 指标只回答「有没有长任务、多长」，回答不了「这段时间主线程在哪个函数里」。
+`tests/perf/cdp-trace.ts` 提供函数级归因能力：CDP `Profiler`（缺省 1ms 采样）捕获调用栈时间线，
+与 longtask / statsSettle 事件对齐到同一页面时间轴，按类别归类（`native:(program)` /
+`milkdown:render/deco` / `milkdown:position-resolve` / `native:execCommand` / `react` / `app` 等）。
+
+```bash
+# 默认 20k 行 rich 档；本机需 PERF_PORT 覆盖保留端口段
+PERF_CDP_TRACE=1 PERF_PORT=3000 npx playwright test \
+  --config tests/perf/playwright.perf.config.ts diagnostics/cdp-trace.spec.ts
+PERF_CDP_TRACE_LINES=1000 ...   # 小档快速迭代
+PERF_CDP_TRACE_OUT=tmp/xxx.json # 报告落盘路径（默认 tmp/cdp-trace-output.json，gitignored）
+```
+
+口径与约束：
+
+- **opt-in**：仅 `PERF_CDP_TRACE=1` 时运行，不进默认 benchmark、不影响 CI 门禁与基线；
+- 报告是**诊断数据**（函数级占比 + 逐桶时间线 + 长任务归因），不与 CI 绝对值直接对比；
+- 归类/对齐/聚合是纯逻辑（`tests/unit/perf-cdp-trace.test.ts` 用 #457 实测 profile 切片锁定口径），
+  改类别口径或时间线换算必须同步更新单测——报告里的每个数字都应可从纯函数复算；
+- 类别口径与 #457/#463 的诊断报告一致，chunk 命名依赖 `vite.config.ts` 的 manualChunks
+  （vendor_milkdown / vendor_framework / index-*），prod 构建下才完整生效；dev server 下
+  应用模块按 `/src/` 识别、其余落 other。
+
 ### 判定规则
 
 - 相对判定：耗时/帧间隔的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）；
