@@ -7,7 +7,8 @@
 //    选区、撤销历史、lastSynced 基线与大纲快照写入按路径索引的有界 LRU 缓存；
 // 2. 切回缓存命中的文档时跳过 Markdown 解析与冗余序列化，先挂载首屏分片，
 //    再按**宏任务**追加尾部块（rAF 会和页面自身的逐帧布局读取挤进同一个渲染任务，
-//    见 startDocHydration 里的实测说明），把每帧主线程耗时压到 50ms 以下；
+//    见 startDocHydration 里的实测说明）；分片大小取 250 块/片，在「总时长」与
+//    「单帧耗时」之间折中，不以 50ms 单帧为目标（取舍理由见 HYDRATION_CHUNK_SIZE 注释）；
 // 3. 水合期间用 `min-height` 占位撑住滚动容器高度，避免「逐帧长高」把
 //    「等高度收敛」类判定（switchMs）拉长成整个水合时长。
 
@@ -248,7 +249,7 @@ export interface StartHydrationOptions {
 /**
  * 将 fullDoc 写入 ProseMirror 视图。
  * 小文档（childCount <= chunkSize）单步同步替换；
- * 大文档先挂载首个分片保证首屏立即可见，随后按帧追加尾部块。
+ * 大文档先挂载首个分片保证首屏立即可见，随后按宏任务追加尾部块。
  */
 export function startDocHydration({
   view,
