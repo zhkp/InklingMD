@@ -44,10 +44,11 @@ function stripTrailingComments(block: string, commentIndent: number): string {
 /**
  * 解析工作流所有 job 的 check 名（#453）。
  *
- * GitHub Actions 的 check 名 = job 的 `name`，缺省回落到 job id；`gh pr checks`
- * 按 name 去重，同名时只保留一条——所以「prod 与 dev 不重名」必须从 YAML 实际
- * 声明的 name 上验证，而不是靠 job id 推测。只认 4 空格缩进的 job 属性，
- * 不会命中 6 空格起的 `- name:` 步骤。
+ * GitHub Actions 的 check 名 = job 的 `name`，缺省回落到 job id；prod 与 dev
+ * 重名时，commit 级 check-runs 列表里两套结果混在一起、无法按名字分辨来源
+ * （手动 dispatch 的 check 不进 PR rollup，#455；不要用 `gh pr checks` 核对 prod）
+ * ——所以「不重名」必须从 YAML 实际声明的 name 上验证，而不是靠 job id 推测。
+ * 只认 4 空格缩进的 job 属性，不会命中 6 空格起的 `- name:` 步骤。
  */
 function jobCheckNames(source: string): { id: string; checkName: string }[] {
   const jobsStart = source.indexOf("\njobs:\n");
@@ -214,8 +215,9 @@ describe("benchmark-prod 工作流契约", () => {
     const devNames = new Set(dev.map((j) => j.checkName));
     expect([...devNames].sort()).toEqual(["benchmark", "retest", "retest2"]);
 
-    // prod 每个 job 必须显式声明 name：缺省会回落到同名的 job id，
-    // `gh pr checks` 又会按 name 只留一条，prod 的 failure 被 dev 遮蔽。
+    // prod 每个 job 必须显式声明 name：缺省会回落到同名的 job id，commit 级
+    // check-runs 里就与 dev 的同名项混在一起、无法按名字分辨来源
+    // （#455：手动 dispatch 的 check 本来就不进 PR rollup，别再靠 `gh pr checks` 核对）。
     for (const job of prod) {
       expect(job.checkName, `prod job ${job.id} 缺少唯一的 name`).toBe(
         `${job.id}-prod`,
@@ -231,6 +233,41 @@ describe("benchmark-prod 工作流契约", () => {
     expect(collisions, `prod 与 dev 的 check 名冲突：${collisions.join("、")}`).toEqual(
       [],
     );
+  });
+
+  it("文档与注释如实描述 prod check 的可见性：不进 PR rollup，核对走 run（#455）", () => {
+    const doc = readFileSync("CONTRIBUTING.md", "utf8");
+
+    // 反面锚点：旧说法（#453 的验收口径）已被实测证伪，不得复述。
+    // 锚定旧句的完整形态可降低（非消除）片段误伤：逐字引用旧句仍会命中。
+    expect(doc, "CONTRIBUTING 仍在声称 gh pr checks 会列出两套").not.toContain(
+      "会**分别列出两套**",
+    );
+    expect(doc, "CONTRIBUTING 仍在用「dev 遮蔽 prod」解释").not.toContain(
+      "不会再被 dev 的",
+    );
+    expect(
+      WORKFLOW,
+      "工作流注释仍在用「gh pr checks 按 name 去重」解释 -prod 后缀",
+    ).not.toContain("`gh pr checks` 按 name 去重");
+
+    // 正面锚点：实测结论 + 可执行的核对入口（run 级别 / commit 级 check-runs）
+    expect(doc, "CONTRIBUTING 缺少 rollup 不可见的结论").toContain("不含 prod 结果");
+    expect(doc).toContain("不把它们并进 PR 的 rollup");
+    expect(doc).toContain("gh run list --workflow=benchmark-prod.yml");
+    expect(doc).toContain("--json databaseId,headSha,status,conclusion");
+    expect(doc).toContain("gh run view <RUN_ID>");
+    // 产物映射必须给全：确认轮的最终判定在 -retest2，只写无后缀会取到上游首轮产物
+    expect(doc).toContain("确认轮取 -retest2");
+    expect(doc).toContain("gh run download <RUN_ID> -n perf-prod-<profile>");
+    expect(doc).toContain("perf-prod-<profile>-retest2");
+    // -retest 中档（PR #460 评审阻塞项）：复测轮就地出 final 时，最终判定与手工播种的基线
+    // 只在 perf-prod-<profile>-retest 里。无后缀锚点是前缀，会被 -retest / -retest2 行
+    // 顺带满足，不能当中档锚点——缺了这两句，删掉文档「复测取 -retest，」用例仍全绿（评审实测）。
+    expect(doc).toContain("复测取 -retest");
+    expect(doc).toContain("无复测取 perf-prod-<profile>，复测取 -retest，确认轮取 -retest2");
+    expect(doc).toContain("check-runs?per_page=100");
+    expect(WORKFLOW).toContain("不进 PR 的 statusCheckRollup");
   });
 
   it("以生产构建口径运行，并逐 job 把档位/场景/播种/绝对判定接上（#421 评审 R5-1）", () => {
