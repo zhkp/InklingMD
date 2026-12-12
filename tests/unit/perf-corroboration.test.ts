@@ -106,6 +106,8 @@ interface RawOptions {
   /** 掉帧率（%），默认 3.75；绝对行的门槛是 10%（report.mjs 的 JANK_RATE_LIMIT_PCT） */
   jankRatePct?: number;
   absoluteEligible?: boolean;
+  /** 单次最长长任务（ms）；M 档绝对阈值 100ms。不传则不产出 longTaskMaxMs(绝对) 行 */
+  longTaskMaxMs?: number;
 }
 
 function rawFor({
@@ -113,6 +115,7 @@ function rawFor({
   longFrameCount,
   jankRatePct = 3.75,
   absoluteEligible = false,
+  longTaskMaxMs,
 }: RawOptions): unknown {
   return {
     id: ID,
@@ -136,6 +139,7 @@ function rawFor({
       longFrameCount,
       longTaskCount: 0,
       longTaskMs: 0,
+      longTaskMaxMs,
       cls: 0,
       heapDeltaMB: 0,
     },
@@ -243,10 +247,15 @@ describe("派生指标的佐证基准（#270）", () => {
 
   it("绝对行不受佐证约束：只有绝对行 FAIL 时照常 exit 1", () => {
     // 相对行全部不超（frameMs.p95 = 23.0），只有绝对行超：
-    // 帧预算 16.7ms → 绝对 p95 门槛 2×16.7 = 33.4ms；掉帧率门槛 10%
+    // longTaskMaxMs = 150ms > M 档绝对阈值 100ms（帧预算绝对行已转披露、不再判定）。
     // #294：绝对行同样需要第三个 runner 确认——它此前也是「双超即判 FAIL」，
     // 不补确认轮就会成为假 FAIL 的漏网口。
-    const absolute = { frameP95: 23.0, jankRatePct: 20, absoluteEligible: true };
+    const absolute = {
+      frameP95: 23.0,
+      jankRatePct: 20,
+      absoluteEligible: true,
+      longTaskMaxMs: 150,
+    };
     writeRaw("raw", { ...absolute, longFrameCount: 8 });
     writeRaw("raw-retest", { ...absolute, longFrameCount: 8.5 });
     writeRaw("raw-retest2", { ...absolute, longFrameCount: 8.5 });
@@ -256,8 +265,8 @@ describe("派生指标的佐证基准（#270）", () => {
 
     // 相对派生行仍因「无主指标佐证」只提示 WARN（说明佐证守卫只作用于相对行）
     expect(row("longFrameCount")).toContain("WARN（派生指标无主指标佐证（疑似运行抖动））");
-    // 绝对行自己照常判 FAIL（它是派生指标名，但不吃佐证规则）
-    expect(reportTable()).toMatch(/jankRatePct\(绝对\).*FAIL（复测仍超帧预算 \+ 末轮仍超）/);
+    // 绝对行自己照常判 FAIL（longTaskMaxMs(绝对) 不吃佐证规则）
+    expect(reportTable()).toMatch(/longTaskMaxMs\(绝对\)[^\n]*FAIL（复测仍超单次长任务阈值 100ms \+ 末轮仍超）/);
     expect(result.status).toBe(1);
   });
 });
