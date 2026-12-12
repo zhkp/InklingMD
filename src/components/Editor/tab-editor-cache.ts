@@ -7,7 +7,8 @@
 //    选区、撤销历史、lastSynced 基线与大纲快照写入按路径索引的有界 LRU 缓存；
 // 2. 切回缓存命中的文档时跳过 Markdown 解析与冗余序列化，先挂载首屏分片，
 //    再按**宏任务**追加尾部块（rAF 会和页面自身的逐帧布局读取挤进同一个渲染任务，
-//    见 startDocHydration 里的实测说明），把每帧主线程耗时压到 50ms 以下；
+//    见 startDocHydration 里的实测说明）；分片大小取 250 块/片，在「总时长」与
+//    「单帧耗时」之间折中，不以 50ms 单帧为目标（取舍理由见 HYDRATION_CHUNK_SIZE 注释）；
 // 3. 水合期间用 `min-height` 占位撑住滚动容器高度，避免「逐帧长高」把
 //    「等高度收敛」类判定（switchMs）拉长成整个水合时长。
 
@@ -17,15 +18,17 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type { EditorOutlineSnapshot } from "../../lib/outline";
 
 /**
- * 分片大小按路径分档（#426 实测）：
- * - 首次打开（无缓存、要从 Markdown 解析）：可选块多、没有历史高度可占位，
- *   TTI 由总工作量决定，分片越大帧数越少、总耗时越短（实测 250 块/片比 32 块/片
- *   快 2.6 倍），因此用大分片；
- * - 切回已缓存的 tab：高度占位已经把「等高度收敛」的窗口缩到首帧，
- *   单帧越小越不会顶出长任务，因此用小分片。
+ * 水合分片大小（块/片）。
+ *
+ * 总水合时长 ≈ 真实工作量 + 片数 × 宏任务排队延迟：每片之间用 `setTimeout(0)` 让出主线程，
+ * 浏览器对嵌套定时器有 ~4ms 下限，所以片数越多，光排队就越久。实测 250 块/片比
+ * 32 块/片快 2.6 倍（#426）；20k 块文档在 32 块/片下要 625 个宏任务，仅排队就 ≥2.5s。
+ *
+ * 曾按路径分档：切 tab 用 32 块/片，只为把单帧压到 50ms 以下——但 50ms 是 Long Task 的
+ * 统计定义线，不是体感线。切 tab 时用户感知到的是「内容多久全部出来」，单帧 40–60ms
+ * 的卡顿在一次性操作里不可感；为了指标牺牲总时长是本末倒置，因此统一为同一个值。
  */
-export const HYDRATION_CHUNK_SIZE_FIRST_OPEN = 250;
-export const HYDRATION_CHUNK_SIZE_TAB_SWITCH = 32;
+export const HYDRATION_CHUNK_SIZE = 250;
 
 /** 默认最多缓存的标签页数量 */
 export const DEFAULT_MAX_CACHED_TABS = 12;
@@ -246,7 +249,7 @@ export interface StartHydrationOptions {
 /**
  * 将 fullDoc 写入 ProseMirror 视图。
  * 小文档（childCount <= chunkSize）单步同步替换；
- * 大文档先挂载首个分片保证首屏立即可见，随后按帧追加尾部块。
+ * 大文档先挂载首个分片保证首屏立即可见，随后按宏任务追加尾部块。
  */
 export function startDocHydration({
   view,
@@ -256,7 +259,7 @@ export function startDocHydration({
   historyState,
   initialOutline,
   heightPlaceholder,
-  chunkSize = HYDRATION_CHUNK_SIZE_TAB_SWITCH,
+  chunkSize = HYDRATION_CHUNK_SIZE,
   renumberFormulas = false,
   onComplete,
 }: StartHydrationOptions): HydrationTask {

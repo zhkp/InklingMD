@@ -132,7 +132,9 @@ describe("MarkdownEditor 真实挂载（#431 评审）", () => {
   });
 
   it("水合窗口内点击已挂载前缀后切走：缓存的是现场选区，不是启动水合前的旧选区", async () => {
-    const BLOCKS = 80;
+    // 分片大小为 250 块（HYDRATION_CHUNK_SIZE）：必须 >250 块才会走「首片 + 尾部宏任务」
+    // 的分片路径；<=250 块会单步同步替换，本用例就复现不出「水合在途」的窗口。
+    const BLOCKS = 400;
     const bigContent =
       Array.from({ length: BLOCKS }, (_, i) => `block-${i}`).join("\n\n") + "\n";
     useWorkspace.setState({
@@ -207,6 +209,9 @@ describe("MarkdownEditor 真实挂载（#431 评审）", () => {
     rerender(<MarkdownEditor {...props("/docs/a.md", bigContent)} />);
     // 缓存命中：首片同步挂载、尾部被按住 → 水合在途
     expect(hasActiveHydration(view)).toBe(true);
+    // 生产接线锁：切 tab 必须按 250 块/片挂首片，而不是曾经为了压单帧调成的 32 块/片
+    // （Epic #387 反例）。这里刻意写死 250 而不是引用常量：常量被改回 32 时本行必须变红。
+    expect(view.state.doc.childCount).toBe(250);
     expect(view.state.doc.childCount).toBeLessThan(BLOCKS);
     expect(view.state.doc.textContent).not.toContain(`block-${BLOCKS - 1}`);
     expect(heldChunks).toBeGreaterThan(0);
