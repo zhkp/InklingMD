@@ -79,7 +79,7 @@ export function installObservers(): void {
 export function readObservers(): {
   longTaskCount: number;
   longTaskMs: number;
-  /** 单次最长长任务（#387 验收「单次 Long Task ≤ 50ms」的数据来源） */
+  /** 单次最长长任务（长任务绝对判定的数据源：增量场景按档位 S ≤ 50 / M ≤ 100 / L ≤ 1000ms，open/save 只披露） */
   longTaskMaxMs: number;
   cls: number;
   heapStartMB: number | null;
@@ -90,7 +90,7 @@ export function readObservers(): {
   const longTaskMs = state
     ? state.longTasks.reduce((sum, d) => sum + d, 0)
     : 0;
-  // 单次最长长任务（#387 验收：单次 Long Task ≤ 50ms）。`longTaskMs` 是总和、
+  // 单次最长长任务（长任务绝对判定的数据源）。`longTaskMs` 是总和、
   // `longTaskCount` 是次数，两者都推不出「最长那一次」，必须单独记。
   const longTaskMaxMs = state
     ? state.longTasks.reduce((max, d) => (d > max ? d : max), 0)

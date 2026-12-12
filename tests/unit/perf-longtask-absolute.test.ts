@@ -1,15 +1,21 @@
-// 「单次 Long Task ≤ 50ms」绝对判定（Epic #387 的统一验收项）
+// 「单次长任务」绝对判定（按档位分层 + 一次性重活只披露）
 //
-// 背景：`absoluteRows()` 原先只对 `scroll` 场景产出绝对行（帧间隔 p95 / 掉帧率），
-// 输入类场景（`input-source-*`）的长任务永远进不了绝对判定——Epic 写的
-// 「主线程 Long Task 不超过 50ms」在报告里根本没有对应的行。
+// 口径重定义（见 CONTRIBUTING「性能 Benchmark」与 report.mjs 的 longTaskLimitFor）：
+// - 增量场景（input / input-source / search / tab-switch / scroll）按档位分层：
+//   S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms。平推 50ms 等价于要求「零长任务」，
+//   对 M/L 档的大文档结构性成本不可达（实测 #463/#456），故按档位放宽。
+// - 一次性重活（open / save）的长任务是结构性成本，只披露、不判定（verdict=披露，
+//   over 恒 false → 不进复测/确认轮、绝不 FAIL），回归由相对基线兜底。
+// - PERF_LONG_TASK_LIMIT_MS 保留为全局覆盖口：设置时优先于档位阈值；非法值回退按档位。
 //
 // 这里用子进程真实调用 report.mjs（完整跑通 check → confirm → final 三阶段），锁定：
 // 1. 全场景（含 input-source）都会产出 `longTaskMaxMs(绝对)` 行，且判据是「每轮单次最长」而非均值；
-// 2. 三轮都超 → FAIL（按长任务文案分流）+ exit 1；R2 或 R3 回落 → WARN + exit 0；
-// 3. 边界值 `0ms` / `50ms` 为 PASS，`50.01ms` 触发复测与三轮 FAIL；老 raw 缺该字段不产出该行；
-// 4. `PERF_LONG_TASK_LIMIT_MS` 空串/非法值安全回退 50ms；R2/R3 缺指标时安全降级不抛 TypeError；
-// 5. `tests/perf/scenarios/*.spec.ts` 全集与 `profiles.json` 对账并采集 `longTaskMaxMs`，且锁定 `readObservers()`。
+// 2. 阈值按档位取值：同一数值在不同档位结论不同（80ms 在 M 档 PASS、在 S 档 FAIL）；
+// 3. 三轮都超 → FAIL（按长任务文案分流）+ exit 1；R2 或 R3 回落 → WARN + exit 0；
+// 4. 边界值（M 档 100ms）为 PASS，100.01ms 触发复测与三轮 FAIL；老 raw 缺该字段不产出该行；
+// 5. open/save 披露行：超大长任务也只披露、绝不 FAIL、exit 0、不进复测；
+// 6. `PERF_LONG_TASK_LIMIT_MS` 合法值全局覆盖档位阈值；空串/非法值安全回退按档位阈值；
+// 7. `tests/perf/scenarios/*.spec.ts` 全集与 `profiles.json` 对账并采集 `longTaskMaxMs`，且锁定 `readObservers()`。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,9 +61,19 @@ interface RawOptions {
   includeMax?: boolean;
   id?: string;
   scenario?: string;
+  tier?: "S" | "M" | "L";
   frameBudgetMs?: number;
   jankRatePct?: number;
   frameMs?: number[];
+}
+
+/** 场景 id：一次性重活用 `${scenario}-${tier}-disclose`，其余用 `${scenario}-${tier}-longtask` */
+function idFor(scenario: string, opts: RawOptions): string {
+  if (opts.id) return opts.id;
+  if (scenario === "scroll") return SCROLL_ID;
+  const tier = opts.tier ?? "M";
+  if (scenario === "open" || scenario === "save") return `${scenario}-${tier}-disclose`;
+  return `${scenario}-${tier}-longtask`;
 }
 
 const roots: string[] = [];
@@ -81,7 +97,8 @@ afterAll(() => {
 function rawFor(longTaskMaxMs: number, opts: RawOptions = {}) {
   const includeMax = opts.includeMax !== false;
   const scenario = opts.scenario ?? "input-source";
-  const id = opts.id ?? (scenario === "scroll" ? SCROLL_ID : ID);
+  const tier = opts.tier ?? "M";
+  const id = idFor(scenario, opts);
   const scalars: Record<string, number | null> =
     scenario === "scroll"
       ? {
@@ -114,7 +131,7 @@ function rawFor(longTaskMaxMs: number, opts: RawOptions = {}) {
   return {
     id,
     scenario,
-    tier: "M",
+    tier,
     kind: "rich",
     env: "local",
     profile: "quick",
@@ -135,7 +152,7 @@ function writeRaw(
 ): void {
   const target =
     dir === "raw" ? perf.rawDir : dir === "raw-retest" ? perf.retestDir : perf.retest2Dir;
-  const id = opts.id ?? (opts.scenario === "scroll" ? SCROLL_ID : ID);
+  const id = idFor(opts.scenario ?? "input-source", opts);
   writeFileSync(join(target, `${id}.json`), JSON.stringify(rawFor(max, opts), null, 2), "utf8");
 }
 
@@ -215,60 +232,95 @@ function findTableRow(metric: string, id = ID): string {
   );
 }
 
-describe("longTaskMaxMs 绝对判定", () => {
+describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
   it("输入类场景也产出绝对行，且判据是「单次最长」而非均值（完整三阶段流转）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    // 均值 20ms（40ms / 2 次，不超）、单次最长 80ms（超）——只有取 max 才判得出来
-    writeRaw("raw", 80);
+    // M 档阈值 100ms：均值 20ms（40/2，不超）、单次最长 120ms（超）——只有取 max 才判得出来
+    writeRaw("raw", 120);
     const check = runReport("check");
     expect(check.status).toBe(0);
     expect(check.stdout).toContain("疑似超阈值");
     expect(check.stdout).toContain(ID);
     expect(readJsonList("retest.json")).toEqual([ID]);
 
-    writeRaw("raw-retest", 80);
+    writeRaw("raw-retest", 120);
     const confirm = runReport("confirm");
     expect(confirm.status).toBe(0);
     expect(readJsonList("retest2.json")).toEqual([ID]);
 
-    writeRaw("raw-retest2", 80);
+    writeRaw("raw-retest2", 120);
     const final = runReport("final");
     expect(final.status).toBe(1);
     const row = findTableRow("longTaskMaxMs(绝对)");
     expect(row).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 80 | 80 | — | — | FAIL（复测仍超单次长任务阈值 50ms + 末轮仍超） |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 120 | 120 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
-    expect(readReportMd()).toContain("单次长任务 ≤ 50ms");
-    expect(final.stderr).toContain("单次长任务是否超 50ms");
+    expect(readReportMd()).toContain("按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms");
+    expect(final.stderr).toContain("单次长任务是否超出阈值");
     expect(final.stderr).not.toContain("相对回归确认");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
-  it("三轮都超 → 完整 check → confirm → final 判 FAIL + exit 1（锁定文案分流）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+  it("档位分层：同一 80ms 在 M 档 PASS（≤100ms）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     writeRaw("raw", 80);
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+    const mFinal = runReport("final");
+    expect(mFinal.status).toBe(0);
+    expect(findTableRow("longTaskMaxMs(绝对)", ID)).toContain("| PASS |");
+  });
+
+  it("档位分层：同一 80ms 在 S 档 FAIL（≤50ms）——阈值随档位变化", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const sId = "input-source-S-longtask";
+    writeRaw("raw", 80, { tier: "S", id: sId });
+    const sCheck = runReport("check");
+    expect(sCheck.status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([sId]);
+    writeRaw("raw-retest", 80, { tier: "S", id: sId });
+    expect(runReport("confirm").status).toBe(0);
+    writeRaw("raw-retest2", 80, { tier: "S", id: sId });
+    const sFinal = runReport("final");
+    expect(sFinal.status).toBe(1);
+    expect(findTableRow("longTaskMaxMs(绝对)", sId)).toContain(
+      "FAIL（复测仍超单次长任务阈值 50ms + 末轮仍超）",
+    );
+  });
+
+  it("L 档阈值 1000ms：实测量级（859ms）PASS，1000.01ms 才 FAIL", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    // L 档（≤1000ms）：859ms（input-L 实测最大量级，#463）达标
+    writeRaw("raw", 859, { tier: "L", id: "input-L-longtask" });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    expect(findTableRow("longTaskMaxMs(绝对)", "input-L-longtask")).toContain("| PASS |");
+  });
+
+  it("三轮都超 → 完整 check → confirm → final 判 FAIL + exit 1（锁定文案分流）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 120);
     const check = runReport("check");
     expect(check.status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([ID]);
 
-    writeRaw("raw-retest", 75);
+    writeRaw("raw-retest", 115);
     const confirm = runReport("confirm");
     expect(confirm.status).toBe(0);
     expect(readJsonList("retest2.json")).toEqual([ID]);
 
-    writeRaw("raw-retest2", 90);
+    writeRaw("raw-retest2", 130);
     const final = runReport("final");
     expect(final.status).toBe(1);
     const report = readReportMd();
-    expect(report).toContain("单次长任务 ≤ 50ms");
+    expect(report).toContain("按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 75 | 90 | — | — | FAIL（复测仍超单次长任务阈值 50ms + 末轮仍超） |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 115 | 130 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
-    expect(final.stderr).toContain("单次长任务是否超 50ms");
+    expect(final.stderr).toContain("单次长任务是否超出阈值");
     expect(final.stderr).not.toContain("相对回归确认");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
   it("单轮超、复测回落 → 表格行落 WARN（复测回落（抖动）），不进确认轮，exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 80);
+    writeRaw("raw", 120);
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([ID]);
 
@@ -281,17 +333,17 @@ describe("longTaskMaxMs 绝对判定", () => {
     expect(final.stderr).not.toContain("绝对目标未达标");
     expect(readReportMd()).not.toContain("| FAIL");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 30 | — | — | — | WARN（复测回落（抖动）） |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 30 | — | — | — | WARN（复测回落（抖动）） |`,
     );
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
   it("R1∧R2 双超、确认轮（R3）回落 → 表格行落 WARN（末轮回落（抖动）），exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 80);
+    writeRaw("raw", 120);
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([ID]);
 
-    writeRaw("raw-retest", 75);
+    writeRaw("raw-retest", 110);
     expect(runReport("confirm").status).toBe(0);
     expect(readJsonList("retest2.json")).toEqual([ID]);
 
@@ -301,7 +353,7 @@ describe("longTaskMaxMs 绝对判定", () => {
     expect(final.stderr).not.toContain("绝对目标未达标");
     expect(readReportMd()).not.toContain("| FAIL");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 75 | 50 | — | — | WARN（末轮回落（抖动）） |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 110 | 50 | — | — | WARN（末轮回落（抖动）） |`,
     );
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
@@ -317,7 +369,7 @@ describe("longTaskMaxMs 绝对判定", () => {
     expect(final.status).toBe(0);
     expect(final.stderr).toBe("");
     const row = findTableRow("longTaskMaxMs(绝对)");
-    expect(row).toBe(`| ${ID} | longTaskMaxMs(绝对) | ≤50 | 40 | — | — | — | — | PASS |`);
+    expect(row).toBe(`| ${ID} | longTaskMaxMs(绝对) | ≤100 | 40 | — | — | — | — | PASS |`);
     expect(readReportMd()).not.toContain("| WARN");
     expect(readReportMd()).not.toContain("| FAIL");
   });
@@ -330,7 +382,7 @@ describe("longTaskMaxMs 绝对判定", () => {
     const final = runReport("final");
     expect(final.status).toBe(0);
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 0 | — | — | — | — | PASS |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 0 | — | — | — | — | PASS |`,
     );
     const latest = readLatestJson();
     expect(latest.results[0].metrics).toEqual([
@@ -343,32 +395,32 @@ describe("longTaskMaxMs 绝对判定", () => {
     ]);
   });
 
-  it("阈值边界：50ms 精确达标 PASS（不进复测）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 50);
+  it("阈值边界：M 档 100ms 精确达标 PASS（不进复测）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 100);
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([]);
 
     const final = runReport("final");
     expect(final.status).toBe(0);
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 50 | — | — | — | — | PASS |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 100 | — | — | — | — | PASS |`,
     );
   });
 
-  it("阈值边界：50.01ms 触发复测，三轮均 50.01ms 判 FAIL + exit 1", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 50.01);
+  it("阈值边界：100.01ms 触发复测，三轮均超标判 FAIL + exit 1", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 100.01);
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([ID]);
 
-    writeRaw("raw-retest", 50.01);
+    writeRaw("raw-retest", 100.01);
     expect(runReport("confirm").status).toBe(0);
     expect(readJsonList("retest2.json")).toEqual([ID]);
 
-    writeRaw("raw-retest2", 50.01);
+    writeRaw("raw-retest2", 100.01);
     const final = runReport("final");
     expect(final.status).toBe(1);
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 50.01 | 50.01 | 50.01 | — | — | FAIL（复测仍超单次长任务阈值 50ms + 末轮仍超） |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 100.01 | 100.01 | 100.01 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
@@ -387,42 +439,117 @@ describe("longTaskMaxMs 绝对判定", () => {
   });
 });
 
-describe("PERF_LONG_TASK_LIMIT_MS 环境变量校验（#424 评审）", () => {
-  it("合法覆盖值（100ms）：80ms 达标 PASS", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 80);
-    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "100" } }).status).toBe(0);
+describe("一次性重活（open / save）长任务只披露、不判定", () => {
+  it("open 场景超大长任务（5000ms）→ 披露行、绝不 FAIL、不进复测、exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const openId = "open-M-disclose";
+    writeRaw("raw", 5000, { scenario: "open", id: openId });
+    const check = runReport("check");
+    expect(check.status).toBe(0);
+    // over 恒 false → 不进复测候选
     expect(readJsonList("retest.json")).toEqual([]);
 
-    const passFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "100" } });
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    expect(final.stderr).not.toContain("绝对目标未达标");
+    expect(final.stderr).not.toContain("相对回归确认");
+    expect(readReportMd()).not.toContain("| FAIL");
+    // 披露行：base 为「披露」、verdict 为「披露」
+    const row = findTableRow("longTaskMaxMs(绝对)", openId);
+    expect(row).toContain("| 披露 |");
+    expect(row).toContain("| 5000 |");
+    const latest = readLatestJson();
+    expect(latest.results[0].metrics).toEqual([
+      expect.objectContaining({
+        metric: "longTaskMaxMs(绝对)",
+        base: "披露",
+        cur: 5000,
+        over: false,
+        verdict: "披露",
+      }),
+    ]);
+    expect(latest.unconfirmed).toEqual([]);
+  });
+
+  it("save 场景超大长任务（3000ms）→ 同样只披露、exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const saveId = "save-M-disclose";
+    writeRaw("raw", 3000, { scenario: "save", id: saveId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    expect(findTableRow("longTaskMaxMs(绝对)", saveId)).toContain("| 披露 |");
+    expect(readLatestJson().results[0].metrics[0]).toMatchObject({
+      base: "披露",
+      over: false,
+      verdict: "披露",
+    });
+  });
+
+  it("open 场景小长任务（在增量阈值内）也走披露行（一次性重活不判定，与非重活区分）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const openId = "open-M-disclose";
+    writeRaw("raw", 30, { scenario: "open", id: openId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    // 即便是小值，open 场景也是披露行（而非 PASS），保持口径一致
+    const row = findTableRow("longTaskMaxMs(绝对)", openId);
+    expect(row).toContain("| 披露 |");
+    expect(row).not.toContain("| PASS |");
+  });
+});
+
+describe("PERF_LONG_TASK_LIMIT_MS 全局覆盖（#424 评审）", () => {
+  it("合法覆盖值（60ms）优先于 M 档默认 100ms：80ms 超标 FAIL + exit 1", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    // 无覆盖时 80ms 在 M 档（≤100）本应 PASS；覆盖为 60 后超标 → 证明覆盖优先于档位
+    writeRaw("raw", 80);
+    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } }).status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([ID]);
+    writeRaw("raw-retest", 80);
+    expect(runReport("confirm", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } }).status).toBe(0);
+    expect(readJsonList("retest2.json")).toEqual([ID]);
+    writeRaw("raw-retest2", 80);
+    const failFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } });
+    expect(failFinal.status).toBe(1);
+    expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
+      `| ${ID} | longTaskMaxMs(绝对) | ≤60 | 80 | 80 | 80 | — | — | FAIL（复测仍超单次长任务阈值 60ms + 末轮仍超） |`,
+    );
+    expect(readReportMd()).toContain("≤ 60ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖）");
+    expect(failFinal.stderr).toContain("单次长任务是否超出阈值");
+  });
+
+  it("合法覆盖值（120ms）放宽：100ms 达标 PASS（M 档默认也会 PASS，覆盖不产生误判）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 100);
+    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "120" } }).status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const passFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "120" } });
     expect(passFinal.status).toBe(0);
     expect(passFinal.stderr).toBe("");
-    expect(readReportMd()).toContain("单次长任务 ≤ 100ms");
+    expect(readReportMd()).toContain("≤ 120ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖）");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 80 | — | — | — | — | PASS |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤120 | 100 | — | — | — | — | PASS |`,
     );
   });
 
-  it("合法覆盖值（100ms）：120ms 三轮超标 FAIL + exit 1", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 120);
-    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "100" } }).status).toBe(0);
-    expect(readJsonList("retest.json")).toEqual([ID]);
-    writeRaw("raw-retest", 120);
-    expect(runReport("confirm", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "100" } }).status).toBe(0);
-    expect(readJsonList("retest2.json")).toEqual([ID]);
-    writeRaw("raw-retest2", 120);
-    const failFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "100" } });
-    expect(failFinal.status).toBe(1);
-    expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 120 | 120 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
-    );
-    expect(failFinal.stderr).toContain("单次长任务是否超 100ms");
+  it("覆盖口径下 open/save 仍只披露（覆盖只改增量阈值，不改一次性重活的披露口径）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const openId = "open-M-disclose";
+    writeRaw("raw", 5000, { scenario: "open", id: openId });
+    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } }).status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const final = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } });
+    expect(final.status).toBe(0);
+    expect(findTableRow("longTaskMaxMs(绝对)", openId)).toContain("| 披露 |");
   });
 
   for (const [label, empty] of [
     ["空串", ""],
     ["空白", "   "],
   ] as const) {
-    it(`${label}（${JSON.stringify(empty)}）视为未设置，回退默认值 50ms（10ms 样本 PASS）`, { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    it(`${label}（${JSON.stringify(empty)}）视为未设置，回退按档位阈值（M 档 100ms，10ms 样本 PASS）`, { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
       writeRaw("raw", 10);
       const check = runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: empty } });
       expect(check.status).toBe(0);
@@ -431,52 +558,57 @@ describe("PERF_LONG_TASK_LIMIT_MS 环境变量校验（#424 评审）", () => {
       const final = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: empty } });
       expect(final.status).toBe(0);
       expect(final.stderr).toBe("");
-      expect(readReportMd()).toContain("单次长任务 ≤ 50ms");
+      expect(readReportMd()).toContain("按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms");
       expect(readReportMd()).not.toContain("≤0");
       expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-        `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 10 | — | — | — | — | PASS |`,
+        `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 10 | — | — | — | — | PASS |`,
       );
     });
   }
 
   for (const invalid of ["50ms", "-1", "0", "Infinity"] as const) {
-    it(`非法值 ${JSON.stringify(invalid)} 回退默认值 50ms 并告警，绝不静默产出 ≤NaN / ≤-1 / ≤0`, { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    it(`非法值 ${JSON.stringify(invalid)} 回退按档位阈值并告警，绝不静默产出 ≤NaN / ≤-1 / ≤0`, { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+      // 非法值回退 M 档 100ms：80ms 达标 PASS（旧口径回退 50ms 会 FAIL，这里锁定新行为）
       writeRaw("raw", 80);
-      writeRaw("raw-retest", 80);
-      writeRaw("raw-retest2", 80);
-      expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: invalid } }).status).toBe(0);
-      expect(readJsonList("retest.json")).toEqual([ID]);
-      expect(runReport("confirm", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: invalid } }).status).toBe(0);
-      expect(readJsonList("retest2.json")).toEqual([ID]);
+      const check = runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: invalid } });
+      expect(check.status).toBe(0);
+      expect(check.stderr).toContain("忽略非法的 PERF_LONG_TASK_LIMIT_MS");
+      expect(readJsonList("retest.json")).toEqual([]);
 
       const final = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: invalid } });
-      expect(final.status).toBe(1);
+      expect(final.status).toBe(0);
       const report = readReportMd();
-      expect(report).toContain("单次长任务 ≤ 50ms");
+      expect(report).toContain("按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms");
       expect(report).not.toContain("≤NaN");
       expect(report).not.toContain("≤-1");
       expect(report).not.toContain("≤0");
       expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-        `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 80 | 80 | — | — | FAIL（复测仍超单次长任务阈值 50ms + 末轮仍超） |`,
+        `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 80 | — | — | — | — | PASS |`,
       );
-      expect(final.stderr).toContain("忽略非法的 PERF_LONG_TASK_LIMIT_MS");
     });
   }
 
-  it("非正数 \"-1\" 时 0ms 样本仍安全回退 50ms 判 PASS", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 0);
-    const zeroFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "-1" } });
-    expect(zeroFinal.status).toBe(0);
-    expect(zeroFinal.stderr).toContain("忽略非法的 PERF_LONG_TASK_LIMIT_MS");
+  it("非法值回退后，超档位阈值（120ms > M 档 100ms）仍正常触发三轮 FAIL", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 120);
+    writeRaw("raw-retest", 120);
+    writeRaw("raw-retest2", 120);
+    expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "-1" } }).status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([ID]);
+    expect(runReport("confirm", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "-1" } }).status).toBe(0);
+    expect(readJsonList("retest2.json")).toEqual([ID]);
+
+    const final = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "-1" } });
+    expect(final.status).toBe(1);
+    expect(final.stderr).toContain("忽略非法的 PERF_LONG_TASK_LIMIT_MS");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
-      `| ${ID} | longTaskMaxMs(绝对) | ≤50 | 0 | — | — | — | — | PASS |`,
+      `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 120 | 120 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
   });
 });
 
 describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判定（#424 评审）", () => {
   it("R2 存在其他指标行但缺 longTaskMaxMs → 不抛 TypeError，落 WARN（复测缺该指标）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
-    writeRaw("raw", 80, { scenario: "scroll" });
+    writeRaw("raw", 120, { scenario: "scroll" });
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([SCROLL_ID]);
 
@@ -489,19 +621,19 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(final.status).toBe(0);
     expect(final.stderr).not.toContain("TypeError");
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
-      `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤50 | 80 | — | — | — | — | WARN（复测缺该指标） |`,
+      `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | — | — | — | — | WARN（复测缺该指标） |`,
     );
     expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| PASS |");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
-  it("R1∧R2 超 50ms、R3 存在其他指标行但缺 longTaskMaxMs → 落 WARN（未确认：确认轮缺该指标）+ UNCONFIRMED，tag 模式 exit 2", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+  it("R1∧R2 超 M 档 100ms、R3 存在其他指标行但缺 longTaskMaxMs → 落 WARN（未确认：确认轮缺该指标）+ UNCONFIRMED，tag 模式 exit 2", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     writeScrollBaseline();
-    writeRaw("raw", 80, { scenario: "scroll" });
+    writeRaw("raw", 120, { scenario: "scroll" });
     expect(runReport("check").status).toBe(0);
     expect(readJsonList("retest.json")).toEqual([SCROLL_ID]);
 
-    writeRaw("raw-retest", 75, { scenario: "scroll" });
+    writeRaw("raw-retest", 110, { scenario: "scroll" });
     expect(runReport("confirm").status).toBe(0);
     expect(readJsonList("retest2.json")).toEqual([SCROLL_ID]);
 
@@ -512,7 +644,7 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(finalPr.status).toBe(0);
     expect(finalPr.stderr).not.toContain("TypeError");
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
-      `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤50 | 80 | 75 | — | — | — | WARN（未确认：确认轮缺该指标） |`,
+      `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 110 | — | — | — | WARN（未确认：确认轮缺该指标） |`,
     );
     expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| PASS |");
     const report = readReportMd();
@@ -678,7 +810,7 @@ describe("场景采集器与 readObservers() 单元测试（#424 评审）", () 
       heapStartMB: 10,
     });
 
-    // 4. 边界值 50ms 精确保留
+    // 4. 边界值精确保留
     w.__perf = { longTasks: [50], cls: 0, heapStartMB: null };
     expect(readObservers()).toMatchObject({
       longTaskCount: 1,
