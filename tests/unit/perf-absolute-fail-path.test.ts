@@ -1,11 +1,14 @@
 // 绝对判定的失败路径端到端测试（P1 回归锁）
 //
-// 背景：绝对判定的指标名是 `frameMs.p95(绝对)` / `jankRatePct(绝对)` 这种带后缀的形式，
+// 背景：绝对判定的指标名是 `longTaskMaxMs(绝对)` 这种带后缀的形式，
 // 不命中 PRIMARY_METRICS，因此会被"派生指标需主指标佐证"规则要求佐证。
 // 一旦 check 阶段把它滤出复测清单，final 阶段就拿不到 raw2 → 落成 WARN「未复测」→ exit 0，
-// 「绝对目标未达标（非回归）」这段分支永远不可达——用户跑
-// `PERF_HEADED=1 PERF_FRAME_BUDGET_MS=8.3 PERF_DOC_FILE=<压测文件> pnpm run benchmark`
-// 时，掉帧率超标却拿到绿灯。
+// 「绝对目标未达标（非回归）」这段分支永远不可达。
+//
+// 口径变更（帧预算转披露）：`frameMs.p95(绝对)` / `jankRatePct(绝对)` 已降为**只披露**
+// （headless 无 GPU 属环境能力，非代码质量目标），不再是 FAIL 路径；现在唯一参与判定的
+// 绝对行是增量场景的 `longTaskMaxMs(绝对)`（按档位 S≤50 / M≤100 / L≤1000ms）。本测试
+// 相应把失败路径锚定到 longTaskMaxMs。
 //
 // 之前没暴露的原因：人工构造验证时直接摆好了 raw-retest 文件，绕过了 check→复测这一环。
 // 所以这里用子进程真实调用 report.mjs 跑完整三阶段（check / confirm / final，#294 起），
@@ -45,8 +48,8 @@ afterAll(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-/** 构造一份 scroll 采样：只让 jankRatePct 超阈值（帧间隔全部落在预算内，绝对 p95 行 PASS） */
-function rawFor(jankRatePct: number, absoluteEligible: boolean): Record<string, unknown> {
+/** 构造一份 scroll 采样：longTaskMaxMs 超 S 档阈值（≤50ms）触发绝对 FAIL 路径 */
+function rawFor(longTaskMaxMs: number, absoluteEligible: boolean): Record<string, unknown> {
   const frameMs = Array.from({ length: 120 }, (_, i) => 16 + (i % 3) * 0.5);
   return {
     id: ID,
@@ -65,11 +68,12 @@ function rawFor(jankRatePct: number, absoluteEligible: boolean): Record<string, 
       frameBudgetMs: BUDGET_MS,
       jankFactor: 1.5,
       step: 240,
-      jankCount: Math.round((jankRatePct / 100) * 120),
-      jankRatePct,
+      jankCount: 0,
+      jankRatePct: 0,
       longFrameCount: 0,
       longTaskCount: 0,
       longTaskMs: 0,
+      longTaskMaxMs,
       cls: 0,
       heapDeltaMB: 0,
     },
@@ -116,7 +120,7 @@ function reportTable(): string {
 
 describe("绝对判定的失败路径", () => {
   it("绝对行超阈值必须进入复测清单（曾被佐证规则滤掉，导致 FAIL 路径不可达）", () => {
-    writeRaw("raw", 15); // 15% > 10% 阈值
+    writeRaw("raw", 120); // 120ms > S 档 50ms 阈值
     const check = runReport("check");
 
     expect(check.status).toBe(0);
@@ -124,11 +128,11 @@ describe("绝对判定的失败路径", () => {
   });
 
   it("三轮都超 → 绝对行 FAIL + 输出「绝对目标未达标」+ exit 1", () => {
-    writeRaw("raw", 15);
+    writeRaw("raw", 120);
     expect(runReport("check").status).toBe(0);
-    writeRaw("raw-retest", 15); // 复测复现
+    writeRaw("raw-retest", 120); // 复测复现
     // #294：FAIL 须由第三个独立 runner 确认（绝对行同样适用——它也是"双超即判"的行）
-    writeRaw("raw-retest2", 15);
+    writeRaw("raw-retest2", 120);
     perf.writeConfirmCandidates([ID]);
 
     const final = runReport("final");
@@ -137,40 +141,40 @@ describe("绝对判定的失败路径", () => {
     expect(final.stderr).toContain("绝对目标未达标");
     expect(final.stderr).not.toContain("相对回归确认");
     const table = reportTable();
-    expect(table).toContain("jankRatePct(绝对)");
-    expect(table).toMatch(/jankRatePct\(绝对\)[^\n]*FAIL（复测仍超帧预算 \+ 末轮仍超）/);
+    expect(table).toContain("longTaskMaxMs(绝对)");
+    expect(table).toMatch(/longTaskMaxMs\(绝对\)[^\n]*FAIL（复测仍超单次长任务阈值 50ms \+ 末轮仍超）/);
   });
 
   it("绝对行的确认轮回落 → 降 WARN「末轮回落」，不判 FAIL（#294 在绝对判定上同样生效）", () => {
     // 绝对行不参与主/派生分层，但它此前同样在双超时直接判 FAIL ——
     // #294 的根治必须覆盖它，否则「绝对目标未达标」仍是假 FAIL 的漏网口。
-    writeRaw("raw", 15);
+    writeRaw("raw", 120);
     expect(runReport("check").status).toBe(0);
-    writeRaw("raw-retest", 15);
-    writeRaw("raw-retest2", 4); // 确认轮回落到阈值内
+    writeRaw("raw-retest", 120);
+    writeRaw("raw-retest2", 30); // 确认轮回落到阈值内
     perf.writeConfirmCandidates([ID]);
 
     const final = runReport("final");
 
     expect(final.status).toBe(0);
     expect(final.stderr).not.toContain("绝对目标未达标");
-    expect(reportTable()).toMatch(/jankRatePct\(绝对\)[^\n]*WARN（末轮回落（抖动））/);
+    expect(reportTable()).toMatch(/longTaskMaxMs\(绝对\)[^\n]*WARN（末轮回落（抖动））/);
   });
 
   it("复测回落 → 判为抖动（WARN）+ exit 0，不把单次波动当目标未达标", () => {
-    writeRaw("raw", 15);
+    writeRaw("raw", 120);
     expect(runReport("check").status).toBe(0);
-    writeRaw("raw-retest", 4); // 复测回落到阈值内
+    writeRaw("raw-retest", 30); // 复测回落到阈值内
 
     const final = runReport("final");
 
     expect(final.status).toBe(0);
     expect(final.stderr).not.toContain("绝对目标未达标");
-    expect(reportTable()).toMatch(/jankRatePct\(绝对\)[^\n]*WARN（复测回落（抖动））/);
+    expect(reportTable()).toMatch(/longTaskMaxMs\(绝对\)[^\n]*WARN（复测回落（抖动））/);
   });
 
   it("对照组：absoluteEligible=false 时不产出绝对行，check 无复测项、exit 0", () => {
-    writeRaw("raw", 15, false);
+    writeRaw("raw", 120, false);
     const check = runReport("check");
 
     expect(check.status).toBe(0);

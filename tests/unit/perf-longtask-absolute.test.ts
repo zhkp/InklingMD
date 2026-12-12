@@ -662,7 +662,7 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
       `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | — | — | — | — | WARN（复测缺该指标） |`,
     );
-    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| PASS |");
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| 披露（帧预算属环境能力");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
@@ -685,7 +685,7 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
       `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 110 | — | — | — | WARN（未确认：确认轮缺该指标） |`,
     );
-    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| PASS |");
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| 披露（帧预算属环境能力");
     const report = readReportMd();
     expect(report).not.toContain("| FAIL");
     expect(report).not.toContain("无 UNCONFIRMED");

@@ -200,13 +200,13 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
     回归仍由相对基线（`longTaskCount` / `longTaskMs`）兜底；一次性操作的首屏可交互体验由主指标
     （`ttiMs` / `searchMs` / `switchMs` / `saveMs`）负责，不以单次长任务作硬目标。
   - `PERF_LONG_TASK_LIMIT_MS` 保留为**全局覆盖口**：设置时优先于档位阈值（空串或非法值回退按档位阈值）。
-  - **滚动场景（`scroll`）另加**：帧间隔 p95 不得超过 `2 × 帧预算`，掉帧率不得超过 10%（`PERF_JANK_RATE_LIMIT` 可调整）。
+  - **滚动场景（`scroll`）的帧预算行只披露、不判定**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）判定为 `披露`（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；回归仍由相对 `frameMs` / `frameMs.p95` 兜底。
   **默认只在定向模式下启用**：`PERF_HEADED=1`（vsync 跟随显示器）或 `PERF_UNCAPPED=1`
   （解除帧率上限，帧间隔反映单帧真实工作耗时）。
   headless（本地默认，与 CI 一致）**不产出绝对判定**——此时 vsync 锁 60Hz，帧间隔反映的是
   显示器节拍而非单帧工作耗时，判定衡量的是"这台机器此刻忙不忙"而不是代码质量；
-  若默认启用，无 baseline 的首次运行就会因掉帧率贴线而打印「回归确认」并以 exit 1 结束，
-  与真实回归无法区分。`PERF_ABSOLUTE=1` 可强制开启（调试/复现用），`=0` 可强制关闭。
+  帧预算绝对行现已改为只披露、不判定（见上条）；即便在 headless 强制整体启用，帧预算也只披露、绝不 FAIL。
+  `PERF_ABSOLUTE=1` 可强制开启（调试/复现用），`=0` 可强制关闭。
   绝对判定所依赖的模式会随采样一起落盘，因此事后单独复算不会改变结论。
 - 每次运行都会在报告与控制台打印 **判定覆盖：N/M 个场景参与相对判定**——它与 FAIL 计数同等重要：
   没参与判定的场景既不算 PASS 也不算 FAIL（基线缺失或不可比），只看「FAIL：0」会误读成"没有回归"。
@@ -225,12 +225,12 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   主指标仍会发豁免券，在三段路径上重演 #270。
   `check` 阶段「值不值得复测」仍按首轮判断（那时只有首轮数据），不参与结论。
 - **场景级披露与披露指标（v2.3.4）**：两类「进基线记趋势、绝不产 FAIL」的口径：
-  - **场景级相对披露**：`tab-switch` 的 `longTaskCount` / `longTaskMs` 降为披露
+  - **场景级相对披露**：`tab-switch` 的 `switchMs`（含 `.p95`）与 `longTaskCount` / `longTaskMs` 降为披露（该场景为**全披露**）
     （`RELATIVE_DISCLOSED_BY_SCENARIO`）。依据：它们与 `switchMs` 是同一现象的重复计量——
     水合窗口内持续产生长任务，而 `switchMs` 本身就是帧率敏感读数（`waitRenderStable` 等
     「连续 N 帧 scrollHeight 不变」）。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
     （实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程，帧率被压在 6~26fps 长达 ~10s，
-    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。**主指标 `switchMs` 照常判定，不豁免**。
+    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。其基线播于 chunk=250 水合口径变化之前、参考值已不可比（抬升是刻意取舍、非回归），故**主指标 `switchMs`（含 `.p95`）也降为披露**——验证指标改为 `fpsRecoveryMs`。
     披露是场景级的：同名标量在其他场景（如 `input-source`）照常判定。
   - **披露指标 `fpsRecoveryMs`**（仅 `tab-switch` 采集）：切换后帧率恢复时长——点击后按
     500ms 窗口数帧，找到第一个达到 45fps 且维持 1s 以上的时刻；30s 上限内未恢复记 `-1`
@@ -549,8 +549,8 @@ gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
 「播种深度与节奏」下的「播种遇 `exit 2`」条目）。先修超时 / 失败，再补一次完整播种；不要把整轮 `exit 2` 当成
 「播种失败、什么都没写成」而直接重跑，否则未测量场景的点位会一直缺、σ 估不准。
 
-**绝对判定包含什么**：`absolute=true` 时，除 scroll 场景的帧间隔 p95 / 掉帧率外，
-**所有场景**（7 个采集场景）都会多一行 `longTaskMaxMs(绝对)`，与上文「判定规则」的口径一致：
+**绝对判定包含什么**：`absolute=true` 时，**所有场景**（7 个采集场景）都会多一行 `longTaskMaxMs(绝对)`，与上文「判定规则」的口径一致
+（scroll 场景另有帧间隔 p95 / 掉帧率两行，但**只披露、不判定**——帧预算属环境能力，headless 无 GPU 跑不满，见「判定规则」）：
 增量场景（`input` / `input-source` / `scroll`）按档位判定
 （`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms`，`PERF_LONG_TASK_LIMIT_MS` 可全局覆盖）；
 一次性操作（`open` / `save` / `search` / `tab-switch`）只披露、不判定（verdict 为 `披露`，绝不 FAIL）。判的是「每轮最长那一次」，

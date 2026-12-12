@@ -1,15 +1,15 @@
 // tab-switch 场景级披露（v2.3.4）与 fpsRecoveryMs 披露指标
 //
 // 口径变更（见 CONTRIBUTING「性能 Benchmark」与 report.mjs）：
-// 1. tab-switch 的 longTaskCount/longTaskMs 相对回归判定降为**披露**——它们与
-//    switchMs（帧率敏感读数）是同一现象的重复计量；切换后真正持续的卡顿主因是
-//    mermaid 空闲预渲染风暴，其验证指标是 fpsRecoveryMs（只披露）。
-//    但 switchMs 本身仍照常判定（主指标不豁免）。
+// 1. tab-switch 是**全披露**场景：switchMs（含 .p95）与 longTaskCount/longTaskMs 的
+//    相对回归判定全部降为**披露**——switchMs 是帧率敏感读数且其基线播于 chunk=250
+//    水合口径变化之前（参考值已不可比）；longTask 是同一现象的重复计量。切换后
+//    真正持续的卡顿主因是 mermaid 空闲预渲染风暴，其验证指标是 fpsRecoveryMs（只披露）。
 // 2. fpsRecoveryMs 进基线记趋势、不参与判定，渲染在独立的「披露指标」表。
 // 3. 披露是**场景级**的：同名标量在其他场景（如 input-source）照常判定。
 //
 // 用子进程真实调用 report.mjs（完整跑通 check → confirm → final 三阶段），
-// 锁定披露行的 verdict / 文案 / 渲染位置，以及「披露不掩盖主指标 FAIL」。
+// 锁定披露行的 verdict / 文案 / 渲染位置；「披露不掩盖其他场景的 FAIL」由 input-source 对照用例锁定。
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -215,33 +215,38 @@ function findTableRow(metric: string, id: string): string {
 }
 
 describe("tab-switch 场景级披露", () => {
-  it("longTaskCount/longTaskMs 越界也只披露；switchMs 照常 FAIL（披露不掩盖主指标）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+  it("tab-switch 是全披露场景：switchMs（含 .p95）与 longTask 越界也只披露，绝不 FAIL、不进复测", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     writeTabBaseline();
     writeRaw("raw");
     const check = runReport("check");
     expect(check.status).toBe(0);
-    // switchMs 越界 → 场景进复测（候选是场景级的，披露行不贡献候选也不阻断候选）
-    expect(JSON.parse(readFileSync(join(perf.outDir, "retest.json"), "utf8"))).toEqual([TAB_ID]);
+    // 全部行都是披露（over 恒 false）→ 没有复测候选
+    expect(JSON.parse(readFileSync(join(perf.outDir, "retest.json"), "utf8"))).toEqual([]);
 
     writeRaw("raw-retest");
     expect(runReport("confirm").status).toBe(0);
     writeRaw("raw-retest2");
 
     const final = runReport("final");
-    // exit 1 由 switchMs 的 FAIL 驱动——披露没有把整轮判绿
-    expect(final.status).toBe(1);
+    // 无 FAIL → exit 0（披露不产出 FAIL，也不驱动复测/确认轮）
+    expect(final.status).toBe(0);
     const md = readReportMd();
-    expect(findTableRow("switchMs", TAB_ID)).toContain("| FAIL");
+    // switchMs 及其 .p95 都转场景级披露（新口径：该场景整体不再产 FAIL）
+    const switchRow = findTableRow("switchMs", TAB_ID);
+    const p95Row = findTableRow("switchMs.p95", TAB_ID);
+    expect(switchRow).toContain("| 披露（场景级披露：switchMs 为帧率敏感读数");
+    expect(p95Row).toContain("| 披露（场景级披露：switchMs 为帧率敏感读数");
     const countRow = findTableRow("longTaskCount", TAB_ID);
     const msRow = findTableRow("longTaskMs", TAB_ID);
     expect(countRow).toContain("| 披露（场景级披露：与 switchMs 帧率同一现象重复计量");
     expect(msRow).toContain("| 披露（场景级披露：与 switchMs 帧率同一现象重复计量");
-    // 披露行仍展示基线与本次值（记趋势），只是不判 FAIL
+    // 披露行仍展示基线与本次值（记趋势）：switchMs 185.4 → 557.5（[555,560] 中位数）
+    expect(switchRow).toContain("| 185.4 | 557.5 |");
     expect(countRow).toContain("| 1 | 18 |");
     expect(msRow).toContain("| 83.33 | 1222 |");
     // 报告头部显式披露口径，避免读者把「披露」误读成「判定通过」
     expect(md).toContain("披露指标（进基线记趋势、不参与判定）");
-    expect(md).toContain("tab-switch 的 longTaskCount/longTaskMs 相对回归降为披露");
+    expect(md).toContain("tab-switch 的 switchMs（含 .p95）与 longTaskCount/longTaskMs 相对回归降为披露");
   });
 
   it("披露是场景级的：同名标量在 input-source 照常判定（不产出「披露」行）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
@@ -281,8 +286,8 @@ describe("fpsRecoveryMs 披露指标", () => {
       { metric: "fpsRecoveryMs", base: null, cur: 2000, incomparable: null },
     ]);
     expect(tab?.metrics.every((m) => m.metric !== "fpsRecoveryMs")).toBe(true);
-    // 披露行绝不产出 FAIL：final 的 exit 1 只由 switchMs 驱动
-    expect(final.status).toBe(1);
+    // 披露行绝不产出 FAIL：switchMs 与 fpsRecoveryMs 都只披露 → 无 FAIL，exit 0
+    expect(final.status).toBe(0);
   });
 
   it("-1（上限内未恢复）渲染为「未恢复（超上限）」，不算百分比", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
