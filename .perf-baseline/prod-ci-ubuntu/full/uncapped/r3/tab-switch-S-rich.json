@@ -15,35 +15,39 @@
   },
   "metrics": {
     "switchMs": {
-      "median": 168.3,
-      "p95": 223,
-      "max": 223,
+      "median": 129.4,
+      "p95": 140.2,
+      "max": 140.2,
       "n": 6,
       "history": [
-        168.3
+        168.3,
+        129.4
       ],
       "historyP95": [
-        223
+        223,
+        140.2
       ]
     },
     "longTaskCount": {
-      "median": 0,
+      "median": 1.67,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        0
+        0,
+        1.67
       ]
     },
     "longTaskMs": {
-      "median": 0,
+      "median": 88,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        0
+        0,
+        88
       ]
     },
     "cls": {
@@ -53,6 +57,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -63,40 +68,64 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 43.8,
+      "median": 44.1,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        43.8
+        43.8,
+        44.1
       ]
     },
     "probeLayoutMs": {
-      "median": 11.8,
+      "median": 11.6,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        11.8
+        11.8,
+        11.6
       ]
     },
     "probeCpuMs": {
-      "median": 32,
+      "median": 32.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        32
+        32,
+        32.5
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 54,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        54
+      ]
+    },
+    "fpsRecoveryMs": {
+      "median": 1011,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        1011
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T18:59:03.467Z"
+  "updatedAt": "2026-12-12T19:24:19.555Z"
 }
