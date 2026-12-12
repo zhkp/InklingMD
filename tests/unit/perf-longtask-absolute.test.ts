@@ -1,11 +1,12 @@
-// 「单次长任务」绝对判定（按档位分层 + 一次性重活只披露）
+// 「单次长任务」绝对判定（按档位分层 + 一次性操作只披露）
 //
 // 口径重定义（见 CONTRIBUTING「性能 Benchmark」与 report.mjs 的 longTaskLimitFor）：
-// - 增量场景（input / input-source / search / tab-switch / scroll）按档位分层：
+// - 增量场景（input / input-source / scroll）按档位分层：
 //   S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms。平推 50ms 等价于要求「零长任务」，
 //   对 M/L 档的大文档结构性成本不可达（实测 #463/#456），故按档位放宽。
-// - 一次性重活（open / save）的长任务是结构性成本，只披露、不判定（verdict=披露，
-//   over 恒 false → 不进复测/确认轮、绝不 FAIL），回归由相对基线兜底。
+// - 一次性操作（open / save / search / tab-switch，Epic #387 口径、见 issue #470）的长任务是
+//   结构性成本，只披露、不判定（verdict=披露，over 恒 false → 不进复测/确认轮、绝不 FAIL），
+//   回归由相对基线兜底。
 // - PERF_LONG_TASK_LIMIT_MS 保留为全局覆盖口：设置时优先于档位阈值；非法值回退按档位。
 //
 // 这里用子进程真实调用 report.mjs（完整跑通 check → confirm → final 三阶段），锁定：
@@ -67,12 +68,15 @@ interface RawOptions {
   frameMs?: number[];
 }
 
-/** 场景 id：一次性重活用 `${scenario}-${tier}-disclose`，其余用 `${scenario}-${tier}-longtask` */
+/** 一次性操作场景（与 report.mjs 的 ONE_SHOT_SCENARIOS 对齐；Epic #387、见 issue #470） */
+const ONE_SHOT = new Set(["open", "save", "search", "tab-switch"]);
+
+/** 场景 id：一次性操作用 `${scenario}-${tier}-disclose`，其余用 `${scenario}-${tier}-longtask` */
 function idFor(scenario: string, opts: RawOptions): string {
   if (opts.id) return opts.id;
   if (scenario === "scroll") return SCROLL_ID;
   const tier = opts.tier ?? "M";
-  if (scenario === "open" || scenario === "save") return `${scenario}-${tier}-disclose`;
+  if (ONE_SHOT.has(scenario)) return `${scenario}-${tier}-disclose`;
   return `${scenario}-${tier}-longtask`;
 }
 
@@ -439,7 +443,7 @@ describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
   });
 });
 
-describe("一次性重活（open / save）长任务只披露、不判定", () => {
+describe("一次性操作（open / save / search / tab-switch）长任务只披露、不判定", () => {
   it("open 场景超大长任务（5000ms）→ 披露行、绝不 FAIL、不进复测、exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     const openId = "open-M-disclose";
     writeRaw("raw", 5000, { scenario: "open", id: openId });
@@ -486,7 +490,42 @@ describe("一次性重活（open / save）长任务只披露、不判定", () =>
     });
   });
 
-  it("open 场景小长任务（在增量阈值内）也走披露行（一次性重活不判定，与非重活区分）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+  it("search 场景超大长任务 → 只披露、不判定（Epic #387 一次性操作，issue #470）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const searchId = "search-M-disclose";
+    writeRaw("raw", 4000, { scenario: "search", id: searchId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    expect(final.stderr).not.toContain("绝对目标未达标");
+    expect(findTableRow("longTaskMaxMs(绝对)", searchId)).toContain("| 披露 |");
+    expect(readLatestJson().results[0].metrics[0]).toMatchObject({
+      base: "披露",
+      over: false,
+      verdict: "披露",
+    });
+  });
+
+  it("tab-switch 场景超大长任务（L 档 1500ms > 旧硬目标 1000ms）→ 新口径只披露、绝不 FAIL", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const tabId = "tab-switch-L-disclose";
+    writeRaw("raw", 1500, { scenario: "tab-switch", tier: "L", id: tabId });
+    expect(runReport("check").status).toBe(0);
+    // over 恒 false → 不进复测候选（旧口径下 1500ms > L 档 1000ms 会进复测乃至 FAIL）
+    expect(readJsonList("retest.json")).toEqual([]);
+
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    expect(final.stderr).not.toContain("绝对目标未达标");
+    expect(findTableRow("longTaskMaxMs(绝对)", tabId)).toContain("| 披露 |");
+    expect(readLatestJson().results[0].metrics[0]).toMatchObject({
+      base: "披露",
+      over: false,
+      verdict: "披露",
+    });
+  });
+
+  it("open 场景小长任务（在增量阈值内）也走披露行（一次性操作不判定，与增量场景区分）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     const openId = "open-M-disclose";
     writeRaw("raw", 30, { scenario: "open", id: openId });
     expect(runReport("check").status).toBe(0);
@@ -534,7 +573,7 @@ describe("PERF_LONG_TASK_LIMIT_MS 全局覆盖（#424 评审）", () => {
     );
   });
 
-  it("覆盖口径下 open/save 仍只披露（覆盖只改增量阈值，不改一次性重活的披露口径）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+  it("覆盖口径下一次性操作仍只披露（覆盖只改增量阈值，不改一次性操作的披露口径）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     const openId = "open-M-disclose";
     writeRaw("raw", 5000, { scenario: "open", id: openId });
     expect(runReport("check", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "60" } }).status).toBe(0);

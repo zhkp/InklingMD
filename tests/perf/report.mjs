@@ -79,7 +79,7 @@ const BASE_DIR = resolve(process.env.PERF_BASELINE_DIR ?? ".perf-baseline");
  * 绝对阈值（不依赖 baseline，首次运行也能判；评审 P1-1 / Epic #387）：
  * 相对比较只能回答「有没有比上次差」，回答不了硬目标达没达到：
  * - 全场景：单次最长长任务 longTaskMaxMs——增量场景按档位分层（S ≤ 50 / M ≤ 100 / L ≤ 1000ms），
- *   一次性重活（open/save）只披露不判定（PERF_LONG_TASK_LIMIT_MS 可全局覆盖）
+ *   一次性操作（open/save/search/tab-switch）只披露不判定（PERF_LONG_TASK_LIMIT_MS 可全局覆盖）
  * - scroll 场景另加：帧间隔 p95 ≤ 2 × 帧预算（60Hz → 33.4ms，120Hz → 16.6ms），
  *   掉帧率 ≤ JANK_RATE_LIMIT_PCT（默认 10%）
  *
@@ -120,14 +120,21 @@ const JANK_RATE_LIMIT_PCT = Number(process.env.PERF_JANK_RATE_LIMIT ?? 10);
  * 不是缺陷；平推 50ms 在共享 runner 上不可达，追着它优化反而牺牲真实 UX。
  * 故硬目标按档位分层。
  *
- * 一次性重活（open/save）不参与该硬目标：一次性 parse+mount 的长任务是结构性成本，
+ * 一次性操作（open/save/search/tab-switch，Epic #387 口径、见 issue #470）不参与该硬目标：
+ * 一次性 parse+mount / 水合 / 全文检索期间的长任务是结构性成本，
  * 只披露、不判定（见 absoluteRows 的披露行），回归仍由相对基线（longTaskCount/longTaskMs）兜底。
+ * 一次性操作的首屏可交互体验由 ttiMs / switchMs / searchMs 等主指标负责，单次长任务不作硬目标。
  *
  * PERF_LONG_TASK_LIMIT_MS 保留为全局覆盖口：设置时优先于档位阈值（便于维护者调阈值或复算旧口径）。
  */
 const LONG_TASK_LIMIT_BY_TIER = { S: 50, M: 100, L: 1000 };
-/** 一次性重活场景：一次性 parse+mount，长任务是结构性成本，只披露不判定 */
-const ONE_SHOT_HEAVY_SCENARIOS = new Set(["open", "save"]);
+/**
+ * 一次性操作场景（Epic #387 / issue #470 口径）：open / save / search / tab-switch。
+ * 其长任务是结构性成本，`longTaskMaxMs(绝对)` 只披露、不判定（verdict=披露、
+ * over 恒 false → 不进复测/确认轮、绝不 FAIL），回归由相对基线兜底。
+ * 参与档位判定的增量场景为：input / input-source / scroll。
+ */
+const ONE_SHOT_SCENARIOS = new Set(["open", "save", "search", "tab-switch"]);
 
 function parseLongTaskLimitOverride(raw) {
   const trimmed = typeof raw === "string" ? raw.trim() : "";
@@ -149,9 +156,9 @@ function longTaskLimitFor(raw) {
   return LONG_TASK_LIMIT_BY_TIER[raw?.tier] ?? LONG_TASK_LIMIT_BY_TIER.S;
 }
 
-/** 是否一次性重活场景（open/save）：长任务只披露、不判定 */
-function isOneShotHeavy(raw) {
-  return ONE_SHOT_HEAVY_SCENARIOS.has(raw?.scenario);
+/** 是否一次性操作场景（open/save/search/tab-switch）：长任务只披露、不判定 */
+function isOneShotScenario(raw) {
+  return ONE_SHOT_SCENARIOS.has(raw?.scenario);
 }
 
 /** 报告 / stderr 文案：描述当前单次长任务阈值口径（全局覆盖 / 按档位分层） */
@@ -285,7 +292,8 @@ function baselineP95(baseline, metric) {
 
 /**
  * 绝对阈值判定：不看 baseline，直接对照硬目标——
- * 帧预算（scroll：帧间隔 p95 / 掉帧率）与单次长任务（全场景：longTaskMaxMs ≤ 50ms）。
+ * 帧预算（scroll：帧间隔 p95 / 掉帧率）与单次长任务（增量场景按档位：
+ * S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms；一次性操作 open/save/search/tab-switch 只披露不判定）。
  * 没有它，「用户本机 120fps 流畅滚动」这个场景永远只能验证"没比上次差"。
  */
 function absoluteRows(raw) {
@@ -294,8 +302,8 @@ function absoluteRows(raw) {
 
   // 「单次长任务」硬目标：增量场景按档位分层（口径重定义的依据见 longTaskLimitFor）。
   //
-  // 对增量场景（input / input-source / search / tab-switch / scroll）生效，不只 scroll：
-  // 输入类场景恰恰是最容易长任务的。
+  // 对增量场景（input / input-source / scroll）生效，不只 scroll：
+  // 输入类场景恰恰是最容易长任务的。一次性操作（open/save/search/tab-switch）走下方披露分支，不判定。
   // 数据取自 `longTaskMaxMs`（每轮单次最长），不能用 `longTaskMs / longTaskCount`
   // 的均值代替——均值 20ms 完全可以由「19 次 5ms + 1 次 300ms」构成。
   // 判据取「每轮最长」而不是 p95：n 通常只有个位数，p95 没有统计意义。
@@ -303,10 +311,11 @@ function absoluteRows(raw) {
   // 0 是合法且有意义的值（「本轮一个长任务都没有」= 达标），必须照常出行为 PASS；
   // 只有老 raw 缺少该字段（undefined）或非有限数值时才跳过。
   if (typeof longTaskMax === "number" && Number.isFinite(longTaskMax)) {
-    if (isOneShotHeavy(raw)) {
-      // 一次性重活（open/save）：一次性 parse+mount，长任务时长是结构性成本
-      // （open-L 单次挂载实测 1.9–5.6s，#456/#463），不存在有意义的「硬目标」；只披露、不判定。
-      // over 恒 false → 不进三轮 FAIL 判定、不进复测候选；回归仍由相对基线兜底。
+    if (isOneShotScenario(raw)) {
+      // 一次性操作（open/save/search/tab-switch，Epic #387）：一次性 parse+mount / 水合 /
+      // 全文检索期间的长任务是结构性成本（open-L 单次挂载实测 1.9–5.6s，#456/#463），
+      // 不存在有意义的「硬目标」；只披露、不判定。over 恒 false → 不进三轮 FAIL 判定、
+      // 不进复测候选；回归仍由相对基线兜底。
       rows.push({
         metric: "longTaskMaxMs(绝对)",
         base: "披露",
@@ -564,7 +573,7 @@ function compareRun(raw, baseline) {
 /**
  * 「只披露、不判定」标量：写进基线记趋势，但不参与相对对比（避免高方差的结构性成本误报 FAIL）。
  * - longTaskMaxMs（单次最长长任务）：增量场景由绝对阈值（按档位）判定，
- *   相对侧由 longTaskCount/longTaskMs 兜底；一次性重活（open/save）的长任务
+ *   相对侧由 longTaskCount/longTaskMs 兜底；一次性操作（open/save/search/tab-switch）的长任务
  *   是结构性成本，本就只披露，进基线是为了看趋势。
  * - fpsRecoveryMs（v2.3.4，tab-switch 切换后帧率恢复时长）：验证指标，先披露
  *   积累几轮数据再决定是否入判定（见 disclosureRows 与 CONTRIBUTING）。
@@ -915,7 +924,7 @@ function main() {
       const third = rows3.find((r) => r.metric === row.metric);
       const isAbsolute = row.absolute === true;
       // 披露行：只披露、不判定，绝不产出 FAIL。两类来源：
-      // - 一次性重活（open/save）的长任务（无 disclosureNote，用缺省文案）；
+      // - 一次性操作（open/save/search/tab-switch）的长任务（无 disclosureNote，用缺省文案）；
       // - 场景级披露（tab-switch 的 longTaskCount/longTaskMs，带 disclosureNote）。
       // 它们的 over 恒 false，本会落进下面 !row.over 的 PASS 分支；这里显式短路成「披露」状态，
       // 让读者能区分「达标」与「结构性成本 / 重复计量、只作披露」。
@@ -923,7 +932,7 @@ function main() {
         verdicts.push({
           ...row,
           verdict: "披露",
-          note: row.disclosureNote ?? "一次性重活、只披露不判定",
+          note: row.disclosureNote ?? "一次性操作、只披露不判定",
         });
         continue;
       }
@@ -1488,7 +1497,7 @@ function main() {
   const absoluteCount = results.filter((r) => r.absoluteEnabled).length;
   if (absoluteCount > 0) {
     lines.push(
-      `- 绝对阈值参与判定：${absoluteCount}/${results.length} 个场景（单次长任务 ${longTaskLimitDescription()}，一次性重活 open/save 只披露不判定；scroll 另加帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%）`,
+      `- 绝对阈值参与判定：${absoluteCount}/${results.length} 个场景（单次长任务 ${longTaskLimitDescription()}，一次性操作 open/save/search/tab-switch 只披露不判定；scroll 另加帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%）`,
     );
   }
   // 披露口径（v2.3.4）：显式告知读者哪些指标「只记趋势、不产 FAIL」，
