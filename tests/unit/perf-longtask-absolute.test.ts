@@ -23,6 +23,8 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readObservers } from "../perf/metrics.js";
+import { LONG_TASK_LIMIT_BY_TIER } from "../perf/judgment.js";
+import { CUSTOM_TIER } from "../perf/runner";
 import { createPerfReportWorkspace, type PerfReportWorkspace } from "./perf-report-env";
 
 const REPORT = "tests/perf/report.mjs";
@@ -62,7 +64,7 @@ interface RawOptions {
   includeMax?: boolean;
   id?: string;
   scenario?: string;
-  tier?: "S" | "M" | "L";
+  tier?: "S" | "M" | "L" | "XL" | "C";
   frameBudgetMs?: number;
   jankRatePct?: number;
   frameMs?: number[];
@@ -299,6 +301,58 @@ describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
     expect(findTableRow("longTaskMaxMs(绝对)", "input-L-longtask")).toContain("| PASS |");
   });
 
+  // —— PR #471 评审 item 1：XL / 自定义 C 档必须显式登记阈值，不得回退最严 S 档 50ms ——
+  it("XL 档 859ms PASS：阈值 1000ms（旧实现漏登 XL → 回退 S 档 50ms 会误判 FAIL）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    // XL 档（5 万行，profiles.xl）：859ms（L 档实测最大量级）达标。
+    // 859 ≤ 1000 → 不进复测；若回退 50ms 这里会是 [xlId]。
+    const xlId = "input-XL-longtask";
+    writeRaw("raw", 859, { tier: "XL", id: xlId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    const row = findTableRow("longTaskMaxMs(绝对)", xlId);
+    expect(row).toContain("≤1000");
+    expect(row).toContain("| PASS |");
+  });
+
+  it("XL 档 1001ms 越过 1000ms → 三轮 FAIL + exit 1（证明阈值确为 1000）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const xlId = "input-XL-longtask";
+    writeRaw("raw", 1001, { tier: "XL", id: xlId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([xlId]);
+    writeRaw("raw-retest", 1001, { tier: "XL", id: xlId });
+    expect(runReport("confirm").status).toBe(0);
+    expect(readJsonList("retest2.json")).toEqual([xlId]);
+    writeRaw("raw-retest2", 1001, { tier: "XL", id: xlId });
+    const final = runReport("final");
+    expect(final.status).toBe(1);
+    const row = findTableRow("longTaskMaxMs(绝对)", xlId);
+    expect(row).toContain("≤1000");
+    expect(row).toContain("FAIL");
+  });
+
+  it("自定义 C 档 859ms PASS：阈值取 L/XL 量级 1000ms（不回退 S 档 50ms）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    // C 档是 runner.CUSTOM_TIER 的虚拟档位（PERF_DOC_FILE 整份文档一档），行数不定；
+    // 默认取 L/XL 量级 1000ms，文档特别小/大时由 PERF_LONG_TASK_LIMIT_MS 覆盖。
+    const cId = "input-C-longtask";
+    writeRaw("raw", 859, { tier: "C", id: cId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([]);
+    const final = runReport("final");
+    expect(final.status).toBe(0);
+    const row = findTableRow("longTaskMaxMs(绝对)", cId);
+    expect(row).toContain("≤1000");
+    expect(row).toContain("| PASS |");
+  });
+
+  it("自定义 C 档 1001ms 越过 1000ms → 进复测", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    const cId = "input-C-longtask";
+    writeRaw("raw", 1001, { tier: "C", id: cId });
+    expect(runReport("check").status).toBe(0);
+    expect(readJsonList("retest.json")).toEqual([cId]);
+  });
+
   it("三轮都超 → 完整 check → confirm → final 判 FAIL + exit 1（锁定文案分流）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     writeRaw("raw", 120);
     const check = runReport("check");
@@ -443,6 +497,61 @@ describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
   });
 });
 
+describe("档位阈值来源对账（PR #471 评审 item 1 解除条件 c）", () => {
+  it("profiles.json 的每个档位 + 自定义 C 档都能在 LONG_TASK_LIMIT_BY_TIER 命中（防漏档回退 S 档）", () => {
+    const profiles = JSON.parse(readFileSync("tests/perf/profiles.json", "utf8")) as {
+      tiers: Record<string, number>;
+    };
+    for (const tier of Object.keys(profiles.tiers)) {
+      expect(
+        LONG_TASK_LIMIT_BY_TIER[tier],
+        `档位 ${tier}（profiles.json）未在 LONG_TASK_LIMIT_BY_TIER 登记，会回退最严 S 档 50ms`,
+      ).toBeTypeOf("number");
+    }
+    // 自定义档 C（runner.CUSTOM_TIER，PERF_DOC_FILE 整份文档一档）不在 profiles.json，必须显式登记
+    expect(
+      LONG_TASK_LIMIT_BY_TIER[CUSTOM_TIER],
+      `自定义档 ${CUSTOM_TIER} 未在 LONG_TASK_LIMIT_BY_TIER 登记`,
+    ).toBeTypeOf("number");
+    // 阈值随行数单调不减：XL（5 万行）不低于 L（2 万行）
+    expect(LONG_TASK_LIMIT_BY_TIER.XL).toBeGreaterThanOrEqual(LONG_TASK_LIMIT_BY_TIER.L);
+  });
+});
+
+describe("口径文案锁定（PR #471 评审 item 5：头部计数 / 阈值适用范围 / 披露 bullet）", () => {
+  it("头部计数按实际行为分裂：一次性场景产出绝对行但不参与判定（产出 1 / 判定 0）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 5000, { scenario: "open", id: "open-M-disclose" });
+    runReport("check");
+    runReport("final");
+    expect(readReportMd()).toContain("1 个场景产出绝对行，其中 0 个场景实际参与阈值判定");
+  });
+
+  it("头部计数按实际行为分裂：增量场景产出绝对行且参与判定（产出 1 / 判定 1）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 30); // ID = input-source-M-longtask（增量场景，M 档 30ms ≤ 100ms PASS）
+    runReport("check");
+    runReport("final");
+    expect(readReportMd()).toContain("1 个场景产出绝对行，其中 1 个场景实际参与阈值判定");
+  });
+
+  it("longTaskLimitDescription() 非覆盖分支锁定全文：含 XL/C 档与增量场景适用范围", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 30);
+    runReport("check");
+    runReport("final");
+    expect(readReportMd()).toContain(
+      "按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms / XL ≤ 1000ms / C ≤ 1000ms；仅对增量场景 input/input-source/scroll 生效，一次性操作只披露",
+    );
+  });
+
+  it("头部披露 bullet 锁定：fpsRecoveryMs 三值语义（-2 = 采样超时未测到）+ switchMs 已恢复相对判定", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
+    writeRaw("raw", 30);
+    runReport("check");
+    runReport("final");
+    const md = readReportMd();
+    expect(md).toContain("-2 = 采样超时未测到");
+    expect(md).toContain("switchMs（含 .p95）本身已恢复相对判定");
+  });
+});
+
 describe("一次性操作（open / save / search / tab-switch）长任务只披露、不判定", () => {
   it("open 场景超大长任务（5000ms）→ 披露行、绝不 FAIL、不进复测、exit 0", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {
     const openId = "open-M-disclose";
@@ -555,7 +664,7 @@ describe("PERF_LONG_TASK_LIMIT_MS 全局覆盖（#424 评审）", () => {
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
       `| ${ID} | longTaskMaxMs(绝对) | ≤60 | 80 | 80 | 80 | — | — | FAIL（复测仍超单次长任务阈值 60ms + 末轮仍超） |`,
     );
-    expect(readReportMd()).toContain("≤ 60ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖）");
+    expect(readReportMd()).toContain("≤ 60ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖，仅对增量场景");
     expect(failFinal.stderr).toContain("单次长任务是否超出阈值");
   });
 
@@ -567,7 +676,7 @@ describe("PERF_LONG_TASK_LIMIT_MS 全局覆盖（#424 评审）", () => {
     const passFinal = runReport("final", { extraEnv: { PERF_LONG_TASK_LIMIT_MS: "120" } });
     expect(passFinal.status).toBe(0);
     expect(passFinal.stderr).toBe("");
-    expect(readReportMd()).toContain("≤ 120ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖）");
+    expect(readReportMd()).toContain("≤ 120ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖，仅对增量场景");
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
       `| ${ID} | longTaskMaxMs(绝对) | ≤120 | 100 | — | — | — | — | PASS |`,
     );
@@ -662,7 +771,9 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
       `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | — | — | — | — | WARN（复测缺该指标） |`,
     );
-    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| 披露（帧预算属环境能力");
+    // item 3：local + uncapped = 真机渲染 → 帧预算参与判定（不再无条件披露）；16.5 ≤ 33.4 → PASS
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).not.toContain("披露");
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("PASS");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
 
@@ -685,7 +796,9 @@ describe("R2 / R3 存在其他指标行但缺少 longTaskMaxMs 时的降级判�
     expect(findTableRow("longTaskMaxMs(绝对)", SCROLL_ID)).toBe(
       `| ${SCROLL_ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 110 | — | — | — | WARN（未确认：确认轮缺该指标） |`,
     );
-    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("| 披露（帧预算属环境能力");
+    // item 3：local + uncapped = 真机渲染 → 帧预算参与判定（不再无条件披露）；16.5 ≤ 33.4 → PASS
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).not.toContain("披露");
+    expect(findTableRow("frameMs.p95(绝对)", SCROLL_ID)).toContain("PASS");
     const report = readReportMd();
     expect(report).not.toContain("| FAIL");
     expect(report).not.toContain("无 UNCONFIRMED");

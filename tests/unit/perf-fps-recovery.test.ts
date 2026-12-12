@@ -4,7 +4,9 @@
 // （tab-switch 实测 ~800ms），但 mermaid 空闲预渲染风暴可以在那之后把帧率压在
 // 6~26fps 长达 ~10s——现有指标对「切换后仍在持续卡顿」完全失明。fpsRecoveryMs 测
 // 「点击切 tab 之后多久才重新变顺滑」：按 500ms 窗口数帧，找到第一个达到 45fps
-// 且维持 1s 以上的时刻；30s 上限内未恢复记 -1。
+// 且维持 1s 以上的时刻；30s 上限内未恢复记 -1，采样轮询超时（测量没走完）记 -2。
+// recoveryAgg 把各轮结果聚合成 scalars.fpsRecoveryMs 时保留三值语义：任一轮 -1 → -1，
+// 否则任一轮 -2 → -2，全为正常值才取均值（PR #471 评审 item 4：负值不得与正值一起平均）。
 //
 // 本测试不依赖浏览器 vsync：stub requestAnimationFrame 手动逐帧驱动**真实**的
 // armFpsRecoverySampler（它会被 page.evaluate 序列化进页面，函数体必须自包含——
@@ -12,7 +14,12 @@
 // 用受控 performance.now + 合成 pointerdown 断言状态机时序。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { armFpsRecoverySampler, readFpsRecovery } from "../perf/metrics.js";
+import {
+  armFpsRecoverySampler,
+  avg,
+  readFpsRecovery,
+  recoveryAgg,
+} from "../perf/metrics.js";
 
 type RafCb = (now: number) => void;
 
@@ -153,5 +160,42 @@ describe("readFpsRecovery：结果读取契约", () => {
     driveFrames(5, 16.7); // 才 83ms，远未到恢复
     expect(samplerState().done).toBe(false);
     await expect(readFpsRecovery(0)).resolves.toBe(-2);
+  });
+});
+
+describe("recoveryAgg：三值语义聚合（PR #471 评审 item 4）", () => {
+  it("全部未恢复（-1）→ 聚合为 -1", () => {
+    expect(recoveryAgg([-1, -1, -1])).toBe(-1);
+  });
+
+  it("无 -1 但出现采样超时（-2）→ 聚合为 -2", () => {
+    expect(recoveryAgg([1200, -2, 900])).toBe(-2);
+  });
+
+  it("-1 优先于 -2：既有「未恢复」又有「采样超时」→ 记 -1（确定性负结论不被掩盖）", () => {
+    expect(recoveryAgg([-2, -1, 800])).toBe(-1);
+  });
+
+  it("混合正负不被均值粉饰：出现 -1 时绝不输出「部分恢复」的平均值", () => {
+    // 若误用 (-1 + 1500 + 1500) / 3 ≈ 999.67，会把「有一轮从未恢复」洗成「约 1s 恢复」
+    const result = recoveryAgg([-1, 1500, 1500]);
+    expect(result).toBe(-1);
+    expect(result).toBeLessThan(1000); // 明确不是 ~1000 的均值
+  });
+
+  it("全部已恢复（正数）→ 取均值（保留两位小数）", () => {
+    expect(recoveryAgg([1000, 1500, 2000])).toBe(1500);
+    // (1000 + 1500 + 2250) / 3 = 1583.33…，两位小数 → 1583.33
+    expect(recoveryAgg([1000, 1500, 2250])).toBe(1583.33);
+  });
+
+  it("空数组 → 0（与 avg/maxOf 的空集口径一致）", () => {
+    expect(recoveryAgg([])).toBe(0);
+  });
+
+  it("avg 共享口径：两位小数、空集返回 0（recoveryAgg 正数分支复用）", () => {
+    expect(avg([1, 2])).toBe(1.5);
+    expect(avg([1000, 1500, 2250])).toBe(1583.33);
+    expect(avg([])).toBe(0);
   });
 });

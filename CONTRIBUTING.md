@@ -188,7 +188,7 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   单独列出；大基数场景（full 档 L/XL，计数可达 100+）不启用——那里的百分比规则本就有效。
 - 绝对判定（不依赖基线，首次运行也生效）：
   - **增量场景**（`input` / `input-source` / `scroll`）：
-    单次最长主线程长任务 `longTaskMaxMs(绝对)` 按档位判定：`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms`。
+    单次最长主线程长任务 `longTaskMaxMs(绝对)` 按档位判定：`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms` / `XL ≤ 1000ms` / 自定义 `C ≤ 1000ms`（XL/C 与 L 同为 1000ms，未知档位回退最严的 S 档）。
     为什么不再是一条 50ms：Long Task 的定义本身就是 >50ms，平推 50ms 等价于要求「零长任务」；
     而 M/L 档大文档的单次增量存在布局/绘制的结构性成本（实测 #463/#456：input-L 单次增量 362–859ms、
     open-L 单次挂载 1.9–5.6s），那是渲染工作量本身的量级、不是缺陷——平推 50ms 在共享 runner 上不可达，
@@ -200,12 +200,12 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
     回归仍由相对基线（`longTaskCount` / `longTaskMs`）兜底；一次性操作的首屏可交互体验由主指标
     （`ttiMs` / `searchMs` / `switchMs` / `saveMs`）负责，不以单次长任务作硬目标。
   - `PERF_LONG_TASK_LIMIT_MS` 保留为**全局覆盖口**：设置时优先于档位阈值（空串或非法值回退按档位阈值）。
-  - **滚动场景（`scroll`）的帧预算行只披露、不判定**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）判定为 `披露`（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；回归仍由相对 `frameMs` / `frameMs.p95` 兜底。
+  - **滚动场景（`scroll`）的帧预算行按环境判定（PR #471 评审 item 3）**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）——**CI（`ci-*` / `prod-ci-*`）或无真实渲染（headless）只披露**（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）；**真机 `local` + headed/uncapped 仍按既有门槛判定**。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；而真机 headed/uncapped（解除帧率上限、帧间隔反映单帧真实工作耗时）下它是有意义的硬目标。回归始终由相对 `frameMs` / `frameMs.p95` 兜底。
   **默认只在定向模式下启用**：`PERF_HEADED=1`（vsync 跟随显示器）或 `PERF_UNCAPPED=1`
   （解除帧率上限，帧间隔反映单帧真实工作耗时）。
   headless（本地默认，与 CI 一致）**不产出绝对判定**——此时 vsync 锁 60Hz，帧间隔反映的是
   显示器节拍而非单帧工作耗时，判定衡量的是"这台机器此刻忙不忙"而不是代码质量；
-  帧预算绝对行现已改为只披露、不判定（见上条）；即便在 headless 强制整体启用，帧预算也只披露、绝不 FAIL。
+  帧预算绝对行按环境判定（见上条）：只有**真机（env=`local`）+ headed/uncapped** 才产出帧预算判定；CI（`ci-*` / `prod-ci-*`）或 headless 只披露（无 GPU 属环境能力，非代码质量目标）。即便在 headless 强制整体启用，帧预算也只披露、绝不 FAIL。
   `PERF_ABSOLUTE=1` 可强制开启（调试/复现用），`=0` 可强制关闭。
   绝对判定所依赖的模式会随采样一起落盘，因此事后单独复算不会改变结论。
 - 每次运行都会在报告与控制台打印 **判定覆盖：N/M 个场景参与相对判定**——它与 FAIL 计数同等重要：
@@ -550,9 +550,9 @@ gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
 「播种失败、什么都没写成」而直接重跑，否则未测量场景的点位会一直缺、σ 估不准。
 
 **绝对判定包含什么**：`absolute=true` 时，**所有场景**（7 个采集场景）都会多一行 `longTaskMaxMs(绝对)`，与上文「判定规则」的口径一致
-（scroll 场景另有帧间隔 p95 / 掉帧率两行，但**只披露、不判定**——帧预算属环境能力，headless 无 GPU 跑不满，见「判定规则」）：
+（scroll 场景另有帧间隔 p95 / 掉帧率两行，**按环境判定**：CI / headless 只披露——帧预算属环境能力，headless 无 GPU 跑不满；真机 `local` + headed/uncapped 按门槛判定，见「判定规则」）：
 增量场景（`input` / `input-source` / `scroll`）按档位判定
-（`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms`，`PERF_LONG_TASK_LIMIT_MS` 可全局覆盖）；
+（`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms` / `XL ≤ 1000ms` / 自定义 `C ≤ 1000ms`，`PERF_LONG_TASK_LIMIT_MS` 可全局覆盖、且仅作用于增量场景）；
 一次性操作（`open` / `save` / `search` / `tab-switch`）只披露、不判定（verdict 为 `披露`，绝不 FAIL）。判的是「每轮最长那一次」，
 不是均值：`longTaskMs / longTaskCount` 的平均值完全可能掩盖偶发长任务。
 

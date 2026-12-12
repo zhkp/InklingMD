@@ -79,7 +79,7 @@ export function installObservers(): void {
 export function readObservers(): {
   longTaskCount: number;
   longTaskMs: number;
-  /** 单次最长长任务（长任务绝对判定的数据源：增量场景按档位 S ≤ 50 / M ≤ 100 / L ≤ 1000ms，open/save 只披露） */
+  /** 单次最长长任务（长任务绝对判定的数据源：增量场景 input/input-source/scroll 按档位 S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，一次性操作 open/save/search/tab-switch 只披露） */
   longTaskMaxMs: number;
   cls: number;
   heapStartMB: number | null;
@@ -357,6 +357,33 @@ export async function readFpsRecovery(waitMs = 45_000): Promise<number> {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return -2;
+}
+
+/**
+ * 平均值（保留两位小数），空数组返回 0。
+ * 供场景层 scalar 聚合共享（tab-switch 等 spec 从本模块 import，避免各 spec 各带一份）。
+ */
+export function avg(values: number[]): number {
+  if (values.length === 0) return 0;
+  return Math.round((values.reduce((s, v) => s + v, 0) / values.length) * 100) / 100;
+}
+
+/**
+ * fpsRecoveryMs 聚合（最坏情况优先，但保留第三值语义——PR #471 评审 item 4）：
+ * - 任一轮未在上限内恢复（-1）→ 记 -1：「确实没恢复」是确定性负结论，不能被其他轮掩盖；
+ * - 无 -1 但任一轮采样未完成（-2，readFpsRecovery 轮询超时）→ 记 -2：
+ *   「测量本身没走完」与「没恢复」是两回事，报告披露表分列渲染；
+ * - 否则取均值。
+ * 不能把负数与正数一起取均值——那会把「从未恢复」粉饰成「部分恢复」。
+ * 旧实现用 `v < 0` 把 -2 并入 -1，丢失了「采样超时」这一信息。
+ */
+export function recoveryAgg(values: number[]): number {
+  if (values.length === 0) return 0;
+  // -1（上限内未恢复）是确定性负结论，优先于任何「测量未完成」；
+  // 其余负值（即 -2，采样超时）语义不同，单独上报。
+  if (values.some((v) => v === -1)) return -1;
+  if (values.some((v) => v < 0)) return -2;
+  return avg(values);
 }
 
 /**

@@ -9,11 +9,13 @@ import { bootWithFiles, openFileInTree } from "../helpers";
 import {
   armFpsRecoverySampler,
   armTiming,
+  avg,
   createSessionProbe,
   installObservers,
   readFpsRecovery,
   readObservers,
   readTimingStart,
+  recoveryAgg,
   waitRenderStable,
   waitTwoFrames,
 } from "../metrics";
@@ -170,23 +172,8 @@ for (const tier of ctx.tiers) {
   }
 }
 
-function avg(values: number[]): number {
-  if (values.length === 0) return 0;
-  return Math.round((values.reduce((s, v) => s + v, 0) / values.length) * 100) / 100;
-}
-
 /** 轮次聚合：取最坏一次（单次长任务用，均值会掩盖偶发长任务） */
 function maxOf(values: number[]): number {
   if (values.length === 0) return 0;
   return Math.round(values.reduce((m, v) => (v > m ? v : m), 0) * 100) / 100;
-}
-
-/**
- * fpsRecoveryMs 聚合：任一轮未在上限内恢复（-1）就记 -1（最坏情况优先）。
- * 不能把 -1 与正数一起取均值——那会把「从未恢复」粉饰成「部分恢复」。
- */
-function recoveryAgg(values: number[]): number {
-  if (values.length === 0) return 0;
-  if (values.some((v) => v < 0)) return -1;
-  return avg(values);
 }

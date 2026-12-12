@@ -5,10 +5,10 @@
 // 一旦 check 阶段把它滤出复测清单，final 阶段就拿不到 raw2 → 落成 WARN「未复测」→ exit 0，
 // 「绝对目标未达标（非回归）」这段分支永远不可达。
 //
-// 口径变更（帧预算转披露）：`frameMs.p95(绝对)` / `jankRatePct(绝对)` 已降为**只披露**
-// （headless 无 GPU 属环境能力，非代码质量目标），不再是 FAIL 路径；现在唯一参与判定的
-// 绝对行是增量场景的 `longTaskMaxMs(绝对)`（按档位 S≤50 / M≤100 / L≤1000ms）。本测试
-// 相应把失败路径锚定到 longTaskMaxMs。
+// 口径（PR #471 评审 item 3 后）：`frameMs.p95(绝对)` / `jankRatePct(绝对)` 按环境门控——
+// CI（ci-* / prod-ci-*）或无真实渲染（headless）时只披露（无 GPU 属环境能力，非代码质量
+// 目标）；真机 local + headed/uncapped 仍按阈值判定（帧间隔 p95 ≤ 2×帧预算、掉帧率 ≤ 10%）。
+// 因此本文件的失败路径有两条：增量场景的 `longTaskMaxMs(绝对)`（按档位）与真机定向下的帧预算。
 //
 // 之前没暴露的原因：人工构造验证时直接摆好了 raw-retest 文件，绕过了 check→复测这一环。
 // 所以这里用子进程真实调用 report.mjs 跑完整三阶段（check / confirm / final，#294 起），
@@ -88,6 +88,54 @@ function writeRaw(
   const target =
     dir === "raw" ? perf.rawDir : dir === "raw-retest" ? perf.retestDir : perf.retest2Dir;
   writeFileSync(join(target, `${ID}.json`), JSON.stringify(rawFor(jankRatePct, eligible), null, 2), "utf8");
+}
+
+/** 构造帧预算绝对行 raw：可指定 env / mode 与是否超限（PR #471 评审 item 3 环境门控对照） */
+function rawForFrameBudget(
+  env: string,
+  mode: "headless" | "headed" | "uncapped",
+  over: boolean,
+): Record<string, unknown> {
+  // 超限时：帧间隔 p95 = 50ms > 2×16.7 = 33.4ms、掉帧率 50% > 10%；
+  // longTaskMaxMs 保持 0（S 档 ≤50ms PASS），让帧预算成为唯一的 FAIL / 披露差异来源。
+  const frameMs = Array.from({ length: 120 }, () => (over ? 50 : 16.5));
+  return {
+    id: ID,
+    scenario: "scroll",
+    tier: "S",
+    kind: "rich",
+    env,
+    profile: "quick",
+    rounds: 2,
+    warmups: 1,
+    mode,
+    absoluteEligible: true,
+    fixture: { version: 2, hash: "absfailpath01", lines: 1000, source: "generated:rich" },
+    samples: { frameMs },
+    scalars: {
+      frameBudgetMs: BUDGET_MS,
+      jankFactor: 1.5,
+      step: 240,
+      jankCount: over ? 60 : 0,
+      jankRatePct: over ? 50 : 0,
+      longFrameCount: 0,
+      longTaskCount: 0,
+      longTaskMs: 0,
+      longTaskMaxMs: 0,
+      cls: 0,
+      heapDeltaMB: 0,
+    },
+  };
+}
+
+/** 写入任意 raw 对象（复用 writeRaw 的目录解析） */
+function writeRawObj(
+  dir: "raw" | "raw-retest" | "raw-retest2",
+  raw: Record<string, unknown>,
+): void {
+  const target =
+    dir === "raw" ? perf.rawDir : dir === "raw-retest" ? perf.retestDir : perf.retest2Dir;
+  writeFileSync(join(target, `${ID}.json`), JSON.stringify(raw, null, 2), "utf8");
 }
 
 /** 真实调用 report.mjs（三个相位之一：`check` / `confirm` / `final`），返回退出码与输出 */
@@ -184,5 +232,43 @@ describe("绝对判定的失败路径", () => {
     expect(final.status).toBe(0);
     expect(reportTable()).not.toContain("(绝对)");
     expect(reportTable()).toContain("未参与绝对判定");
+  });
+});
+
+describe("帧预算绝对行的环境门控（PR #471 评审 item 3）", () => {
+  it("真机 local + uncapped 超限 → 参与判定：进复测、三轮后 FAIL（不再是披露）", () => {
+    const raw = rawForFrameBudget("local", "uncapped", true);
+    writeRawObj("raw", raw);
+    expect(runReport("check").status).toBe(0);
+    // 超限且未披露 → 必须进复测（证明它在判定，而不是被降级成披露）
+    expect(retestList()).toContain(ID);
+    writeRawObj("raw-retest", raw);
+    writeRawObj("raw-retest2", raw);
+    perf.writeConfirmCandidates([ID]);
+
+    const final = runReport("final");
+
+    expect(final.status).toBe(1);
+    expect(final.stderr).toContain("绝对目标未达标");
+    const table = reportTable();
+    // 帧预算行判 FAIL，且不再带「披露」文案
+    expect(table).toMatch(/frameMs\.p95\(绝对\)[^\n]*FAIL（复测仍超帧预算 \+ 末轮仍超）/);
+    expect(table).not.toMatch(/frameMs\.p95\(绝对\)[^\n]*披露/);
+  });
+
+  it("CI（ci-ubuntu）即使 uncapped 超限 → 只披露不判定：不进复测、exit 0", () => {
+    const raw = rawForFrameBudget("ci-ubuntu", "uncapped", true);
+    writeRawObj("raw", raw);
+    expect(runReport("check").status).toBe(0);
+    // 披露 → 不进复测
+    expect(retestList()).toEqual([]);
+
+    const final = runReport("final");
+
+    expect(final.status).toBe(0);
+    const table = reportTable();
+    // 帧预算行渲染为披露（带环境能力文案），不产 FAIL
+    expect(table).toMatch(/frameMs\.p95\(绝对\)[^\n]*披露/);
+    expect(table).not.toContain("绝对目标未达标");
   });
 });

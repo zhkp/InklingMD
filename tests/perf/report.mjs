@@ -49,6 +49,7 @@ import {
   isOver,
   isPrimary,
   isRaisedFloor,
+  LONG_TASK_LIMIT_BY_TIER,
   median,
   NOISE_MIN_POINTS,
   NOISE_SIGMA,
@@ -127,7 +128,9 @@ const JANK_RATE_LIMIT_PCT = Number(process.env.PERF_JANK_RATE_LIMIT ?? 10);
  *
  * PERF_LONG_TASK_LIMIT_MS 保留为全局覆盖口：设置时优先于档位阈值（便于维护者调阈值或复算旧口径）。
  */
-const LONG_TASK_LIMIT_BY_TIER = { S: 50, M: 100, L: 1000 };
+// 阈值表已迁至 judgment.js 的 LONG_TASK_LIMIT_BY_TIER（运行时与单测共享单一来源；
+// 分层依据与 XL / C 为何显式登记见其注释）；此处仅 import 使用。
+// 上方大段注释保留为分层依据的文档（S/M/L 结构性成本的实测出处）。
 /**
  * 一次性操作场景（Epic #387 / issue #470 口径）：open / save / search / tab-switch。
  * 其长任务是结构性成本，`longTaskMaxMs(绝对)` 只披露、不判定（verdict=披露、
@@ -164,13 +167,14 @@ function isOneShotScenario(raw) {
 /** 报告 / stderr 文案：描述当前单次长任务阈值口径（全局覆盖 / 按档位分层） */
 function longTaskLimitDescription() {
   if (LONG_TASK_LIMIT_OVERRIDE !== null) {
-    return `≤ ${LONG_TASK_LIMIT_OVERRIDE}ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖）`;
+    return `≤ ${LONG_TASK_LIMIT_OVERRIDE}ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖，仅对增量场景 input/input-source/scroll 生效；一次性操作只披露、不受该覆盖影响）`;
   }
   return (
     "按档位 " +
     Object.entries(LONG_TASK_LIMIT_BY_TIER)
       .map(([tier, ms]) => `${tier} ≤ ${ms}ms`)
-      .join(" / ")
+      .join(" / ") +
+    "；仅对增量场景 input/input-source/scroll 生效，一次性操作只披露"
   );
 }
 const P95_BUDGET_FACTOR = 2;
@@ -182,6 +186,21 @@ const P95_BUDGET_FACTOR = 2;
  */
 const FRAME_BUDGET_DISCLOSE_NOTE =
   "帧预算属环境能力非代码质量目标（headless 无 GPU，跑不满 60fps 帧预算）；只披露达标情况不判定，回归仍由相对 frameMs/frameMs.p95 兜底";
+
+/**
+ * 帧预算 / 掉帧率绝对行是否「只披露」（PR #471 评审 item 3）。
+ *
+ * 帧预算是「环境能力」目标而非「代码质量」目标——只在有真实 GPU 渲染时才有意义：
+ * - CI（raw.env 为 ci-* / prod-ci-*）：无 GPU，结构上跑不满帧预算 → 只披露；
+ * - 真机（非 CI）且 headed/uncapped（真实渲染）：按现有阈值判定。
+ * 其余组合（如 local + headless）保守地只披露，避免把软件渲染误判成回归。
+ */
+function shouldDiscloseFrameBudget(raw) {
+  const env = typeof raw?.env === "string" ? raw.env : "";
+  const isCI = env.startsWith("ci-") || env.startsWith("prod-ci-");
+  const realRendering = raw?.mode === "headed" || raw?.mode === "uncapped";
+  return isCI || !realRendering;
+}
 
 function parseArgs(argv) {
   const out = {};
@@ -359,6 +378,8 @@ function absoluteRows(raw) {
   if (frameSamples.length > 0) {
     const stats = statsFor(frameSamples);
     const limit = round(budget * P95_BUDGET_FACTOR);
+    // 环境门控（评审 item 3）：CI / 无真实渲染 → 只披露；真机 headed/uncapped → 按阈值判定。
+    const disclose = shouldDiscloseFrameBudget(raw);
     rows.push({
       metric: "frameMs.p95(绝对)",
       base: `≤${limit}`,
@@ -366,18 +387,18 @@ function absoluteRows(raw) {
       p95: null,
       max: stats.max,
       n: stats.n,
-      // 帧预算是环境能力目标而非代码质量目标（headless 无 GPU 跑不满帧预算），
-      // 只披露不判定：over 恒 false → 不进三轮 FAIL 判定、不进复测候选。
-      over: false,
+      over: disclose ? false : stats.p95 > limit,
       limit,
       absolute: true,
-      disclosure: true,
-      disclosureNote: FRAME_BUDGET_DISCLOSE_NOTE,
+      ...(disclose
+        ? { disclosure: true, disclosureNote: FRAME_BUDGET_DISCLOSE_NOTE }
+        : {}),
     });
   }
 
   const jankRate = raw.scalars?.jankRatePct;
   if (typeof jankRate === "number") {
+    const disclose = shouldDiscloseFrameBudget(raw);
     rows.push({
       metric: "jankRatePct(绝对)",
       base: `≤${JANK_RATE_LIMIT_PCT}`,
@@ -385,11 +406,12 @@ function absoluteRows(raw) {
       p95: null,
       max: null,
       n: null,
-      over: false,
+      over: disclose ? false : jankRate > JANK_RATE_LIMIT_PCT,
       limit: JANK_RATE_LIMIT_PCT,
       absolute: true,
-      disclosure: true,
-      disclosureNote: FRAME_BUDGET_DISCLOSE_NOTE,
+      ...(disclose
+        ? { disclosure: true, disclosureNote: FRAME_BUDGET_DISCLOSE_NOTE }
+        : {}),
     });
   }
   return rows;
@@ -428,20 +450,19 @@ function attributionRows(raw, baseline, incomparableReason) {
  * 场景级相对判定披露（v2.3.4）：这些标量照常进基线记趋势，但对其所属场景
  * 不参与相对回归 FAIL 判定。每个指标带各自的披露文案（渲染进报告）。
  *
- * tab-switch 的 switchMs / longTaskCount / longTaskMs：
- * - switchMs 是帧率敏感读数（waitRenderStable 等「连续 N 帧 scrollHeight 不变」），
- *   且其基线播于 chunk=250 水合口径变化之前——参考值已不可比（switchMs 抬升是该
- *   口径的刻意取舍，非回归）。相对回归只披露，验证指标是 fpsRecoveryMs（只披露）。
- * - longTaskCount/longTaskMs：与 switchMs（帧率）是同一现象的重复计量——水合窗口内
- *   持续产生长任务。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
- *   （v2.3.4 实测：~10.5s 主线程、帧率 6~26fps）。详见 CONTRIBUTING「性能 Benchmark」。
+ * tab-switch 的 longTaskCount / longTaskMs：与 switchMs（帧率）是同一现象的重复计量——
+ * 水合窗口内持续产生长任务。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
+ * （v2.3.4 实测：~10.5s 主线程、帧率 6~26fps）。详见 CONTRIBUTING「性能 Benchmark」。
+ *
+ * 注意（PR #471 评审 item 2）：tab-switch 的主指标 switchMs（含 .p95）已不再披露——
+ * 它恢复相对 FAIL 判定，且基线已按 chunk=250 水合口径重播种（见 PR 说明的重播种步骤）。
+ * longTaskCount/longTaskMs 仍保留披露的原因：它们是帧率同一现象的重复计量，判定只会
+ * 添噪声不添信号；验证信号由 switchMs（可 FAIL）与 fpsRecoveryMs（披露趋势）承担。
  */
 const RELATIVE_DISCLOSED_BY_SCENARIO = [
   {
     prefix: "tab-switch",
     metrics: {
-      switchMs:
-        "场景级披露：switchMs 为帧率敏感读数，且基线播于 chunk=250 水合口径变化之前、参考值已不可比（抬升是刻意取舍，非回归）；相对回归只披露，验证指标见 fpsRecoveryMs",
       longTaskCount:
         "场景级披露：与 switchMs 帧率同一现象重复计量，验证指标见 fpsRecoveryMs",
       longTaskMs:
@@ -534,8 +555,8 @@ function compareRun(raw, baseline) {
     const entry = baseline.metrics?.[metric];
     const base = baselineValue(baseline, metric);
     if (base === undefined || base === null) continue;
-    // 场景级披露（tab-switch 的 switchMs）：照常进基线记趋势，但绝不产出 FAIL。
-    // .p95 行与中位行是同一现象，取同一披露文案（传基础指标名）。
+    // 场景级披露（相对判定豁免）：命中 RELATIVE_DISCLOSED_BY_SCENARIO 的指标照常进基线记趋势，
+    // 但绝不产出 FAIL。.p95 行与中位行是同一现象，取同一披露文案（传基础指标名）。
     const disclosureNote = relativeDisclosureFor(raw, metric);
     pushRow(
       {
@@ -1538,18 +1559,28 @@ function main() {
           : "（PR 运行只披露，不阻断）"),
     );
   }
-  const absoluteCount = results.filter((r) => r.absoluteEnabled).length;
-  if (absoluteCount > 0) {
+  // 绝对阈值计数按「实际行为」分裂为两档（评审 item 5a）：
+  // 「产出绝对行」≠「实际参与阈值判定」——一次性操作的 longTaskMaxMs 与
+  // CI/headless 帧预算行都是披露行（absolute: true 但 disclosure: true），它们不会 FAIL。
+  const absoluteRowCount = results.filter((r) =>
+    r.metrics.some((m) => m.absolute === true),
+  ).length;
+  const absoluteJudgedCount = results.filter((r) =>
+    r.metrics.some((m) => m.absolute === true && m.disclosure !== true),
+  ).length;
+  // 绝对判定「被启用」的场景数（absoluteEnabled）：供下方「未参与绝对判定」披露使用。
+  const absoluteEnabledCount = results.filter((r) => r.absoluteEnabled).length;
+  if (absoluteRowCount > 0) {
     lines.push(
-      `- 绝对阈值参与判定：${absoluteCount}/${results.length} 个场景（单次长任务 ${longTaskLimitDescription()}，一次性操作 open/save/search/tab-switch 只披露不判定；scroll 帧预算——帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%——只披露：headless 无 GPU 属环境能力，非代码质量目标）`,
+      `- 绝对阈值：${absoluteRowCount} 个场景产出绝对行，其中 ${absoluteJudgedCount} 个场景实际参与阈值判定（单次长任务 ${longTaskLimitDescription()}；scroll 帧预算——帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%——仅真机 headed/uncapped 判定，CI/headless 只披露：无 GPU 属环境能力，非代码质量目标）`,
     );
   }
   // 披露口径（v2.3.4）：显式告知读者哪些指标「只记趋势、不产 FAIL」，
   // 避免被误读为「没测」或「判定通过」。
   lines.push(
-    "- 披露指标（进基线记趋势、不参与判定）：fpsRecoveryMs（tab-switch 切换后帧率恢复时长，-1 = 超上限未恢复）；" +
-      "tab-switch 的 switchMs（含 .p95）与 longTaskCount/longTaskMs 相对回归降为披露（switchMs 为帧率敏感读数且基线播于 chunk=250 水合口径变化之前；longTask 为同一现象重复计量；验证指标为 fpsRecoveryMs）；" +
-      "scroll 帧预算（帧间隔 p95 / 掉帧率）只披露（headless 无 GPU 属环境能力，非代码质量目标）",
+    "- 披露指标（进基线记趋势、不参与判定）：fpsRecoveryMs（tab-switch 切换后帧率恢复时长；-1 = 超上限未恢复、-2 = 采样超时未测到）；" +
+      "tab-switch 的 longTaskCount/longTaskMs（与 switchMs 帧率同一现象重复计量；验证指标为 fpsRecoveryMs）——switchMs（含 .p95）本身已恢复相对判定（基线已按 chunk=250 水合口径重播种）；" +
+      "scroll 帧预算（帧间隔 p95 / 掉帧率）CI/headless 只披露（无 GPU 属环境能力，非代码质量目标）、真机 headed/uncapped 判定",
   );
   // 名单**从 PRIMARY_METRICS 派生**，不硬编码：之前写死的名单里有一个不存在的 inputMs
   // （把 inputSyncMs / inputPaintMs 两个主指标写成了一个并不存在的名字），
@@ -1585,9 +1616,9 @@ function main() {
         `（登记常数不足以覆盖该指标自身的噪声，见 #270 方案 B）：${raisedFloors.join("、")}`,
     );
   }
-  if (absoluteCount < results.length) {
+  if (absoluteEnabledCount < results.length) {
     lines.push(
-      `- 其余 ${results.length - absoluteCount} 个场景未参与绝对判定：本次为 headless 测量（vsync 锁 60Hz，帧间隔反映显示器节拍而非单帧工作耗时）。要拿绝对结论请用 PERF_HEADED=1 或 PERF_UNCAPPED=1，或用 PERF_ABSOLUTE=1 强制开启`,
+      `- 其余 ${results.length - absoluteEnabledCount} 个场景未参与绝对判定：本次为 headless 测量（vsync 锁 60Hz，帧间隔反映显示器节拍而非单帧工作耗时）。要拿绝对结论请用 PERF_HEADED=1 或 PERF_UNCAPPED=1，或用 PERF_ABSOLUTE=1 强制开启`,
     );
   }
   lines.push("");
@@ -1671,16 +1702,22 @@ function main() {
       const baseCell = row.incomparable
         ? `不可比：${row.incomparable}`
         : (row.base ?? "—");
-      // -1 = 上限内未恢复：不计算百分比（基线也可能是 -1，百分比无意义），直接展示状态
+      // -1 = 上限内未恢复 / -2 = 采样未完成（readFpsRecovery 超时）：都不计算百分比
+      // （基线也可能是负值，百分比无意义），直接展示状态；两者语义不同，必须分列（评审 item 4）。
       if (row.cur === -1) {
         lines.push(`| ${row.id} | ${row.metric} | ${baseCell} | 未恢复（超上限） | — |`);
+        continue;
+      }
+      if (row.cur === -2) {
+        lines.push(`| ${row.id} | ${row.metric} | ${baseCell} | 未测到（采样超时） | — |`);
         continue;
       }
       const delta =
         row.incomparable ||
         typeof row.base !== "number" ||
         row.base === 0 ||
-        row.base === -1
+        row.base === -1 ||
+        row.base === -2
           ? "—"
           : `${(((row.cur - row.base) / row.base) * 100).toFixed(1)}%`;
       lines.push(`| ${row.id} | ${row.metric} | ${baseCell} | ${round(row.cur)} | ${delta} |`);
