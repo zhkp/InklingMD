@@ -262,6 +262,104 @@ export function waitRenderStable(opts: {
 }
 
 /**
+ * 帧率恢复采样器（v2.3.4 验证指标：只披露、不参与任何判定）。
+ *
+ * 为什么需要：switchMs（waitRenderStable）在「scrollHeight 连续 N 帧不变」时就返回
+ * （tab-switch 实测 ~800ms），但 mermaid 空闲预渲染风暴可以在那之后把帧率压在
+ * 6~26fps 长达 ~10 秒（v2.3.4 实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程）。
+ * 现有指标体系对这种「切换后仍在持续卡顿」完全失明——fpsRecoveryMs 直接测
+ * 「用户点切之后，多久才重新变顺滑」：点击后按 500ms 窗口数帧，找到第一个
+ * 达到 targetFps 且维持 sustainMs 以上的时刻。
+ *
+ * 返回值约定（readFpsRecovery）：恢复耗时 ms（从点击算起）；
+ * -1 = maxMs 上限内未恢复；-2 = 采样器在 waitMs 内没跑完（页面 rAF 彻底冻结的信号）。
+ *
+ * 计时起点是 arm 之后的第一次 pointerdown（即切 tab 的那一下点击），
+ * 不受 arm 早于点击多久影响——点击前的空闲帧不会被误判成「已恢复」。
+ *
+ * ⚠️ 本函数会被 page.evaluate 序列化进页面执行：函数体必须自包含，
+ * 不得引用模块作用域里的其他标识符（单测通过 stub rAF 直接驱动本函数，
+ * 见 tests/unit/perf-fps-recovery.test.ts）。
+ */
+export function armFpsRecoverySampler(opts?: {
+  /** 计帧窗口（ms），默认 500 */
+  windowMs?: number;
+  /** 恢复判据：窗口内帧率，默认 45（≈60Hz 的 2/3，区分「顺滑」与「卡顿」） */
+  targetFps?: number;
+  /** 维持时长：连续达到 targetFps 多久才算恢复，默认 1000 */
+  sustainMs?: number;
+  /** 观测上限（ms），默认 30000；超过记 -1（未恢复） */
+  maxMs?: number;
+}): void {
+  const windowMs = opts?.windowMs ?? 500;
+  const targetFps = opts?.targetFps ?? 45;
+  const sustainMs = opts?.sustainMs ?? 1000;
+  const maxMs = opts?.maxMs ?? 30_000;
+  const w = window as unknown as Record<string, unknown>;
+  const state = { done: false, ms: -1 };
+  w.__fpsRecovery = state;
+  let clickAt: number | null = null;
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      if (clickAt === null) clickAt = performance.now();
+    },
+    { once: true, capture: true, passive: true },
+  );
+  const sampler = {
+    frames: 0,
+    windowStart: 0,
+    streakStart: null as number | null,
+  };
+  const step = (now: number): void => {
+    if (clickAt === null) {
+      requestAnimationFrame(step);
+      return;
+    }
+    if (sampler.windowStart === 0) sampler.windowStart = now;
+    sampler.frames += 1;
+    const elapsed = now - sampler.windowStart;
+    if (elapsed >= windowMs) {
+      const fps = (sampler.frames * 1000) / elapsed;
+      if (fps >= targetFps) {
+        if (sampler.streakStart === null) sampler.streakStart = sampler.windowStart;
+        if (now - sampler.streakStart >= sustainMs) {
+          state.done = true;
+          state.ms = Math.round(now - clickAt);
+          return;
+        }
+      } else {
+        sampler.streakStart = null;
+      }
+      sampler.frames = 0;
+      sampler.windowStart = now;
+    }
+    if (now - clickAt >= maxMs) {
+      state.done = true;
+      state.ms = -1;
+      return;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/**
+ * 读取帧率恢复采样器结果：轮询直到采样器完成（恢复或到达上限）。
+ * waitMs 必须大于采样器的 maxMs（默认 30s），否则把「还在测」误读成「测不完」。
+ */
+export async function readFpsRecovery(waitMs = 45_000): Promise<number> {
+  const w = window as unknown as Record<string, unknown>;
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const state = w.__fpsRecovery as { done: boolean; ms: number } | undefined;
+    if (state?.done) return state.ms;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return -2;
+}
+
+/**
  * 逐帧驱动滚动并采集帧间隔。
  * 复用 tests/e2e/source-mode-scroll-race.spec.ts 的 rAF 范式（frames++ + rAF(step)），
  * 这里补齐了每帧时间戳采集。

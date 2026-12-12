@@ -29,6 +29,19 @@
 //    修复：按源码缓存渲染结果（SVG + 实测高度），重复图表命中缓存
 //    仅做 DOM 注入（~2ms）；创建时先按缓存高度预留占位高度，
 //    占位 → 渲染的高度跳变接近 0，后台渲染不再引起布局位移。
+//
+// 性能（v2.3.4）：v2.3.3 的源码缓存只对重复图表生效。切到源码全部
+// 唯一的大文档（实测 2 万行富文本 ~70 张图）时缓存全 miss，空闲队列
+// 逐张 ~150ms 全量渲染形成 ~10.5s 主线程风暴：切回后帧率持续压在
+// 6~26fps，10 秒都不恢复（逐 500ms 窗口帧率与已渲染张数严格同步实测）。
+// 修复——预渲染三闸门：
+// 1) 静默闸门：用户交互（滚动/指针/键盘）或新图表入队后不足
+//    PRERENDER_QUIET_MS 不启动，预渲染风暴不再与切 tab 后的渲染/交互
+//    窗口撞车；
+// 2) 间隔闸门：相邻两张真实渲染之间留 PRERENDER_GAP_MS，把主线程
+//    让回给帧；
+// 3) 距离闸门：只预渲染视口下方 PRERENDER_AHEAD_SCREENS 屏内的图表，
+//    更远的推迟到队尾，等用户滚近时由视口路径即时渲染。
 
 import type { NodeView } from "@milkdown/kit/prose/view";
 import type { Node } from "@milkdown/kit/prose/model";
@@ -256,37 +269,101 @@ function estimateRenderHeight(src: string): number {
  * 空闲预渲染队列（v2.3.2）：视口外图表按创建（文档）顺序排队，
  * requestIdleCallback 逐张后台渲染，每张渲染 ~150ms 超出单帧预算，
  * 每个空闲槽只渲染一张，避免连续阻塞。
+ *
+ * 节流（v2.3.4）：三闸门见文件头版本注释——静默闸门（交互/入队后
+ * 不足 PRERENDER_QUIET_MS 不启动）、间隔闸门（相邻渲染之间留
+ * PRERENDER_GAP_MS）、距离闸门（只预渲染视口下方
+ * PRERENDER_AHEAD_SCREENS 屏内图表）。
  */
-const idleRenderQueue: Array<() => void> = [];
+const PRERENDER_QUIET_MS = 1500;
+const PRERENDER_GAP_MS = 150;
+const PRERENDER_AHEAD_SCREENS = 2;
+/** 全部图表都被跳过/推迟时的低频重试间隔（用户滚近后距离闸门放行） */
+const PRERENDER_RETRY_MS = 500;
+
+/** 队列任务返回值：true = 本轮真实渲染了一张（间隔闸门生效）；false = 跳过/推迟（继续看下一张） */
+const idleRenderQueue: Array<() => boolean> = [];
 let idlePumpScheduled = false;
 /** 最近一次滚动时间：滚动进行中暂停后台预渲染，避免与滚动争抢主线程 */
 let lastScrollAt = 0;
+/** 最近一次用户交互（滚动/指针/键盘）时间：静默闸门依据 */
+let lastInteractionAt = 0;
+/** 最近一次新图表入队时间：文档创建（水合）结束后再静默一段才启动 */
+let lastEnqueueAt = 0;
 let scrollMarkInstalled = false;
 function ensureScrollMark(): void {
   if (scrollMarkInstalled) return;
   scrollMarkInstalled = true;
-  document.addEventListener(
-    "scroll",
-    () => {
-      lastScrollAt = performance.now();
-    },
-    { passive: true, capture: true },
+  const mark = () => {
+    const now = performance.now();
+    lastScrollAt = now;
+    lastInteractionAt = now;
+  };
+  document.addEventListener("scroll", mark, { passive: true, capture: true });
+  document.addEventListener("pointerdown", mark, { passive: true, capture: true });
+  document.addEventListener("keydown", mark, { passive: true, capture: true });
+}
+
+/**
+ * 静默闸门剩余等待时间（ms，纯函数，单测直接断言）：0 = 放行。
+ * 滚动停歇 250ms、用户交互静默 PRERENDER_QUIET_MS、
+ * 新图表入队静默 PRERENDER_QUIET_MS 三者同时满足才放行。
+ */
+export function idlePreloadWaitMs(
+  now: number,
+  scrollAt: number = lastScrollAt,
+  interactionAt: number = lastInteractionAt,
+  enqueueAt: number = lastEnqueueAt,
+): number {
+  return Math.max(
+    0,
+    250 - (now - scrollAt),
+    PRERENDER_QUIET_MS - (now - interactionAt),
+    PRERENDER_QUIET_MS - (now - enqueueAt),
   );
 }
+
+/** 静默闸门是否放行（纯函数，单测直接断言） */
+export function idlePreloadQuietPassed(
+  now: number,
+  scrollAt: number = lastScrollAt,
+  interactionAt: number = lastInteractionAt,
+  enqueueAt: number = lastEnqueueAt,
+): boolean {
+  return idlePreloadWaitMs(now, scrollAt, interactionAt, enqueueAt) === 0;
+}
+
 function pumpIdleRenderQueue(): void {
   if (idlePumpScheduled) return;
   idlePumpScheduled = true;
   const run = () => {
     idlePumpScheduled = false;
-    const task = idleRenderQueue.shift();
-    if (!task) return;
-    task();
-    if (idleRenderQueue.length) pumpIdleRenderQueue();
+    // 一轮最多处理「当前队长」个任务：被推迟的图表会重新入队到队尾，
+    // 限制本轮 shift 次数避免重新入队导致死循环
+    const passLimit = idleRenderQueue.length;
+    let rendered = false;
+    for (let i = 0; i < passLimit; i++) {
+      const task = idleRenderQueue.shift();
+      if (!task) break;
+      if (task()) {
+        rendered = true;
+        break;
+      }
+    }
+    if (!idleRenderQueue.length) return;
+    if (rendered) {
+      // 间隔闸门：相邻两张真实渲染之间把主线程让回给帧
+      setTimeout(() => pumpIdleRenderQueue(), PRERENDER_GAP_MS);
+    } else {
+      // 全部被跳过/推迟：低频重试（用户滚近后距离闸门放行）
+      setTimeout(() => pumpIdleRenderQueue(), PRERENDER_RETRY_MS);
+    }
   };
   const schedule = () => {
-    // 滚动停歇 250ms 后才继续预渲染，滚动中只让位给视口即时渲染
-    if (performance.now() - lastScrollAt < 250 && idleRenderQueue.length) {
-      setTimeout(schedule, 250);
+    const waitMs = idlePreloadWaitMs(performance.now());
+    // 静默闸门未过：等待后重试；期间视口即时渲染（IO 路径）不受影响
+    if (idleRenderQueue.length && waitMs > 0) {
+      setTimeout(schedule, waitMs);
       return;
     }
     if (typeof requestIdleCallback === "function") {
@@ -297,6 +374,22 @@ function pumpIdleRenderQueue(): void {
   };
   ensureScrollMark();
   schedule();
+}
+
+/** 入队一个预渲染任务并记录入队时刻（静默闸门依据） */
+function enqueueIdleRender(task: () => boolean): void {
+  idleRenderQueue.push(task);
+  lastEnqueueAt = performance.now();
+  pumpIdleRenderQueue();
+}
+
+/** 测试钩子：复位空闲预渲染队列与静默闸门状态（仅单测隔离用） */
+export function resetIdlePreloadForTests(): void {
+  idleRenderQueue.length = 0;
+  idlePumpScheduled = false;
+  lastScrollAt = 0;
+  lastInteractionAt = 0;
+  lastEnqueueAt = 0;
 }
 
 /** Mermaid 缩放范围与步进 */
@@ -552,16 +645,23 @@ export function createMermaidView(
       io.observe(container);
       // 尚未进入视口：排入空闲预渲染队列（按文档顺序），后台逐张渲染。
       // 已被视口路径渲染过或容器已销毁（切文档）时自动跳过。
-      idleRenderQueue.push(() => {
-        if (firstRenderDone || !container.isConnected || container.offsetParent === null) return;
+      const queueTask = (): boolean => {
+        if (firstRenderDone || !container.isConnected || container.offsetParent === null) return false;
         // v2.3.3：整体位于视口上方的图表不预渲染——上方内容渲染后变高，
         // 浏览器滚动锚定会反复补偿 scrollTop，表现为窗口持续抖动；
         // 这类图表交给视口路径（滚回到 300px 边距内）时再渲染。
         const rect = container.getBoundingClientRect();
-        if (rect.bottom < 0) return;
+        if (rect.bottom < 0) return false;
+        // v2.3.4 距离闸门：位于视口下方超过 2 屏 → 推迟到队尾，
+        // 等用户滚近时由视口路径（IO 300px 边距）即时渲染
+        if (rect.top > window.innerHeight * PRERENDER_AHEAD_SCREENS) {
+          idleRenderQueue.push(queueTask);
+          return false;
+        }
         renderFirst();
-      });
-      pumpIdleRenderQueue();
+        return true;
+      };
+      enqueueIdleRender(queueTask);
     } catch {
       renderFirst();
     }

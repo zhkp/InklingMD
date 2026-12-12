@@ -222,6 +222,21 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   **#294 把这条扩到三轮**：确认轮存在时，主指标必须「每一轮都超」才算复现——否则一个末轮已回落的
   主指标仍会发豁免券，在三段路径上重演 #270。
   `check` 阶段「值不值得复测」仍按首轮判断（那时只有首轮数据），不参与结论。
+- **场景级披露与披露指标（v2.3.4）**：两类「进基线记趋势、绝不产 FAIL」的口径：
+  - **场景级相对披露**：`tab-switch` 的 `longTaskCount` / `longTaskMs` 降为披露
+    （`RELATIVE_DISCLOSED_BY_SCENARIO`）。依据：它们与 `switchMs` 是同一现象的重复计量——
+    水合窗口内持续产生长任务，而 `switchMs` 本身就是帧率敏感读数（`waitRenderStable` 等
+    「连续 N 帧 scrollHeight 不变」）。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
+    （实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程，帧率被压在 6~26fps 长达 ~10s，
+    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。**主指标 `switchMs` 照常判定，不豁免**。
+    披露是场景级的：同名标量在其他场景（如 `input-source`）照常判定。
+  - **披露指标 `fpsRecoveryMs`**（仅 `tab-switch` 采集）：切换后帧率恢复时长——点击后按
+    500ms 窗口数帧，找到第一个达到 45fps 且维持 1s 以上的时刻；30s 上限内未恢复记 `-1`
+    （渲染为「未恢复」）。它直接回答「用户切回去之后，多久才重新变顺滑」，补上
+    `switchMs`/`waitRenderStable` 对「切换后仍在持续卡顿」的盲区。**先披露后判定**：
+    渲染在独立的「披露指标」表，积累几轮数据后再决定是否入判定。
+    单测：`tests/unit/perf-fps-recovery.test.ts`（采样器状态机）与
+    `tests/unit/perf-tabswitch-disclosure.test.ts`（披露口径）。
 - **噪声门槛（3σ）**：变化的幅度必须超过**基线自身历史散布的 3σ**才算超阈值。
   基线（schemaVersion 2）为每个指标保留最近 8 次运行的聚合值，σ 由此估计；
   比较用的参考值取「**全历史中位数**」与「**最近 4 点中位数**」中的**较高者**（#270）：

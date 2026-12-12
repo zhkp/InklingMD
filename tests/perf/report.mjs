@@ -401,6 +401,61 @@ function attributionRows(raw, baseline, incomparableReason) {
   return rows;
 }
 
+/**
+ * 场景级相对判定披露（v2.3.4）：这些标量照常进基线记趋势，但对其所属场景
+ * 不参与相对回归 FAIL 判定。
+ *
+ * tab-switch 的 longTaskCount/longTaskMs：与 switchMs（帧率）是同一现象的重复计量——
+ * 水合窗口内持续产生长任务，而 switchMs 本身也是帧率敏感读数（waitRenderStable 等
+ * 「连续 N 帧 scrollHeight 不变」）。切换后真正持续的卡顿主因是 mermaid 空闲预渲染
+ * 风暴（v2.3.4 实测：~10.5s 主线程、帧率 6~26fps），其验证指标是 fpsRecoveryMs
+ * （只披露）。详见 CONTRIBUTING「性能 Benchmark」。
+ */
+const RELATIVE_DISCLOSED_BY_SCENARIO = [
+  { prefix: "tab-switch", metrics: ["longTaskCount", "longTaskMs"] },
+];
+
+const RELATIVE_DISCLOSE_NOTE =
+  "场景级披露：与 switchMs 帧率同一现象重复计量，验证指标见 fpsRecoveryMs";
+
+function relativeDisclosedFor(raw) {
+  const id = String(raw?.id ?? "");
+  for (const rule of RELATIVE_DISCLOSED_BY_SCENARIO) {
+    if (id.startsWith(rule.prefix)) return rule.metrics;
+  }
+  return [];
+}
+
+/**
+ * 披露指标行（v2.3.4）：写进基线记趋势，但不参与任何判定。
+ *
+ * 当前为 fpsRecoveryMs（tab-switch 切换后帧率恢复时长）——为 mermaid 空闲预渲染
+ * 风暴新增的验证指标：switchMs/waitRenderStable 在「scrollHeight 稳定 6 帧」后就
+ * 返回（切回实测 ~800ms），但风暴可以在那之后把帧率压在 6~26fps 长达 ~10s
+ * （2 万行 rich ≈ 70 张图、每张 ~150ms 主线程），现有指标体系对这段持续卡顿完全
+ * 失明。先披露后判定：积累几轮数据再决定是否入判定。
+ * 值 -1 = 30s 上限内未恢复（渲染为「未恢复」，不算百分比）。
+ *
+ * 与归因行同一门禁：baseline 只在可比时传入，不可比时不显示旧参考值。
+ */
+const DISCLOSED_RUN_METRICS = ["fpsRecoveryMs"];
+
+function disclosureRows(raw, baseline, incomparableReason) {
+  const rows = [];
+  for (const metric of DISCLOSED_RUN_METRICS) {
+    const cur = raw.scalars?.[metric];
+    if (typeof cur !== "number") continue;
+    const base = baseline ? baselineValue(baseline, metric) : undefined;
+    rows.push({
+      metric,
+      base: typeof base === "number" ? base : null,
+      cur,
+      incomparable: incomparableReason ?? null,
+    });
+  }
+  return rows;
+}
+
 /** 计算一次 run 相对 baseline 的所有指标判定 */
 function compareRun(raw, baseline) {
   const rows = [];
@@ -484,6 +539,8 @@ function compareRun(raw, baseline) {
     const base = baselineValue(baseline, metric);
     if (base === undefined || base === null) continue;
     const cur = raw.scalars[metric];
+    // 场景级披露（v2.3.4）：照常记录并展示趋势，但绝不产出 FAIL。
+    const disclosed = relativeDisclosedFor(raw).includes(metric);
     pushRow(
       {
         metric,
@@ -492,7 +549,10 @@ function compareRun(raw, baseline) {
         p95: null,
         max: null,
         n: null,
-        over: isOver(metric, cur, base, noiseFor(entry, "median"), effectiveAbsMin(entry, metric, "median")),
+        over: disclosed
+          ? false
+          : isOver(metric, cur, base, noiseFor(entry, "median"), effectiveAbsMin(entry, metric, "median")),
+        ...(disclosed ? { disclosure: true, disclosureNote: RELATIVE_DISCLOSE_NOTE } : {}),
       },
       entry,
       "median",
@@ -503,11 +563,13 @@ function compareRun(raw, baseline) {
 
 /**
  * 「只披露、不判定」标量：写进基线记趋势，但不参与相对对比（避免高方差的结构性成本误报 FAIL）。
- * 当前仅 longTaskMaxMs（单次最长长任务）：
- * - 增量场景由绝对阈值（按档位）判定，相对侧由 longTaskCount/longTaskMs 兜底；
- * - 一次性重活（open/save）的长任务是结构性成本，本就只披露，进基线是为了看趋势。
+ * - longTaskMaxMs（单次最长长任务）：增量场景由绝对阈值（按档位）判定，
+ *   相对侧由 longTaskCount/longTaskMs 兜底；一次性重活（open/save）的长任务
+ *   是结构性成本，本就只披露，进基线是为了看趋势。
+ * - fpsRecoveryMs（v2.3.4，tab-switch 切换后帧率恢复时长）：验证指标，先披露
+ *   积累几轮数据再决定是否入判定（见 disclosureRows 与 CONTRIBUTING）。
  */
-const DISCLOSED_SCALARS = ["longTaskMaxMs"];
+const DISCLOSED_SCALARS = ["longTaskMaxMs", "fpsRecoveryMs"];
 
 function buildStats(raw) {
   const metrics = {};
@@ -852,14 +914,16 @@ function main() {
       const second = rows2.find((r) => r.metric === row.metric);
       const third = rows3.find((r) => r.metric === row.metric);
       const isAbsolute = row.absolute === true;
-      // 披露行（一次性重活 open/save 的长任务）：只披露、不判定，绝不产出 FAIL。
-      // 它的 over 恒 false，本会落进下面 !row.over 的 PASS 分支；这里显式短路成「披露」状态，
-      // 让读者能区分「达标」与「结构性成本、只作披露」。
+      // 披露行：只披露、不判定，绝不产出 FAIL。两类来源：
+      // - 一次性重活（open/save）的长任务（无 disclosureNote，用缺省文案）；
+      // - 场景级披露（tab-switch 的 longTaskCount/longTaskMs，带 disclosureNote）。
+      // 它们的 over 恒 false，本会落进下面 !row.over 的 PASS 分支；这里显式短路成「披露」状态，
+      // 让读者能区分「达标」与「结构性成本 / 重复计量、只作披露」。
       if (row.disclosure === true) {
         verdicts.push({
           ...row,
           verdict: "披露",
-          note: "一次性重活、只披露不判定",
+          note: row.disclosureNote ?? "一次性重活、只披露不判定",
         });
         continue;
       }
@@ -1037,6 +1101,12 @@ function main() {
         state.ok ? baseline : null,
         state.ok ? null : state.reason,
       ),
+      // 披露指标（v2.3.4）：进基线记趋势、不参与任何判定（见 disclosureRows）。
+      disclosures: disclosureRows(
+        raw,
+        state.ok ? baseline : null,
+        state.ok ? null : state.reason,
+      ),
       // 覆盖状态（#379 评审 R4）：归因标量的 observed/expected、公式节点预期数
       // 与完整样本轮数都随 latest.json 落地，不把部分缺采写成普通完整标量。
       attributionCoverage: raw.attributionCoverage ?? null,
@@ -1087,6 +1157,8 @@ function main() {
           metrics: [],
           overMetrics: [],
           attribution: [],
+          // 披露指标同构：合成对象没有 raw，一律为空。
+          disclosures: [],
           // 字段集必须与正常场景完全一致；合成对象没有 raw，归因覆盖一律为 null。
           // open 场景被判 UNMEASURED（超时/公式节点未挂载导致测试失败、raw 不落盘）
           // 时，公式测量同样没拿到完整样本——显式标出来，避免 latest.json 里
@@ -1419,6 +1491,12 @@ function main() {
       `- 绝对阈值参与判定：${absoluteCount}/${results.length} 个场景（单次长任务 ${longTaskLimitDescription()}，一次性重活 open/save 只披露不判定；scroll 另加帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%）`,
     );
   }
+  // 披露口径（v2.3.4）：显式告知读者哪些指标「只记趋势、不产 FAIL」，
+  // 避免被误读为「没测」或「判定通过」。
+  lines.push(
+    "- 披露指标（进基线记趋势、不参与判定）：fpsRecoveryMs（tab-switch 切换后帧率恢复时长，-1 = 超上限未恢复）；" +
+      "tab-switch 的 longTaskCount/longTaskMs 相对回归降为披露（与 switchMs 帧率是同一现象重复计量，验证指标为 fpsRecoveryMs）",
+  );
   // 名单**从 PRIMARY_METRICS 派生**，不硬编码：之前写死的名单里有一个不存在的 inputMs
   // （把 inputSyncMs / inputPaintMs 两个主指标写成了一个并不存在的名字），
   // 而读者会据此理解"哪些指标能单独判 FAIL"。派生 + 单测断言，名单再漂移会当场失败。
@@ -1523,6 +1601,35 @@ function main() {
       lines.push(
         `| ${row.id} | ${row.metric} | ${baseCell} | ${round(row.cur)} | ${delta} | ${coverageCell} |`,
       );
+    }
+  }
+  // 披露指标（v2.3.4）：与判定表、归因表都分开，避免被读成 PASS/FAIL 行。
+  const disclosureRowsAll = results.flatMap((r) =>
+    (r.disclosures ?? []).map((row) => ({ id: r.id, ...row })),
+  );
+  if (disclosureRowsAll.length > 0) {
+    lines.push("");
+    lines.push("### 披露指标（进基线记趋势，不参与判定）");
+    lines.push("");
+    lines.push("| 场景 | 指标 | 基线参考 | 本次 | 变化 |");
+    lines.push("|---|---|---|---|---|");
+    for (const row of disclosureRowsAll) {
+      const baseCell = row.incomparable
+        ? `不可比：${row.incomparable}`
+        : (row.base ?? "—");
+      // -1 = 上限内未恢复：不计算百分比（基线也可能是 -1，百分比无意义），直接展示状态
+      if (row.cur === -1) {
+        lines.push(`| ${row.id} | ${row.metric} | ${baseCell} | 未恢复（超上限） | — |`);
+        continue;
+      }
+      const delta =
+        row.incomparable ||
+        typeof row.base !== "number" ||
+        row.base === 0 ||
+        row.base === -1
+          ? "—"
+          : `${(((row.cur - row.base) / row.base) * 100).toFixed(1)}%`;
+      lines.push(`| ${row.id} | ${row.metric} | ${baseCell} | ${round(row.cur)} | ${delta} |`);
     }
   }
   // 消费 coverage().partial（#375 评审 R5-4）：逐指标 PARTIAL 之外，还要在

@@ -7,9 +7,11 @@ import { expect, test } from "@playwright/test";
 import { PERF_DOC_PATH, PERF_SECOND_DOC_PATH } from "../inject";
 import { bootWithFiles, openFileInTree } from "../helpers";
 import {
+  armFpsRecoverySampler,
   armTiming,
   createSessionProbe,
   installObservers,
+  readFpsRecovery,
   readObservers,
   readTimingStart,
   waitRenderStable,
@@ -56,6 +58,7 @@ for (const tier of ctx.tiers) {
       const longTaskMax: number[] = [];
       const clsValues: number[] = [];
       const heapDeltas: number[] = [];
+      const fpsRecovery: number[] = [];
 
       for (let round = 0; round < ctx.warmups + ctx.rounds; round += 1) {
         await bootWithFiles(page, [
@@ -89,6 +92,16 @@ for (const tier of ctx.tiers) {
         collect(endB - startB);
 
         // B → A
+        // v2.3.4 验证指标：切换点击前安装帧率恢复采样器（仅采集轮）。
+        // switchMs 在「scrollHeight 稳定 6 帧」后就返回（~800ms），但 mermaid 空闲
+        // 预渲染风暴可以在那之后把帧率压在 6~26fps 长达 ~10s——fpsRecoveryMs 测
+        // 「切回后多久才重新变顺滑」，目前只披露不判定（见 report.mjs disclosureRows）。
+        const collectRecovery = round >= ctx.warmups;
+        if (collectRecovery) {
+          // cast 说明：采样器的 opts 是可选参数，与 Playwright PageFunction<void, …> 的
+          // 形参类型（void）不兼容；运行时 Playwright 以 undefined 调用，走默认判据。
+          await page.evaluate(armFpsRecoverySampler as unknown as () => void);
+        }
         await page.evaluate(armTiming, { event: "pointerdown" } as const);
         await clickTab(page, "readme.md");
         await page.evaluate(waitRenderStable, {
@@ -99,7 +112,16 @@ for (const tier of ctx.tiers) {
         const startA = await page.evaluate(readTimingStart);
         collect(endA - startA);
 
+        // ⚠️ 顺序契约：observers 必须在恢复采样**之前**快照——
+        // readFpsRecovery 会阻塞到帧率恢复（秒级），若放在前面会把这段等待
+        // 计入 longTask 观测窗口，污染 longTaskCount/longTaskMs 的测量语义。
         const observers = await page.evaluate(readObservers);
+        if (collectRecovery) {
+          // 同上的 cast：waitMs 可选，运行时以 undefined 调用（默认 45s 轮询上限）。
+          fpsRecovery.push(
+            await page.evaluate(readFpsRecovery as unknown as () => Promise<number>),
+          );
+        }
         if (round >= ctx.warmups) {
           // 标定负载：#236 与编辑器代码无关的固定工作量，用于把「机器慢」与「代码回归」分开
           await probe.measure(page);
@@ -141,6 +163,7 @@ for (const tier of ctx.tiers) {
           longTaskMaxMs: maxOf(longTaskMax),
           cls: avg(clsValues),
           heapDeltaMB: avg(heapDeltas),
+          fpsRecoveryMs: recoveryAgg(fpsRecovery),
         },
       });
     });
@@ -156,4 +179,14 @@ function avg(values: number[]): number {
 function maxOf(values: number[]): number {
   if (values.length === 0) return 0;
   return Math.round(values.reduce((m, v) => (v > m ? v : m), 0) * 100) / 100;
+}
+
+/**
+ * fpsRecoveryMs 聚合：任一轮未在上限内恢复（-1）就记 -1（最坏情况优先）。
+ * 不能把 -1 与正数一起取均值——那会把「从未恢复」粉饰成「部分恢复」。
+ */
+function recoveryAgg(values: number[]): number {
+  if (values.length === 0) return 0;
+  if (values.some((v) => v < 0)) return -1;
+  return avg(values);
 }
