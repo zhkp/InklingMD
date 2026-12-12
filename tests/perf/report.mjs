@@ -79,10 +79,12 @@ const BASE_DIR = resolve(process.env.PERF_BASELINE_DIR ?? ".perf-baseline");
 /**
  * 绝对阈值（不依赖 baseline，首次运行也能判；评审 P1-1 / Epic #387）：
  * 相对比较只能回答「有没有比上次差」，回答不了硬目标达没达到：
- * - 全场景：单次最长长任务 longTaskMaxMs——增量场景按档位分层（S ≤ 50 / M ≤ 100 / L ≤ 1000ms），
- *   一次性操作（open/save/search/tab-switch）只披露不判定（PERF_LONG_TASK_LIMIT_MS 可全局覆盖）
+ * - 全场景：单次最长长任务 longTaskMaxMs——增量场景按档位分层（S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，
+ *   阈值表唯一来源 judgment.js LONG_TASK_LIMIT_BY_TIER），一次性操作（open/save/search/tab-switch）
+ *   只披露不判定（PERF_LONG_TASK_LIMIT_MS 仅覆盖增量场景的档位阈值）
  * - scroll 场景另加：帧间隔 p95 ≤ 2 × 帧预算（60Hz → 33.4ms，120Hz → 16.6ms），
- *   掉帧率 ≤ JANK_RATE_LIMIT_PCT（默认 10%）
+ *   掉帧率 ≤ JANK_RATE_LIMIT_PCT（默认 10%）——仅真机 local + headed/uncapped 判定；
+ *   CI/headless 无 GPU 只披露不判定（shouldDiscloseFrameBudget）
  *
  * 注意：绝对阈值带有**环境属性**——它衡量的是"这份文档在当前机器上能否达到硬目标"。
  * 无 GPU 的共享 CI runner 上，大档位掉帧是真实结论（实测 M 档 jankRate 21.7%），
@@ -1903,11 +1905,34 @@ function main() {
       );
     }
     if (absoluteFailed.length > 0) {
-      console.error(
-        `[perf] 绝对目标未达标（非回归，反映单次长任务是否超出阈值（${longTaskLimitDescription()}））：${absoluteFailed
-          .map((f) => f.id)
-          .join(", ")}`,
+      // 绝对 FAIL 有两类硬目标：单次长任务（增量场景按档位）与 scroll 帧预算（真机 headed/uncapped）。
+      // 两者成因完全不同，汇总必须按行类型拆开，否则帧预算 FAIL 会被误描述成「单次长任务超阈值」。
+      const absoluteFailMetrics = (f) =>
+        f.metrics
+          .filter((m) => m.verdict === "FAIL" && m.absolute === true)
+          .map((m) => m.metric);
+      const longTaskFailed = absoluteFailed.filter((f) =>
+        absoluteFailMetrics(f).some((name) => name.startsWith("longTaskMaxMs")),
       );
+      const frameBudgetFailed = absoluteFailed.filter((f) =>
+        absoluteFailMetrics(f).some(
+          (name) => name.startsWith("frameMs") || name.startsWith("jankRate"),
+        ),
+      );
+      if (longTaskFailed.length > 0) {
+        console.error(
+          `[perf] 绝对目标未达标——单次长任务超出档位阈值（非回归，${longTaskLimitDescription()}）：${longTaskFailed
+            .map((f) => f.id)
+            .join(", ")}`,
+        );
+      }
+      if (frameBudgetFailed.length > 0) {
+        console.error(
+          `[perf] 绝对目标未达标——scroll 帧预算超出（非回归，真机 headed/uncapped：帧间隔 p95 ≤ ${P95_BUDGET_FACTOR}× 帧预算、掉帧率 ≤ ${JANK_RATE_LIMIT_PCT}%）：${frameBudgetFailed
+            .map((f) => f.id)
+            .join(", ")}`,
+        );
+      }
     }
     process.exit(1);
   }

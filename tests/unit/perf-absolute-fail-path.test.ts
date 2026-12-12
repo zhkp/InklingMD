@@ -187,6 +187,9 @@ describe("绝对判定的失败路径", () => {
 
     expect(final.status).toBe(1);
     expect(final.stderr).toContain("绝对目标未达标");
+    // 汇总按行类型拆分：本例只有 longTaskMaxMs 超阈值 → 必须描述成「单次长任务」，不得带上帧预算
+    expect(final.stderr).toContain("单次长任务超出档位阈值");
+    expect(final.stderr).not.toContain("scroll 帧预算超出");
     expect(final.stderr).not.toContain("相对回归确认");
     const table = reportTable();
     expect(table).toContain("longTaskMaxMs(绝对)");
@@ -250,6 +253,9 @@ describe("帧预算绝对行的环境门控（PR #471 评审 item 3）", () => {
 
     expect(final.status).toBe(1);
     expect(final.stderr).toContain("绝对目标未达标");
+    // 汇总按行类型拆分：本例只有帧预算超阈值 → 必须描述成「scroll 帧预算超出」，不得被误描述成「单次长任务」
+    expect(final.stderr).toContain("scroll 帧预算超出");
+    expect(final.stderr).not.toContain("单次长任务超出档位阈值");
     const table = reportTable();
     // 帧预算行判 FAIL，且不再带「披露」文案
     expect(table).toMatch(/frameMs\.p95\(绝对\)[^\n]*FAIL（复测仍超帧预算 \+ 末轮仍超）/);

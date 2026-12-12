@@ -261,7 +261,7 @@ describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
       `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 120 | 120 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
     expect(readReportMd()).toContain("按档位 S ≤ 50ms / M ≤ 100ms / L ≤ 1000ms");
-    expect(final.stderr).toContain("单次长任务是否超出阈值");
+    expect(final.stderr).toContain("单次长任务超出档位阈值");
     expect(final.stderr).not.toContain("相对回归确认");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
@@ -372,7 +372,7 @@ describe("longTaskMaxMs 绝对判定（按档位分层）", () => {
     expect(findTableRow("longTaskMaxMs(绝对)")).toBe(
       `| ${ID} | longTaskMaxMs(绝对) | ≤100 | 120 | 115 | 130 | — | — | FAIL（复测仍超单次长任务阈值 100ms + 末轮仍超） |`,
     );
-    expect(final.stderr).toContain("单次长任务是否超出阈值");
+    expect(final.stderr).toContain("单次长任务超出档位阈值");
     expect(final.stderr).not.toContain("相对回归确认");
     expect(readLatestJson().unconfirmed).toEqual([]);
   });
@@ -665,7 +665,7 @@ describe("PERF_LONG_TASK_LIMIT_MS 全局覆盖（#424 评审）", () => {
       `| ${ID} | longTaskMaxMs(绝对) | ≤60 | 80 | 80 | 80 | — | — | FAIL（复测仍超单次长任务阈值 60ms + 末轮仍超） |`,
     );
     expect(readReportMd()).toContain("≤ 60ms（PERF_LONG_TASK_LIMIT_MS 全局覆盖，仅对增量场景");
-    expect(failFinal.stderr).toContain("单次长任务是否超出阈值");
+    expect(failFinal.stderr).toContain("单次长任务超出档位阈值");
   });
 
   it("合法覆盖值（120ms）放宽：100ms 达标 PASS（M 档默认也会 PASS，覆盖不产生误判）", { timeout: SUBPROCESS_TIMEOUT_MS }, () => {

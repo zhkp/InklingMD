@@ -176,11 +176,11 @@ PERF_REPEAT=3 pnpm run benchmark         # 覆盖采样轮数（quick 默认 2�
 | `cls` | 累积布局偏移（Cumulative Layout Shift） | 「页面内容会不会跳来跳去」——布局不稳定 |
 | `heapDeltaMB` | JS 堆内存增量 | 间接：长时间使用会不会变卡 / 崩溃 |
 
-**披露指标（`DISCLOSED_SCALARS`，进基线记趋势，绝不 FAIL）**
+**披露指标（`DISCLOSED_SCALARS`，进基线记趋势、不参与相对回归对比；`longTaskMaxMs` 另按档位参与绝对判定）**
 
 | 指标 | 测什么 | 用户感知什么 |
 |---|---|---|
-| `longTaskMaxMs`（绝对） | 单次最长长任务。增量场景按档位判定（S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms），一次性操作只披露 | 「最坏的时候，一下卡多久」——单次最严重的卡顿 |
+| `longTaskMaxMs`（绝对） | 单次最长长任务。**增量场景按档位判定（S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，超出即 FAIL）；一次性操作（open/save/search/tab-switch）只披露、不判定** | 「最坏的时候，一下卡多久」——单次最严重的卡顿 |
 | `fpsRecoveryMs` | 切换标签后帧率恢复时长：按 500ms 窗口数帧，取第一个达到 45fps 且维持 ≥1s 的时刻；30s 上限内未恢复记 `-1`，采样器轮询超时记 `-2` | 「切回去之后，多久才重新变顺滑」——补上 `switchMs` 在卡顿真正结束前就返回的盲区 |
 
 **帧预算行（绝对，按环境判定）**：`frameMs.p95(绝对)`（门槛 ≤ 2 × 帧预算）与 `jankRatePct(绝对)`
