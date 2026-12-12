@@ -146,6 +146,56 @@ PERF_REPEAT=3 pnpm run benchmark         # 覆盖采样轮数（quick 默认 2�
 - CI 无 GPU，测量值只用于**同环境纵向对比**（基线按 `env` + `profile` 隔离，本地数与 CI 数永不互比）；
 - 真机 WebView2 / WKWebView 表现仍需发版前人工验证。
 
+### 指标体系与用户感知（每个指标测什么、用户感知什么）
+
+指标按「与**用户可感知耗时**的关系」分三层，另有两族**只披露不判定**。本节是速查对照；
+每层的详细判定规则见下文「判定规则」。设计原则一句话：**真正影响用户感知的退化必然会体现在主
+指标上；派生指标在共享 runner 上允许自然波动 35%，没有主指标佐证就判它只会产出噪声**。
+
+**主指标（`PRIMARY_METRICS`，可单独判 FAIL；回归必然落在这里）**
+
+| 指标 | 场景 | 测什么 | 用户感知什么 |
+|---|---|---|---|
+| `ttiMs` | open | 页面内 pointerdown 打点：点击文件条目 → ① 标签激活 + 编辑器挂载可见 → ② 滚动高度收敛 → ③ 连续两帧 rAF 完成 | 「打开一个文档，我要等多久才能真正开始编辑」 |
+| `inputSyncMs` | input / input-source | `insertText` 到被同步应用的耗时（页面内 rAF + execCommand，避免 CDP 往返误差） | 「打字跟不跟手」——按键到编辑器接收的延迟 |
+| `inputPaintMs` | input / input-source | `insertText` 到下一帧 rAF（那一帧真正画出来）的耗时 | 「字符多久才真正出现在屏幕上」——视觉反馈延迟 |
+| `frameMs` | scroll | 逐帧的帧间隔（rAF 驱动连续滚动） | 「滚动跟不跟手」——卡不卡 |
+| `searchMs` | search | 编辑器内查找（mod+f）从发起至结果高亮（`doneAt - startAt`） | 「我敲了搜索词，它多久帮我找到」 |
+| `switchMs` | tab-switch | 点击标签（pointerdown 打点）到 `scrollHeight` 稳定 6 帧（`waitRenderStable`，~800ms） | 「切换标签后，内容多久出来」——⚠️ 它在 mermaid 空闲预渲染风暴**之前**就返回，「切回后多久变顺滑」见 `fpsRecoveryMs` |
+| `saveMs` | save | 点击保存至完成（`doneAt - startAt`） | 「保存这一下，我要等多久」 |
+
+主指标的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）。
+
+**派生 / 计数指标（`COMPARED_SCALARS`，参与比较，但需同场景主指标佐证，否则只 WARN）**
+
+| 指标 | 测什么 | 用户感知什么 |
+|---|---|---|
+| `longTaskCount` / `longTaskMs` | 长任务（>50ms 主线程阻塞）的次数与总时长 | 「有没有卡死 / 顿一下的时刻」——长任务是用户可感知卡顿的直接成因 |
+| `longFrameCount` | 滚动中的长帧次数 | 「滚动时我看到多少次卡顿帧」 |
+| `jankCount` / `jankRatePct` | 掉帧次数与占比（帧间隔 > 1.5 × 帧预算） | 「滚动卡顿占多少比例」 |
+| `cls` | 累积布局偏移（Cumulative Layout Shift） | 「页面内容会不会跳来跳去」——布局不稳定 |
+| `heapDeltaMB` | JS 堆内存增量 | 间接：长时间使用会不会变卡 / 崩溃 |
+
+**披露指标（`DISCLOSED_SCALARS`，进基线记趋势，绝不 FAIL）**
+
+| 指标 | 测什么 | 用户感知什么 |
+|---|---|---|
+| `longTaskMaxMs`（绝对） | 单次最长长任务。增量场景按档位判定（S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms），一次性操作只披露 | 「最坏的时候，一下卡多久」——单次最严重的卡顿 |
+| `fpsRecoveryMs` | 切换标签后帧率恢复时长：按 500ms 窗口数帧，取第一个达到 45fps 且维持 ≥1s 的时刻；30s 上限内未恢复记 `-1`，采样器轮询超时记 `-2` | 「切回去之后，多久才重新变顺滑」——补上 `switchMs` 在卡顿真正结束前就返回的盲区 |
+
+**帧预算行（绝对，按环境判定）**：`frameMs.p95(绝对)`（门槛 ≤ 2 × 帧预算）与 `jankRatePct(绝对)`
+（门槛 ≤ 10%）回答「滚动达不达到 60/120fps 目标」。**仅真机 `local` + headed/uncapped 判定；
+CI/headless 只披露**（无 GPU 属环境能力，非代码质量目标）。
+
+**完全不参与判定的两族**
+
+| 族 | 指标 | 用途（与用户感知无关） |
+|---|---|---|
+| 会话标定（`SESSION_PROBE_METRICS`） | `probeMs` / `probeLayoutMs` / `probeCpuMs` | 把「机器慢」从「代码回归」里分开（归因披露）——机器变慢不是代码回归 |
+| 归因指标（`ATTRIBUTION_METRICS`） | `statsMs` / `outlineExtractMs` / `headingLocateMs` / `katex*` / `formula*` 等 | 披露「时间花在哪」供性能分析；判它会让归因行本身变成噪声源 |
+
+另有 `matchCount` / `inserted` / `frameBudgetMs` / `step` 等是 fixture 属性或测量配置，不参与比较。
+
 ### 高刷与帧预算
 
 headless chromium 的渲染被锁在 60Hz（帧间隔地板 ~16.7ms），**测不出 120fps 目标**。两条路径：
