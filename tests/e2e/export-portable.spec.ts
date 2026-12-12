@@ -746,17 +746,22 @@ test.describe("导出产物：可移植（#372）且不含编辑态控件（#373
     await openMockWorkspace(page);
     await openFile(page, "export-demo.md");
 
-    // 夹具里两张图都会被空闲队列渲染；把第二张退回「未渲染」形状，
-    // 才是懒加载/慢渲染时导出真正遇到的现场——它没有 svg，只能按源码补渲染。
+    // 首屏那张进入视口即由 IO 路径立刻渲染；非首屏那张在视口外，v2.3.4 起
+    // 空闲队列的距离闸门不再预渲染超过 2 屏的图表——它保持「未渲染」形状，
+    // 恰是懒加载/慢渲染时导出真正遇到的现场（没有 svg，只能按源码补渲染）。
+    // 因此只需等首屏渲染完成、两块宿主都在；第二张的「未渲染」是天然状态。
     await expect
       .poll(
         async () =>
-          page.evaluate(
-            () => document.querySelectorAll(".ProseMirror .mermaid-render svg").length,
-          ),
+          page.evaluate(() => {
+            const hosts = document.querySelectorAll(
+              ".ProseMirror .mermaid-render",
+            );
+            return hosts.length >= 2 && Boolean(hosts[0]?.querySelector("svg"));
+          }),
         { timeout: 15_000 },
       )
-      .toBe(2);
+      .toBe(true);
     const before = await page.evaluate(() => {
       const hosts = document.querySelectorAll<HTMLElement>(".mermaid-render");
       const last = hosts[hosts.length - 1];
