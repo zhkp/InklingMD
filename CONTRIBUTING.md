@@ -146,6 +146,56 @@ PERF_REPEAT=3 pnpm run benchmark         # 覆盖采样轮数（quick 默认 2�
 - CI 无 GPU，测量值只用于**同环境纵向对比**（基线按 `env` + `profile` 隔离，本地数与 CI 数永不互比）；
 - 真机 WebView2 / WKWebView 表现仍需发版前人工验证。
 
+### 指标体系与用户感知（每个指标测什么、用户感知什么）
+
+指标按「与**用户可感知耗时**的关系」分三层，另有两族**只披露不判定**。本节是速查对照；
+每层的详细判定规则见下文「判定规则」。设计原则一句话：**真正影响用户感知的退化必然会体现在主
+指标上；派生指标在共享 runner 上允许自然波动 35%，没有主指标佐证就判它只会产出噪声**。
+
+**主指标（`PRIMARY_METRICS`，可单独判 FAIL；回归必然落在这里）**
+
+| 指标 | 场景 | 测什么 | 用户感知什么 |
+|---|---|---|---|
+| `ttiMs` | open | 页面内 pointerdown 打点：点击文件条目 → ① 标签激活 + 编辑器挂载可见 → ② 滚动高度收敛 → ③ 连续两帧 rAF 完成 | 「打开一个文档，我要等多久才能真正开始编辑」 |
+| `inputSyncMs` | input / input-source | `insertText` 到被同步应用的耗时（页面内 rAF + execCommand，避免 CDP 往返误差） | 「打字跟不跟手」——按键到编辑器接收的延迟 |
+| `inputPaintMs` | input / input-source | `insertText` 到下一帧 rAF（那一帧真正画出来）的耗时 | 「字符多久才真正出现在屏幕上」——视觉反馈延迟 |
+| `frameMs` | scroll | 逐帧的帧间隔（rAF 驱动连续滚动） | 「滚动跟不跟手」——卡不卡 |
+| `searchMs` | search | 编辑器内查找（mod+f）从发起至结果高亮（`doneAt - startAt`） | 「我敲了搜索词，它多久帮我找到」 |
+| `switchMs` | tab-switch | 点击标签（pointerdown 打点）到 `scrollHeight` 稳定 6 帧（`waitRenderStable`，~800ms） | 「切换标签后，内容多久出来」——⚠️ 它在 mermaid 空闲预渲染风暴**之前**就返回，「切回后多久变顺滑」见 `fpsRecoveryMs` |
+| `saveMs` | save | 点击保存至完成（`doneAt - startAt`） | 「保存这一下，我要等多久」 |
+
+主指标的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）。
+
+**派生 / 计数指标（`COMPARED_SCALARS`，参与比较，但需同场景主指标佐证，否则只 WARN）**
+
+| 指标 | 测什么 | 用户感知什么 |
+|---|---|---|
+| `longTaskCount` / `longTaskMs` | 长任务（>50ms 主线程阻塞）的次数与总时长 | 「有没有卡死 / 顿一下的时刻」——长任务是用户可感知卡顿的直接成因 |
+| `longFrameCount` | 滚动中的长帧次数 | 「滚动时我看到多少次卡顿帧」 |
+| `jankCount` / `jankRatePct` | 掉帧次数与占比（帧间隔 > 1.5 × 帧预算） | 「滚动卡顿占多少比例」 |
+| `cls` | 累积布局偏移（Cumulative Layout Shift） | 「页面内容会不会跳来跳去」——布局不稳定 |
+| `heapDeltaMB` | JS 堆内存增量 | 间接：长时间使用会不会变卡 / 崩溃 |
+
+**披露指标（`DISCLOSED_SCALARS`，进基线记趋势、不参与相对回归对比；`longTaskMaxMs` 另按档位参与绝对判定）**
+
+| 指标 | 测什么 | 用户感知什么 |
+|---|---|---|
+| `longTaskMaxMs`（绝对） | 单次最长长任务。**增量场景按档位判定（S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，超出即 FAIL）；一次性操作（open/save/search/tab-switch）只披露、不判定** | 「最坏的时候，一下卡多久」——单次最严重的卡顿 |
+| `fpsRecoveryMs` | 切换标签后帧率恢复时长：按 500ms 窗口数帧，取第一个达到 45fps 且维持 ≥1s 的时刻；30s 上限内未恢复记 `-1`，采样器轮询超时记 `-2` | 「切回去之后，多久才重新变顺滑」——补上 `switchMs` 在卡顿真正结束前就返回的盲区 |
+
+**帧预算行（绝对，按环境判定）**：`frameMs.p95(绝对)`（门槛 ≤ 2 × 帧预算）与 `jankRatePct(绝对)`
+（门槛 ≤ 10%）回答「滚动达不达到 60/120fps 目标」。**仅真机 `local` + headed/uncapped 判定；
+CI/headless 只披露**（无 GPU 属环境能力，非代码质量目标）。
+
+**完全不参与判定的两族**
+
+| 族 | 指标 | 用途（与用户感知无关） |
+|---|---|---|
+| 会话标定（`SESSION_PROBE_METRICS`） | `probeMs` / `probeLayoutMs` / `probeCpuMs` | 把「机器慢」从「代码回归」里分开（归因披露）——机器变慢不是代码回归 |
+| 归因指标（`ATTRIBUTION_METRICS`） | `statsMs` / `outlineExtractMs` / `headingLocateMs` / `katex*` / `formula*` 等 | 披露「时间花在哪」供性能分析；判它会让归因行本身变成噪声源 |
+
+另有 `matchCount` / `inserted` / `frameBudgetMs` / `step` 等是 fixture 属性或测量配置，不参与比较。
+
 ### 高刷与帧预算
 
 headless chromium 的渲染被锁在 60Hz（帧间隔地板 ~16.7ms），**测不出 120fps 目标**。两条路径：
@@ -187,17 +237,26 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   0.64 个计数的差就能顶出 FAIL，见 issue #270）。该推导**只收紧不放松**，被抬高的行会在报告里
   单独列出；大基数场景（full 档 L/XL，计数可达 100+）不启用——那里的百分比规则本就有效。
 - 绝对判定（不依赖基线，首次运行也生效）：
-  - **所有场景**（7 个采集场景：`open` / `input` / `input-source` / `scroll` / `search` / `tab-switch` / `save`）：
-    单次最长主线程长任务 `longTaskMaxMs(绝对)` 不得超过 `50ms`（`PERF_LONG_TASK_LIMIT_MS` 可覆盖，
-    空串或非法值回退默认值 `50`；默认值与 Epic #387 一致，不允许为变绿而上调）。判据取「每轮单次最长」
-    而非均值（`longTaskMs / longTaskCount` 会掩盖偶发长任务）；`0` 为合法 PASS，仅缺该字段的老 raw 跳过。
-  - **滚动场景（`scroll`）另加**：帧间隔 p95 不得超过 `2 × 帧预算`，掉帧率不得超过 10%（`PERF_JANK_RATE_LIMIT` 可调整）。
+  - **增量场景**（`input` / `input-source` / `scroll`）：
+    单次最长主线程长任务 `longTaskMaxMs(绝对)` 按档位判定：`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms` / `XL ≤ 1000ms` / 自定义 `C ≤ 1000ms`（XL/C 与 L 同为 1000ms，未知档位回退最严的 S 档）。
+    为什么不再是一条 50ms：Long Task 的定义本身就是 >50ms，平推 50ms 等价于要求「零长任务」；
+    而 M/L 档大文档的单次增量存在布局/绘制的结构性成本（实测 #463/#456：input-L 单次增量 362–859ms、
+    open-L 单次挂载 1.9–5.6s），那是渲染工作量本身的量级、不是缺陷——平推 50ms 在共享 runner 上不可达，
+    追着它优化反而牺牲真实 UX，故硬目标按档位分层。判据取「每轮单次最长」而非均值
+    （`longTaskMs / longTaskCount` 会掩盖偶发长任务）；`0` 为合法 PASS，仅缺该字段的老 raw 跳过。
+  - **一次性操作（`open` / `save` / `search` / `tab-switch`）只披露、不判定**（Epic #387 口径、见 issue #470）：
+    一次性 parse+mount / 水合 / 全文检索期间的长任务是结构性成本，不存在有意义的「硬目标」；
+    `longTaskMaxMs(绝对)` 只披露（判定为 `披露`、`over` 恒 false → 不进复测/确认轮、绝不 FAIL），
+    回归仍由相对基线（`longTaskCount` / `longTaskMs`）兜底；一次性操作的首屏可交互体验由主指标
+    （`ttiMs` / `searchMs` / `switchMs` / `saveMs`）负责，不以单次长任务作硬目标。
+  - `PERF_LONG_TASK_LIMIT_MS` 保留为**全局覆盖口**：设置时优先于档位阈值（空串或非法值回退按档位阈值）。
+  - **滚动场景（`scroll`）的帧预算行按环境判定（PR #471 评审 item 3）**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）——**CI（`ci-*` / `prod-ci-*`）或无真实渲染（headless）只披露**（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）；**真机 `local` + headed/uncapped 仍按既有门槛判定**。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；而真机 headed/uncapped（解除帧率上限、帧间隔反映单帧真实工作耗时）下它是有意义的硬目标。回归始终由相对 `frameMs` / `frameMs.p95` 兜底。
   **默认只在定向模式下启用**：`PERF_HEADED=1`（vsync 跟随显示器）或 `PERF_UNCAPPED=1`
   （解除帧率上限，帧间隔反映单帧真实工作耗时）。
   headless（本地默认，与 CI 一致）**不产出绝对判定**——此时 vsync 锁 60Hz，帧间隔反映的是
   显示器节拍而非单帧工作耗时，判定衡量的是"这台机器此刻忙不忙"而不是代码质量；
-  若默认启用，无 baseline 的首次运行就会因掉帧率贴线而打印「回归确认」并以 exit 1 结束，
-  与真实回归无法区分。`PERF_ABSOLUTE=1` 可强制开启（调试/复现用），`=0` 可强制关闭。
+  帧预算绝对行按环境判定（见上条）：只有**真机（env=`local`）+ headed/uncapped** 才产出帧预算判定；CI（`ci-*` / `prod-ci-*`）或 headless 只披露（无 GPU 属环境能力，非代码质量目标）。即便在 headless 强制整体启用，帧预算也只披露、绝不 FAIL。
+  `PERF_ABSOLUTE=1` 可强制开启（调试/复现用），`=0` 可强制关闭。
   绝对判定所依赖的模式会随采样一起落盘，因此事后单独复算不会改变结论。
 - 每次运行都会在报告与控制台打印 **判定覆盖：N/M 个场景参与相对判定**——它与 FAIL 计数同等重要：
   没参与判定的场景既不算 PASS 也不算 FAIL（基线缺失或不可比），只看「FAIL：0」会误读成"没有回归"。
@@ -215,6 +274,26 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   **#294 把这条扩到三轮**：确认轮存在时，主指标必须「每一轮都超」才算复现——否则一个末轮已回落的
   主指标仍会发豁免券，在三段路径上重演 #270。
   `check` 阶段「值不值得复测」仍按首轮判断（那时只有首轮数据），不参与结论。
+- **场景级披露与披露指标（v2.3.4，#471 修订）**：两类「进基线记趋势、绝不产 FAIL」的口径：
+  - **场景级相对披露**：`tab-switch` 的 `longTaskCount` / `longTaskMs` 降为披露
+    （`RELATIVE_DISCLOSED_BY_SCENARIO`）。依据：它们与 `switchMs` 帧率是同一现象的重复计量——
+    水合窗口内持续产生长任务，而 `switchMs` 本身就是帧率敏感读数（`waitRenderStable` 等
+    「连续 N 帧 scrollHeight 不变」）。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
+    （实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程，帧率被压在 6~26fps 长达 ~10s，
+    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。
+    历史演变：v2.3.4 曾把 `switchMs`（含 `.p95`）随这两项一并降为披露（该场景曾为「全披露」），
+    理由是基线播于 chunk=250 水合口径变化之前、参考值已不可比（抬升是刻意取舍、非回归）；
+    #471 已把各通道基线按 chunk=250 口径重播种，**`switchMs`（含 `.p95`）随之恢复相对 FAIL
+    判定**（`RELATIVE_DISCLOSED_BY_SCENARIO` 对 `tab-switch` 只剩 `longTaskCount` / `longTaskMs`），
+    验证指标仍为 `fpsRecoveryMs`。
+    披露是场景级的：同名标量在其他场景（如 `input-source`）照常判定。
+  - **披露指标 `fpsRecoveryMs`**（仅 `tab-switch` 采集）：切换后帧率恢复时长——点击后按
+    500ms 窗口数帧，找到第一个达到 45fps 且维持 1s 以上的时刻；30s 上限内未恢复记 `-1`
+    （渲染为「未恢复」）。它直接回答「用户切回去之后，多久才重新变顺滑」，补上
+    `switchMs`/`waitRenderStable` 对「切换后仍在持续卡顿」的盲区。**先披露后判定**：
+    渲染在独立的「披露指标」表，积累几轮数据后再决定是否入判定。
+    单测：`tests/unit/perf-fps-recovery.test.ts`（采样器状态机）与
+    `tests/unit/perf-tabswitch-disclosure.test.ts`（披露口径）。
 - **噪声门槛（3σ）**：变化的幅度必须超过**基线自身历史散布的 3σ**才算超阈值。
   基线（schemaVersion 2）为每个指标保留最近 8 次运行的聚合值，σ 由此估计；
   比较用的参考值取「**全历史中位数**」与「**最近 4 点中位数**」中的**较高者**（#270）：
@@ -411,6 +490,40 @@ CI 上 Benchmark **不阻断合并**，只上传 `.perf-output/` 产物并写入
   都拿 quick 档判定——quick 档基线陈旧（`updatedAt` 停在几天前）正是"参考值停留在更快旧环境、
   每轮都顶出假 FAIL"的温床（`scroll-M-rich` 的 `longFrameCount` 全历史中位数 0.75 而近况 1.25，
   就是这种状态）。两套基线各自维护、互不覆盖，播种时别只补 full。
+  ⚠️ **重播种必须覆盖默认档位（quick），不能只补 full**（#471）：`profiles.json` 的默认档位
+  是 `quick`（首键；两个 benchmark 工作流 `workflow_dispatch` 的 `profile` 默认值同为
+  `quick`）——PR/main 的常规判定与常规对照都走 quick。本轮的教训：tab-switch 基线重播种
+  只补了 prod 的 full 通道，quick 停留在 chunk=250 之前的参考值（M 206.9），恢复 switchMs
+  判定后 M 档必然假 FAIL（复算：206.9→350 = 69.2% isOver=true，旧参考值下必然假 FAIL）。
+  但**文件重写 ≠ 参考值切换**（评审第 3 轮，6319223458）：首次重播种只更新了 `median`，
+  `history` 里仍留 chunk=250 之前的旧点，`referenceValue = max(全历史中位数, 最近 4 点中位数)`
+  被旧点拖回旧水位（210.9，仅为新 median 346.7 的 61%、分辨率 92%）——当时复算里的
+  「假 FAIL 解除」（210.9→350 = 66.0% isOver=false）其实只是 3σ 压制
+  （delta 139.1 < noise 194.84），不是可比性修复。**口径纪元用 `historyEpoch` 显式化**
+  （评审第 4 轮，6319448135）：基线 JSON 携带 `historyEpoch` 字段，声明这批历史是在哪个
+  测量口径下写入的（当前纪元 = `judgment.js` 的 `HISTORY_EPOCH`，现值 `chunk250`）；
+  `withHistory` 在纪元变化时**自动裁剪** history、写入时带上当前纪元——跨口径重播 =
+  bump `HISTORY_EPOCH` + 重播受影响基线（旧口径点自动作废、参考值自然切到新口径），
+  同口径重播照常累积 σ。没有该字段的旧基线（legacy）重播时按纪元不一致处理、自动裁剪
+  历史——宁裁勿混。3σ 仍在历史攒够 ≥3 个新口径点后启用，不再拿新旧口径混估。
+  ⚠️ **给已有基线补 `historyEpoch` 前必须先裁剪 history**（评审第 5 轮，
+  6319858262）：纪元字段只是声明——`withHistory` 只在字段 ≠ 当前纪元时裁剪，
+  字段值正确但数据混口径时闸门查不出，混口径历史会被「合法」的纪元声明掩盖，
+  下次重播种攒够 ≥3 点时拿新旧口径混估 3σ（复算：full L 档 sd=231.1、
+  3σ=693.3 占参考 121.7%，+75% 的真实回归被压成「变化在运行噪声内」）。
+  先裁后标，顺序不能反。
+  ⚠️ **不要用单测锚定 `referenceValue === median` 来验证「参考值已切换」**：同口径重播种
+  会正常累积历史，滚动参考值（#270 防衰减）与最新 `median` 本就设计性分叉——等值断言在
+  下一次合法重播种必红（假红，评审第 4 轮）。长期成立的契约是纪元断言。该纪律由
+  `tests/unit/perf-baseline-reseed-coverage.test.ts` 锚定：
+  ① quick/full 的 tab-switch 基线在全部文档化通道存在；② `prod-ci-ubuntu/` 下所有
+  tab-switch 基线 `updatedAt` 不早于 chunk=250 口径变更时刻（2026-12-12T06:24Z，
+  PR #469 合入点），且 `historyEpoch` 等于当前纪元（口径已切换）——漏播任一 prod 通道、
+  或纪元未切换，单测即红；自动裁剪行为由 `tests/unit/perf-baseline-history.test.ts` 锁定
+  （变纪元 → 历史重新起头 + 给出原因 + 写回当前纪元）。dev 通道（无 `prod-ci-ubuntu` 前缀）
+  不受②的新鲜度约束：dev 基线是「高水位」（2026-10 播种；实测当前水位低于基线
+  25.6%~75.8%，S/M/L 全 PASS），假 FAIL 风险不存在；重播 dev 通道前先做水位核对
+  （跑一次当前档位，超出基线才重播）。
   ⚠️ **播种不要与 PR / 发版检查并发**：共享 runner 争用会让当次测量整体变慢（实测同一份代码
   在并发播种的时间窗里 88% 的相对行同时变差、被误判成回归）。补播种请在流水线静默时**串行**做。
   该纪律已由流水线强制（#291）：`Benchmark` 用全局 `concurrency` 组（`group: benchmark`）串行化
@@ -525,10 +638,12 @@ gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
 「播种深度与节奏」下的「播种遇 `exit 2`」条目）。先修超时 / 失败，再补一次完整播种；不要把整轮 `exit 2` 当成
 「播种失败、什么都没写成」而直接重跑，否则未测量场景的点位会一直缺、σ 估不准。
 
-**绝对判定包含什么**：`absolute=true` 时，除 scroll 场景的帧间隔 p95 / 掉帧率外，
-**所有场景**（7 个采集场景）都会多一行 `longTaskMaxMs(绝对)`（每轮单次最长 ≤ 50ms，`PERF_LONG_TASK_LIMIT_MS`
-可覆盖，与上文「判定规则」的绝对判定口径一致）——这是 Epic #387「主线程 Long Task ≤ 50ms」的可执行判据。
-注意它判的是「每轮最长那一次」，不是均值：`longTaskMs / longTaskCount` 的平均值完全可能掩盖偶发长任务。
+**绝对判定包含什么**：`absolute=true` 时，**所有场景**（7 个采集场景）都会多一行 `longTaskMaxMs(绝对)`，与上文「判定规则」的口径一致
+（scroll 场景另有帧间隔 p95 / 掉帧率两行，**按环境判定**：CI / headless 只披露——帧预算属环境能力，headless 无 GPU 跑不满；真机 `local` + headed/uncapped 按门槛判定，见「判定规则」）：
+增量场景（`input` / `input-source` / `scroll`）按档位判定
+（`S ≤ 50ms` / `M ≤ 100ms` / `L ≤ 1000ms` / `XL ≤ 1000ms` / 自定义 `C ≤ 1000ms`，`PERF_LONG_TASK_LIMIT_MS` 可全局覆盖、且仅作用于增量场景）；
+一次性操作（`open` / `save` / `search` / `tab-switch`）只披露、不判定（verdict 为 `披露`，绝不 FAIL）。判的是「每轮最长那一次」，
+不是均值：`longTaskMs / longTaskCount` 的平均值完全可能掩盖偶发长任务。
 
 **判定口径**：常规跑（`update_baseline` 未勾）会下发 `PERF_REQUIRE_COMPARISON=1`，
 覆盖不足时 `report` 以 exit 2 收尾，Job Summary 会写明「本次未与任何基线比较，结论

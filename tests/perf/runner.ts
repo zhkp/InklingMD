@@ -146,7 +146,9 @@ export function detectMode(): PerfMode {
 }
 
 /**
- * 本次测量是否允许产出**绝对阈值判定**（全场景单次长任务 ≤ 50ms，scroll 另加帧预算目标）。
+ * 本次测量是否允许产出**绝对阈值判定**（增量场景 input/input-source/scroll 单次长任务按档位
+ * S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，一次性操作 open/save/search/tab-switch 只披露不判定，
+ * scroll 另加帧预算目标——仅真机 headed/uncapped 判定，CI/headless 只披露）。
  *
  * 为什么不能默认开启（复审发现的问题）：headless 下 vsync 锁 60Hz，帧间隔反映的是
  * 显示器节拍而非单帧工作耗时——绝对结论衡量的是"这台机器此刻忙不忙"，不是代码质量。

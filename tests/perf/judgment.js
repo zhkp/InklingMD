@@ -39,6 +39,25 @@ export const NOISE_SIGMA = 3;
 /** 估计噪声所需的最少历史点数（少于 3 点不足以谈散布） */
 export const NOISE_MIN_POINTS = 3;
 
+/**
+ * 基线历史的**口径纪元**（HISTORY_EPOCH）。
+ *
+ * 基线 JSON 携带 `historyEpoch` 字段，声明这批历史是在哪个测量口径下写入的；
+ * `withHistory`（report.mjs）在纪元变化时**自动裁剪** history（跨口径重播种不混
+ * 新旧口径点），写入时带上当前纪元；同口径重播种照常累积 σ。
+ *
+ * 测量口径变更时（#469 chunk=250 水合等）bump 本常量并重播种受影响的基线：
+ * 旧历史自动作废，参考值自然切到新口径。没有该字段的旧基线（legacy）在重播种
+ * 时按纪元不一致处理、自动裁剪历史——宁裁勿混（参考值被旧点拖回旧水位的教训：
+ * #471 评审第 3 轮）。
+ *
+ * ⚠️ 不要用 `referenceValue === median` 做单测锚点来验证「参考值已切换」：同口径
+ * 重播种会正常累积历史，滚动参考值（#270 防衰减）与最新 median 本就设计性分叉，
+ * 等值断言下一次合法重播种必红（假红，#471 评审第 4 轮）。纪元断言 + withHistory
+ * 的自动裁剪才是长期成立的契约。
+ */
+export const HISTORY_EPOCH = "chunk250";
+
 /** 由历史序列估计 3σ 门槛；历史不足或零方差时返回 null（判定退化为百分比 + 绝对地板） */
 export function noiseThreshold(history, sigma = NOISE_SIGMA) {
   if (!Array.isArray(history) || history.length < NOISE_MIN_POINTS) return null;
@@ -231,6 +250,29 @@ export const METRIC_RULES = {
   cls: { abs: 0.02 },
   heapDeltaMB: { pct: 25 },
 };
+
+/**
+ * 单次长任务绝对阈值（ms，按档位分层）。report.mjs 运行时与单测共享这一份来源。
+ *
+ * 为什么按档位分层而不是一条 50ms：Long Task 的定义本身就是 >50ms，平推 50ms 等价于要求
+ * 「零长任务」。但 M/L 档的单次增量存在大文档布局/绘制的结构性成本（实测 #463/#456：
+ * input-L 单次增量 362–859ms、open-L 单次挂载 1.9–5.6s）——那是渲染工作量本身的量级，
+ * 不是缺陷；平推 50ms 在共享 runner 上不可达，追着它优化反而牺牲真实 UX。故硬目标按
+ * 文档规模分层：S（约 1 千行）≤ 50ms / M（约 1 万行）≤ 100ms / L（约 2 万行）≤ 1000ms。
+ *
+ * 为什么 XL 与 C 必须显式登记（PR #471 评审 item 1）：旧实现只登记 S/M/L，XL（5 万行，
+ * profiles.xl）与自定义档 C（PERF_DOC_FILE 把整份文档当一档，runner.CUSTOM_TIER）会落到
+ * `?? LONG_TASK_LIMIT_BY_TIER.S` 拿最严的 50ms。XL 的行数是 L 的 2.5 倍、自定义档可能是任何
+ * 大文档，50ms 永远不可达——等于在更大的档位上重演了「结构性不可达」这个本轮口径要消灭的
+ * 问题。故：
+ * - XL：阈值不低于 L（1000ms）。
+ * - C：默认取 L/XL 量级（1000ms）；文档特别小或特别大时由 PERF_LONG_TASK_LIMIT_MS 覆盖。
+ *
+ * 本表是「某档位命中哪条阈值」的唯一来源：perf-longtask-absolute.test.ts 会断言
+ * profiles.json 的每个档位（S/M/L/XL）加自定义档 C 都能在此命中阈值来源，防再次漏档
+ * （未知档位仍回退最严的 S 档）。
+ */
+export const LONG_TASK_LIMIT_BY_TIER = { S: 50, M: 100, L: 1000, XL: 1000, C: 1000 };
 
 /**
  * 「小基数计数指标」需要额外保护的那一批（issue #270 方案 B）。

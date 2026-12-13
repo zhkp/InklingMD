@@ -22,6 +22,8 @@ export function sampleSd(values: number[]): number | null;
 
 export const NOISE_SIGMA: number;
 export const NOISE_MIN_POINTS: number;
+/** 基线历史的口径纪元：withHistory 在纪元变化时自动裁剪历史，写入时带上当前纪元 */
+export const HISTORY_EPOCH: string;
 export function noiseThreshold(
   history: number[] | undefined,
   sigma?: number,
@@ -40,6 +42,11 @@ export const P95_EXTRA_PCT: number;
 /** 参考值的滚动窗口长度（取历史最近 K 点，issue #270 方案 C） */
 export const REFERENCE_WINDOW: number;
 export const METRIC_RULES: Record<string, MetricRule>;
+/**
+ * 单次长任务绝对阈值（ms，按档位分层）。键必须覆盖 profiles.json 的全部档位
+ * （S/M/L/XL）与自定义档 C（runner.CUSTOM_TIER），否则该档会回退最严的 S 档。
+ */
+export const LONG_TASK_LIMIT_BY_TIER: Record<string, number>;
 /** 需要「历史推导地板」保护的小基数计数指标（issue #270 方案 B） */
 export const COUNT_METRICS: string[];
 /** 参考值低于此值的计数指标才启用历史推导地板 */

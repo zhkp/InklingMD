@@ -79,7 +79,7 @@ export function installObservers(): void {
 export function readObservers(): {
   longTaskCount: number;
   longTaskMs: number;
-  /** 单次最长长任务（#387 验收「单次 Long Task ≤ 50ms」的数据来源） */
+  /** 单次最长长任务（长任务绝对判定的数据源：增量场景 input/input-source/scroll 按档位 S ≤ 50 / M ≤ 100 / L/XL/C ≤ 1000ms，一次性操作 open/save/search/tab-switch 只披露） */
   longTaskMaxMs: number;
   cls: number;
   heapStartMB: number | null;
@@ -90,7 +90,7 @@ export function readObservers(): {
   const longTaskMs = state
     ? state.longTasks.reduce((sum, d) => sum + d, 0)
     : 0;
-  // 单次最长长任务（#387 验收：单次 Long Task ≤ 50ms）。`longTaskMs` 是总和、
+  // 单次最长长任务（长任务绝对判定的数据源）。`longTaskMs` 是总和、
   // `longTaskCount` 是次数，两者都推不出「最长那一次」，必须单独记。
   const longTaskMaxMs = state
     ? state.longTasks.reduce((max, d) => (d > max ? d : max), 0)
@@ -259,6 +259,131 @@ export function waitRenderStable(opts: {
     };
     requestAnimationFrame(step);
   });
+}
+
+/**
+ * 帧率恢复采样器（v2.3.4 验证指标：只披露、不参与任何判定）。
+ *
+ * 为什么需要：switchMs（waitRenderStable）在「scrollHeight 连续 N 帧不变」时就返回
+ * （tab-switch 实测 ~800ms），但 mermaid 空闲预渲染风暴可以在那之后把帧率压在
+ * 6~26fps 长达 ~10 秒（v2.3.4 实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程）。
+ * 现有指标体系对这种「切换后仍在持续卡顿」完全失明——fpsRecoveryMs 直接测
+ * 「用户点切之后，多久才重新变顺滑」：点击后按 500ms 窗口数帧，找到第一个
+ * 达到 targetFps 且维持 sustainMs 以上的时刻。
+ *
+ * 返回值约定（readFpsRecovery）：恢复耗时 ms（从点击算起）；
+ * -1 = maxMs 上限内未恢复；-2 = 采样器在 waitMs 内没跑完（页面 rAF 彻底冻结的信号）。
+ *
+ * 计时起点是 arm 之后的第一次 pointerdown（即切 tab 的那一下点击），
+ * 不受 arm 早于点击多久影响——点击前的空闲帧不会被误判成「已恢复」。
+ *
+ * ⚠️ 本函数会被 page.evaluate 序列化进页面执行：函数体必须自包含，
+ * 不得引用模块作用域里的其他标识符（单测通过 stub rAF 直接驱动本函数，
+ * 见 tests/unit/perf-fps-recovery.test.ts）。
+ */
+export function armFpsRecoverySampler(opts?: {
+  /** 计帧窗口（ms），默认 500 */
+  windowMs?: number;
+  /** 恢复判据：窗口内帧率，默认 45（≈60Hz 的 2/3，区分「顺滑」与「卡顿」） */
+  targetFps?: number;
+  /** 维持时长：连续达到 targetFps 多久才算恢复，默认 1000 */
+  sustainMs?: number;
+  /** 观测上限（ms），默认 30000；超过记 -1（未恢复） */
+  maxMs?: number;
+}): void {
+  const windowMs = opts?.windowMs ?? 500;
+  const targetFps = opts?.targetFps ?? 45;
+  const sustainMs = opts?.sustainMs ?? 1000;
+  const maxMs = opts?.maxMs ?? 30_000;
+  const w = window as unknown as Record<string, unknown>;
+  const state = { done: false, ms: -1 };
+  w.__fpsRecovery = state;
+  let clickAt: number | null = null;
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      if (clickAt === null) clickAt = performance.now();
+    },
+    { once: true, capture: true, passive: true },
+  );
+  const sampler = {
+    frames: 0,
+    windowStart: 0,
+    streakStart: null as number | null,
+  };
+  const step = (now: number): void => {
+    if (clickAt === null) {
+      requestAnimationFrame(step);
+      return;
+    }
+    if (sampler.windowStart === 0) sampler.windowStart = now;
+    sampler.frames += 1;
+    const elapsed = now - sampler.windowStart;
+    if (elapsed >= windowMs) {
+      const fps = (sampler.frames * 1000) / elapsed;
+      if (fps >= targetFps) {
+        if (sampler.streakStart === null) sampler.streakStart = sampler.windowStart;
+        if (now - sampler.streakStart >= sustainMs) {
+          state.done = true;
+          state.ms = Math.round(now - clickAt);
+          return;
+        }
+      } else {
+        sampler.streakStart = null;
+      }
+      sampler.frames = 0;
+      sampler.windowStart = now;
+    }
+    if (now - clickAt >= maxMs) {
+      state.done = true;
+      state.ms = -1;
+      return;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/**
+ * 读取帧率恢复采样器结果：轮询直到采样器完成（恢复或到达上限）。
+ * waitMs 必须大于采样器的 maxMs（默认 30s），否则把「还在测」误读成「测不完」。
+ */
+export async function readFpsRecovery(waitMs = 45_000): Promise<number> {
+  const w = window as unknown as Record<string, unknown>;
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const state = w.__fpsRecovery as { done: boolean; ms: number } | undefined;
+    if (state?.done) return state.ms;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return -2;
+}
+
+/**
+ * 平均值（保留两位小数），空数组返回 0。
+ * 供场景层 scalar 聚合共享（tab-switch 等 spec 从本模块 import，避免各 spec 各带一份）。
+ */
+export function avg(values: number[]): number {
+  if (values.length === 0) return 0;
+  return Math.round((values.reduce((s, v) => s + v, 0) / values.length) * 100) / 100;
+}
+
+/**
+ * fpsRecoveryMs 聚合（最坏情况优先，但保留第三值语义——PR #471 评审 item 4）：
+ * - 任一轮未在上限内恢复（-1）→ 记 -1：「确实没恢复」是确定性负结论，不能被其他轮掩盖；
+ * - 无 -1 但任一轮采样未完成（-2，readFpsRecovery 轮询超时）→ 记 -2：
+ *   「测量本身没走完」与「没恢复」是两回事，报告披露表分列渲染；
+ * - 否则取均值。
+ * 不能把负数与正数一起取均值——那会把「从未恢复」粉饰成「部分恢复」。
+ * 旧实现用 `v < 0` 把 -2 并入 -1，丢失了「采样超时」这一信息。
+ */
+export function recoveryAgg(values: number[]): number {
+  if (values.length === 0) return 0;
+  // -1（上限内未恢复）是确定性负结论，优先于任何「测量未完成」；
+  // 其余负值（即 -2，采样超时）语义不同，单独上报。
+  if (values.some((v) => v === -1)) return -1;
+  if (values.some((v) => v < 0)) return -2;
+  return avg(values);
 }
 
 /**

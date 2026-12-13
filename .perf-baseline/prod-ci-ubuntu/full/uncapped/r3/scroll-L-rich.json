@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "prod-ci-ubuntu",
   "profile": "full",
   "mode": "uncapped",
@@ -15,45 +16,45 @@
   },
   "metrics": {
     "frameMs": {
-      "median": 57.3,
-      "p95": 126.6,
-      "max": 223.6,
+      "median": 66.7,
+      "p95": 171.4,
+      "max": 391.6,
       "n": 600,
       "history": [
-        57.3
+        66.7
       ],
       "historyP95": [
-        126.6
+        171.4
       ]
     },
     "longTaskCount": {
-      "median": 134.67,
+      "median": 149,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        134.67
+        149
       ]
     },
     "longTaskMs": {
-      "median": 10015.67,
+      "median": 12921.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        10015.67
+        12921.33
       ]
     },
     "longFrameCount": {
-      "median": 136.33,
+      "median": 148.67,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        136.33
+        148.67
       ]
     },
     "jankCount": {
@@ -77,13 +78,13 @@
       ]
     },
     "cls": {
-      "median": 0,
+      "median": 0.02,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        0
+        0.02
       ]
     },
     "heapDeltaMB": {
@@ -97,36 +98,46 @@
       ]
     },
     "probeMs": {
-      "median": 45.6,
+      "median": 38.8,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        45.6
+        38.8
       ]
     },
     "probeLayoutMs": {
-      "median": 13.1,
+      "median": 10.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        13.1
+        10.5
       ]
     },
     "probeCpuMs": {
-      "median": 32.5,
+      "median": 28.3,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        32.5
+        28.3
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 330,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        330
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T18:59:03.465Z"
+  "updatedAt": "2026-12-13T14:57:35.213Z"
 }

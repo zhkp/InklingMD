@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "prod-ci-ubuntu",
   "profile": "full",
   "mode": "uncapped",
@@ -15,35 +16,35 @@
   },
   "metrics": {
     "switchMs": {
-      "median": 185.4,
-      "p95": 272.7,
-      "max": 272.7,
+      "median": 569.6,
+      "p95": 1132.5,
+      "max": 1132.5,
       "n": 6,
       "history": [
-        185.4
+        569.6
       ],
       "historyP95": [
-        272.7
+        1132.5
       ]
     },
     "longTaskCount": {
-      "median": 1,
+      "median": 16.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        1
+        16.33
       ]
     },
     "longTaskMs": {
-      "median": 83.33,
+      "median": 1120.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        83.33
+        1120.33
       ]
     },
     "cls": {
@@ -53,6 +54,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -63,6 +65,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -73,30 +76,53 @@
       "n": null,
       "scalar": true,
       "history": [
+        44.3,
         44.3
       ]
     },
     "probeLayoutMs": {
-      "median": 12.3,
+      "median": 12.2,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        12.3
+        12.3,
+        12.2
       ]
     },
     "probeCpuMs": {
-      "median": 32,
+      "median": 32.1,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        32
+        32,
+        32.1
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 141,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        141
+      ]
+    },
+    "fpsRecoveryMs": {
+      "median": 5575.67,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        5575.67
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-06T18:59:03.466Z"
+  "updatedAt": "2026-12-12T19:24:19.553Z"
 }
