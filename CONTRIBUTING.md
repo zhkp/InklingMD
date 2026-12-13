@@ -494,11 +494,20 @@ CI 上 Benchmark **不阻断合并**，只上传 `.perf-output/` 产物并写入
   是 `quick`（首键；两个 benchmark 工作流 `workflow_dispatch` 的 `profile` 默认值同为
   `quick`）——PR/main 的常规判定与常规对照都走 quick。本轮的教训：tab-switch 基线重播种
   只补了 prod 的 full 通道，quick 停留在 chunk=250 之前的参考值（M 206.9），恢复 switchMs
-  判定后 M 档必然假 FAIL（复算：206.9→350 = 69.2% isOver；重播后 210.9→350 = 66.0%
-  isOver=false）。该纪律由 `tests/unit/perf-baseline-reseed-coverage.test.ts` 锚定：
+  判定后 M 档必然假 FAIL（复算：206.9→350 = 69.2% isOver=true，旧参考值下必然假 FAIL）。但**文件重写 ≠
+  参考值切换**（评审第 3 轮，6319223458）：首次重播种只更新了 `median`，`history` 里
+  仍留 chunk=250 之前的旧点，`referenceValue = max(全历史中位数, 最近 4 点中位数)`
+  被旧点拖回旧水位（210.9，仅为新 median 346.7 的 61%、分辨率 92%）——当时复算里的
+  「假 FAIL 解除」（210.9→350 = 66.0% isOver=false）其实只是 3σ 压制
+  （delta 139.1 < noise 194.84），不是可比性修复。**跨口径重播种必须同时裁剪
+  `history`**：重播种后 `history` 只留新口径点（`history: [新 median]`，或先删旧文件
+  再用 `update_baseline` 重建），使参考值回退/等于新 median；3σ 在历史攒够 ≥3 个
+  新口径点后才启用，不再拿新旧口径混估。该纪律由
+  `tests/unit/perf-baseline-reseed-coverage.test.ts` 锚定：
   ① quick/full 的 tab-switch 基线在全部文档化通道存在；② `prod-ci-ubuntu/` 下所有
   tab-switch 基线 `updatedAt` 不早于 chunk=250 口径变更时刻（2026-12-12T06:24Z，
-  PR #469 合入点）——漏播任一 prod 通道单测即红。dev 通道（无 `prod-ci-ubuntu` 前缀）
+  PR #469 合入点），且 `referenceValue(switchMs)` 等于 `median` 字段（参考值已切换）
+  ——漏播任一 prod 通道、或参考值未切换，单测即红。dev 通道（无 `prod-ci-ubuntu` 前缀）
   不受②的新鲜度约束：dev 基线是「高水位」（2026-10 播种；实测当前水位低于基线
   25.6%~75.8%，S/M/L 全 PASS），假 FAIL 风险不存在；重播 dev 通道前先做水位核对
   （跑一次当前档位，超出基线才重播）。

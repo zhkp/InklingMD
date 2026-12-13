@@ -1,17 +1,22 @@
-// 重播种覆盖面对账（PR #471，评审 6315290742 item 1 解除条件④）：
+// 重播种覆盖面对账（PR #471，评审 6315290742 item 1 解除条件④；
+// 评审 6319223458 item 1 解除条件③升级新鲜度断言）：
 //
 // profiles.json 的默认档位是 quick（首个键；`benchmark.yml` / `benchmark-prod.yml` 的
 // workflow_dispatch `profile` 输入默认值也是 quick）——PR/main 的常规判定与常规对照都走
 // quick。本 PR 的教训：重播种 tab-switch 基线时只覆盖了 prod 的 full 通道，quick 通道
-// 停留在 chunk=250 之前的参考值（M 206.9）；恢复 switchMs 相对 FAIL 判定后 M 档必然假
-// FAIL（评审复算：旧参考 206.9→350 = 69.2% isOver=true；重播种后 210.9→350 = 66.0%
-// isOver=false）。
+// 停留在 chunk=250 之前的参考值（M 206.9）；恢复 switchMs 相对 FAIL 判定后 M 档必然假 FAIL。
 //
-// 本测试锚定两件事，让「重播种覆盖默认档位而不只是 full」变成可机检的契约：
+// 本测试锚定三件事，让「重播种覆盖默认档位而不只是 full」与「参考值真的切了」变成可机检的契约：
 // ① 存在性：文档化 CI 通道里 quick（默认档位）与 full 的 tab-switch 基线都在；
 // ② 新鲜度：prod 通道（prod-ci-ubuntu/ 前缀）下所有 tab-switch 基线的 updatedAt 不早于
 //    chunk=250 口径变更时刻（2026-12-12T06:24Z，PR #469 合入点）。重播种若只补 full
-//    漏掉 quick，quick 的 updatedAt 会停在锚点之前，本测试变红。
+//    漏掉 quick，quick 的 updatedAt 会停在锚点之前，本测试变红；
+// ③ 参考值切换：prod 通道 tab-switch 基线的 referenceValue(switchMs) 必须等于 median 字段。
+//    失败模式（评审第 3 轮）：首次重播种只更新了 median，history 里仍留 chunk=250 之前的
+//    旧点，referenceValue = max(median(全历史), median(最近4点)) 被旧点拖回旧水位
+//    （M：210.9，仅为新 median 346.7 的 61%，分辨率 92%）——当时复算里的「假 FAIL 解除」
+//    其实是 3σ 压制（delta 139.1 < noise 194.84），不是可比性修复。跨口径重播种后
+//    history 只含新口径点，参考值回退/等于 median 字段（<3 点恒回退；≥3 点须等于 median 字段）。
 //
 // dev 通道（无 prod-ci-ubuntu 前缀）不受 ② 的新鲜度约束：dev 基线是「高水位」（2026-10
 // 播种；实测当前水位低于基线 25.6%–75.8%，run 49087452653 S/M/L 全 PASS），没有假 FAIL
@@ -20,6 +25,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { referenceValue } from "../perf/judgment.js";
 
 const REPO = join(__dirname, "..", "..");
 const BASELINE_ROOT = join(REPO, ".perf-baseline");
@@ -97,6 +103,33 @@ describe("重播种覆盖锚定：默认档位（quick）不能只补 full", () 
           `重播种漏了该通道（很可能只补了 full、漏掉默认档位 quick）。` +
           `按 CONTRIBUTING.md「基线维护」补播：workflow_dispatch(profile=quick, update_baseline=true)`,
       ).toBe(true);
+    }
+  });
+
+  it("prod 通道 tab-switch 基线的参考值已切到新水位（referenceValue === median）", () => {
+    // 失败模式（#471 评审第 3 轮，6319223458）：重播种只改 median、history 仍留旧口径点，
+    // referenceValue = max(median(全历史), median(最近4点)) 被旧点拖回旧水位——「文件重写、
+    // 参考值未换」能通过只查存在性与 updatedAt 的旧闸门，本断言堵死该路径。
+    // 跨口径重播种后 history 只含新口径点：<3 点时 referenceValue 恒回退 median 字段；
+    // ≥3 点时必须仍等于 median 字段（否则说明混入了旧口径点或窗口被拖偏）。
+    const prodRoot = join(BASELINE_ROOT, "prod-ci-ubuntu");
+    const files = collectTabSwitchFiles(prodRoot);
+    // 防空绿：walk 必须真的找到 prod tab-switch 基线（quick S/M × headless/uncapped 至少 4 个）。
+    expect(files.length).toBeGreaterThanOrEqual(4);
+    for (const f of files) {
+      const rel = f.slice(BASELINE_ROOT.length + 1).split("\\").join("/");
+      const j = JSON.parse(readFileSync(f, "utf8")) as {
+        metrics?: Record<string, { median?: number; history?: number[] }>;
+      };
+      const sw = j.metrics?.switchMs;
+      expect(sw, `${rel} 缺少 switchMs`).toBeTruthy();
+      const ref = referenceValue(sw, "median");
+      expect(
+        ref,
+        `${rel} 参考值未切换：referenceValue=${ref} ≠ median=${sw?.median}，` +
+          `history=${JSON.stringify(sw?.history)} 仍含旧口径点——` +
+          `跨口径重播种须把 history 裁成只含新口径点（见 CONTRIBUTING.md「基线维护」）`,
+      ).toBe(sw?.median);
     }
   });
 });
