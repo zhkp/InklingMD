@@ -21,11 +21,9 @@
       "max": 707.9,
       "n": 6,
       "history": [
-        178.25,
         350.85
       ],
       "historyP95": [
-        268.7,
         707.9
       ]
     },
@@ -36,7 +34,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
         7.67
       ]
     },
@@ -47,7 +44,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
         458.33
       ]
     },
