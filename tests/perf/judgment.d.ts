@@ -22,6 +22,8 @@ export function sampleSd(values: number[]): number | null;
 
 export const NOISE_SIGMA: number;
 export const NOISE_MIN_POINTS: number;
+/** 基线历史的口径纪元：withHistory 在纪元变化时自动裁剪历史，写入时带上当前纪元 */
+export const HISTORY_EPOCH: string;
 export function noiseThreshold(
   history: number[] | undefined,
   sigma?: number,

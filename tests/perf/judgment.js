@@ -39,6 +39,25 @@ export const NOISE_SIGMA = 3;
 /** 估计噪声所需的最少历史点数（少于 3 点不足以谈散布） */
 export const NOISE_MIN_POINTS = 3;
 
+/**
+ * 基线历史的**口径纪元**（HISTORY_EPOCH）。
+ *
+ * 基线 JSON 携带 `historyEpoch` 字段，声明这批历史是在哪个测量口径下写入的；
+ * `withHistory`（report.mjs）在纪元变化时**自动裁剪** history（跨口径重播种不混
+ * 新旧口径点），写入时带上当前纪元；同口径重播种照常累积 σ。
+ *
+ * 测量口径变更时（#469 chunk=250 水合等）bump 本常量并重播种受影响的基线：
+ * 旧历史自动作废，参考值自然切到新口径。没有该字段的旧基线（legacy）在重播种
+ * 时按纪元不一致处理、自动裁剪历史——宁裁勿混（参考值被旧点拖回旧水位的教训：
+ * #471 评审第 3 轮）。
+ *
+ * ⚠️ 不要用 `referenceValue === median` 做单测锚点来验证「参考值已切换」：同口径
+ * 重播种会正常累积历史，滚动参考值（#270 防衰减）与最新 median 本就设计性分叉，
+ * 等值断言下一次合法重播种必红（假红，#471 评审第 4 轮）。纪元断言 + withHistory
+ * 的自动裁剪才是长期成立的契约。
+ */
+export const HISTORY_EPOCH = "chunk250";
+
 /** 由历史序列估计 3σ 门槛；历史不足或零方差时返回 null（判定退化为百分比 + 绝对地板） */
 export function noiseThreshold(history, sigma = NOISE_SIGMA) {
   if (!Array.isArray(history) || history.length < NOISE_MIN_POINTS) return null;

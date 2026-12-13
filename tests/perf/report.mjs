@@ -45,6 +45,7 @@ import {
   COUNT_FLOOR_FACTOR,
   DRIFT_WARN_PCT,
   effectiveAbsMin,
+  HISTORY_EPOCH,
   historyFloor,
   isOver,
   isPrimary,
@@ -721,7 +722,20 @@ function withHistory(stats, previous, source) {
   const previousComparability = previous
     ? baselineComparability(source, previous)
     : { ok: false, reason: "NEW" };
-  const comparable = previous?.schemaVersion === 2 && previousComparability.ok;
+  // 口径纪元闸门（HISTORY_EPOCH）：基线声明的纪元 ≠ 当前纪元时，历史不与旧口径点
+  // 混用——跨口径重播种在这里被自动裁剪；字段缺失（legacy 基线）同样按不一致处理，
+  // 宁裁勿混。为什么不用 referenceValue === median 做单测锚点，见 judgment.js 注释。
+  const epochMismatch =
+    previous?.schemaVersion === 2 && previous.historyEpoch !== HISTORY_EPOCH;
+  const comparable =
+    previous?.schemaVersion === 2 && previousComparability.ok && !epochMismatch;
+  if (epochMismatch) {
+    console.log(
+      `[perf] 基线历史重新起头（${source.id}）：口径纪元变化 ` +
+        `（historyEpoch=${previous.historyEpoch ?? "未标注"} ≠ 当前 ${HISTORY_EPOCH}）` +
+        `——跨口径重播种自动裁剪旧口径点；同口径重播不受影响、照常累积`,
+    );
+  }
   if (previous && previous.schemaVersion === 2 && !previousComparability.ok) {
     console.log(
       `[perf] 基线历史重新起头（${source.id}）：${previousComparability.reason}` +
@@ -1136,6 +1150,7 @@ function main() {
         JSON.stringify(
           {
             schemaVersion: 2,
+            historyEpoch: HISTORY_EPOCH,
             env,
             profile,
             mode: source.mode ?? "headless",

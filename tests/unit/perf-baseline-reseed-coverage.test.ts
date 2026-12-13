@@ -6,17 +6,19 @@
 // quick。本 PR 的教训：重播种 tab-switch 基线时只覆盖了 prod 的 full 通道，quick 通道
 // 停留在 chunk=250 之前的参考值（M 206.9）；恢复 switchMs 相对 FAIL 判定后 M 档必然假 FAIL。
 //
-// 本测试锚定三件事，让「重播种覆盖默认档位而不只是 full」与「参考值真的切了」变成可机检的契约：
+// 本测试锚定三件事，让「重播种覆盖默认档位而不只是 full」与「口径纪元真的切了」变成可机检的契约：
 // ① 存在性：文档化 CI 通道里 quick（默认档位）与 full 的 tab-switch 基线都在；
 // ② 新鲜度：prod 通道（prod-ci-ubuntu/ 前缀）下所有 tab-switch 基线的 updatedAt 不早于
 //    chunk=250 口径变更时刻（2026-12-12T06:24Z，PR #469 合入点）。重播种若只补 full
 //    漏掉 quick，quick 的 updatedAt 会停在锚点之前，本测试变红；
-// ③ 参考值切换：prod 通道 tab-switch 基线的 referenceValue(switchMs) 必须等于 median 字段。
-//    失败模式（评审第 3 轮）：首次重播种只更新了 median，history 里仍留 chunk=250 之前的
-//    旧点，referenceValue = max(median(全历史), median(最近4点)) 被旧点拖回旧水位
-//    （M：210.9，仅为新 median 346.7 的 61%，分辨率 92%）——当时复算里的「假 FAIL 解除」
-//    其实是 3σ 压制（delta 139.1 < noise 194.84），不是可比性修复。跨口径重播种后
-//    history 只含新口径点，参考值回退/等于 median 字段（<3 点恒回退；≥3 点须等于 median 字段）。
+// ③ 口径纪元切换：prod 通道 tab-switch 基线的 historyEpoch 必须等于当前纪元（judgment.js
+//    HISTORY_EPOCH，现值 chunk250）。失败模式（评审第 3 轮）：首次重播种只更新了 median，
+//    history 里仍留 chunk=250 之前的旧点，referenceValue = max(median(全历史), median(最近4点))
+//    被旧点拖回旧水位（M：210.9，仅为新 median 346.7 的 61%，分辨率 92%）——当时复算里的
+//    「假 FAIL 解除」其实是 3σ 压制（delta 139.1 < noise 194.84），不是可比性修复。
+//    评审第 4 轮（6319448135）把本条从 referenceValue === median 换成纪元断言：同口径重播种
+//    会正常累积历史，滚动参考值（#270 防衰减）与最新 median 本就设计性分叉，等值断言在下一次
+//    合法重播种必红（假红）；纪元声明 + withHistory 变纪元自动裁剪才是长期成立的契约。
 //
 // dev 通道（无 prod-ci-ubuntu 前缀）不受 ② 的新鲜度约束：dev 基线是「高水位」（2026-10
 // 播种；实测当前水位低于基线 25.6%–75.8%，run 49087452653 S/M/L 全 PASS），没有假 FAIL
@@ -25,7 +27,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { referenceValue } from "../perf/judgment.js";
+import { HISTORY_EPOCH } from "../perf/judgment.js";
 
 const REPO = join(__dirname, "..", "..");
 const BASELINE_ROOT = join(REPO, ".perf-baseline");
@@ -106,30 +108,29 @@ describe("重播种覆盖锚定：默认档位（quick）不能只补 full", () 
     }
   });
 
-  it("prod 通道 tab-switch 基线的参考值已切到新水位（referenceValue === median）", () => {
-    // 失败模式（#471 评审第 3 轮，6319223458）：重播种只改 median、history 仍留旧口径点，
-    // referenceValue = max(median(全历史), median(最近4点)) 被旧点拖回旧水位——「文件重写、
-    // 参考值未换」能通过只查存在性与 updatedAt 的旧闸门，本断言堵死该路径。
-    // 跨口径重播种后 history 只含新口径点：<3 点时 referenceValue 恒回退 median 字段；
-    // ≥3 点时必须仍等于 median 字段（否则说明混入了旧口径点或窗口被拖偏）。
+  it("prod 通道 tab-switch 基线的口径纪元已切换（historyEpoch === HISTORY_EPOCH）", () => {
+    // 口径纪元机制（judgment.js HISTORY_EPOCH）：基线 JSON 的 historyEpoch 声明这批历史是在
+    // 哪个测量口径下写入的；withHistory 在纪元变化时自动裁剪 history、写入时带上当前纪元。
+    // 失败模式（#471 评审第 3 轮）：重播种只改 median、history 仍留旧口径点，参考值被旧点
+    // 拖回旧水位——纪元断言 + 自动裁剪堵死该路径。
+    // 为什么不用 referenceValue === median 做锚点（评审第 4 轮，6319448135）：同口径重播种
+    // 会正常累积历史，滚动参考值（#270 防衰减）与最新 median 本就设计性分叉，等值断言在
+    // 下一次合法重播种必红（假红）。纪元一致 ⟺ 历史按当前口径写入（withHistory 保证），
+    // 这才是长期成立的契约。
     const prodRoot = join(BASELINE_ROOT, "prod-ci-ubuntu");
     const files = collectTabSwitchFiles(prodRoot);
     // 防空绿：walk 必须真的找到 prod tab-switch 基线（quick S/M × headless/uncapped 至少 4 个）。
     expect(files.length).toBeGreaterThanOrEqual(4);
     for (const f of files) {
       const rel = f.slice(BASELINE_ROOT.length + 1).split("\\").join("/");
-      const j = JSON.parse(readFileSync(f, "utf8")) as {
-        metrics?: Record<string, { median?: number; history?: number[] }>;
-      };
-      const sw = j.metrics?.switchMs;
-      expect(sw, `${rel} 缺少 switchMs`).toBeTruthy();
-      const ref = referenceValue(sw, "median");
+      const j = JSON.parse(readFileSync(f, "utf8")) as { historyEpoch?: string };
       expect(
-        ref,
-        `${rel} 参考值未切换：referenceValue=${ref} ≠ median=${sw?.median}，` +
-          `history=${JSON.stringify(sw?.history)} 仍含旧口径点——` +
-          `跨口径重播种须把 history 裁成只含新口径点（见 CONTRIBUTING.md「基线维护」）`,
-      ).toBe(sw?.median);
+        j.historyEpoch,
+        `${rel} historyEpoch=${j.historyEpoch ?? "未标注"} ≠ 当前纪元 ${HISTORY_EPOCH}：` +
+          `该基线的历史不是当前测量口径下写入的（跨口径重播种没覆盖到它）。` +
+          `按 CONTRIBUTING.md「基线维护」补播（workflow_dispatch + update_baseline=true），` +
+          `withHistory 会在纪元变化时自动裁剪旧口径点`,
+      ).toBe(HISTORY_EPOCH);
     }
   });
 });

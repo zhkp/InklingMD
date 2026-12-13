@@ -17,6 +17,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import * as ts from "typescript";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { HISTORY_EPOCH } from "../perf/judgment.js";
 import { createPerfReportWorkspace, type PerfReportWorkspace } from "./perf-report-env";
 
 const REPORT = "tests/perf/report.mjs";
@@ -93,6 +94,7 @@ function readBaseline(mode = "headless", rounds = 2): {
   mode: string;
   rounds: number;
   schemaVersion: number;
+  historyEpoch: string;
   metrics: Record<string, { history?: number[]; historyP95?: number[] }>;
 } {
   return JSON.parse(readFileSync(baselineFile(mode, rounds), "utf8"));
@@ -199,6 +201,28 @@ describe("基线身份 = 测量配置（路径隔离）", () => {
     expect(frameHistory()).toHaveLength(1);
     expect(out).toContain("基线历史重新起头");
     expect(out).toContain("FIXTURE_CHANGED");
+  });
+
+  it("口径纪元变化：历史自动裁剪并给出原因（跨口径重播种不混新旧口径点）", () => {
+    writeRaw({ frameMedian: 16.7 });
+    updateBaseline();
+    writeRaw({ frameMedian: 16.8 });
+    updateBaseline();
+    expect(frameHistory()).toHaveLength(2);
+    // 写入时基线必须带上当前纪元（withHistory 写 historyEpoch）
+    expect(readBaseline().historyEpoch).toBe(HISTORY_EPOCH);
+
+    // 模拟口径变更：把基线的纪元改回旧值（等价于 HISTORY_EPOCH 被 bump 后、旧基线还没重播）
+    const file = baselineFile();
+    const j = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    j.historyEpoch = "old-era";
+    writeFileSync(file, JSON.stringify(j, null, 2), "utf8");
+    const out = updateBaseline();
+
+    // 旧口径点被自动裁剪、从本次重新起头；写回当前纪元
+    expect(frameHistory()).toHaveLength(1);
+    expect(out).toContain("口径纪元变化");
+    expect(readBaseline().historyEpoch).toBe(HISTORY_EPOCH);
   });
 
   it("旧 schema 基线（无历史序列）不会被当成一个历史点重复计入", () => {
