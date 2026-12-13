@@ -274,13 +274,18 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
   **#294 把这条扩到三轮**：确认轮存在时，主指标必须「每一轮都超」才算复现——否则一个末轮已回落的
   主指标仍会发豁免券，在三段路径上重演 #270。
   `check` 阶段「值不值得复测」仍按首轮判断（那时只有首轮数据），不参与结论。
-- **场景级披露与披露指标（v2.3.4）**：两类「进基线记趋势、绝不产 FAIL」的口径：
-  - **场景级相对披露**：`tab-switch` 的 `switchMs`（含 `.p95`）与 `longTaskCount` / `longTaskMs` 降为披露（该场景为**全披露**）
-    （`RELATIVE_DISCLOSED_BY_SCENARIO`）。依据：它们与 `switchMs` 是同一现象的重复计量——
+- **场景级披露与披露指标（v2.3.4，#471 修订）**：两类「进基线记趋势、绝不产 FAIL」的口径：
+  - **场景级相对披露**：`tab-switch` 的 `longTaskCount` / `longTaskMs` 降为披露
+    （`RELATIVE_DISCLOSED_BY_SCENARIO`）。依据：它们与 `switchMs` 帧率是同一现象的重复计量——
     水合窗口内持续产生长任务，而 `switchMs` 本身就是帧率敏感读数（`waitRenderStable` 等
     「连续 N 帧 scrollHeight 不变」）。切换后真正持续的卡顿主因是 mermaid 空闲预渲染风暴
     （实测：2 万行 rich ≈ 70 张图、每张 ~150ms 主线程，帧率被压在 6~26fps 长达 ~10s，
-    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。其基线播于 chunk=250 水合口径变化之前、参考值已不可比（抬升是刻意取舍、非回归），故**主指标 `switchMs`（含 `.p95`）也降为披露**——验证指标改为 `fpsRecoveryMs`。
+    而 `switchMs` 在风暴开始前 ~800ms 就已返回）。
+    历史演变：v2.3.4 曾把 `switchMs`（含 `.p95`）随这两项一并降为披露（该场景曾为「全披露」），
+    理由是基线播于 chunk=250 水合口径变化之前、参考值已不可比（抬升是刻意取舍、非回归）；
+    #471 已把各通道基线按 chunk=250 口径重播种，**`switchMs`（含 `.p95`）随之恢复相对 FAIL
+    判定**（`RELATIVE_DISCLOSED_BY_SCENARIO` 对 `tab-switch` 只剩 `longTaskCount` / `longTaskMs`），
+    验证指标仍为 `fpsRecoveryMs`。
     披露是场景级的：同名标量在其他场景（如 `input-source`）照常判定。
   - **披露指标 `fpsRecoveryMs`**（仅 `tab-switch` 采集）：切换后帧率恢复时长——点击后按
     500ms 窗口数帧，找到第一个达到 45fps 且维持 1s 以上的时刻；30s 上限内未恢复记 `-1`
@@ -485,6 +490,18 @@ CI 上 Benchmark **不阻断合并**，只上传 `.perf-output/` 产物并写入
   都拿 quick 档判定——quick 档基线陈旧（`updatedAt` 停在几天前）正是"参考值停留在更快旧环境、
   每轮都顶出假 FAIL"的温床（`scroll-M-rich` 的 `longFrameCount` 全历史中位数 0.75 而近况 1.25，
   就是这种状态）。两套基线各自维护、互不覆盖，播种时别只补 full。
+  ⚠️ **重播种必须覆盖默认档位（quick），不能只补 full**（#471）：`profiles.json` 的默认档位
+  是 `quick`（首键；两个 benchmark 工作流 `workflow_dispatch` 的 `profile` 默认值同为
+  `quick`）——PR/main 的常规判定与常规对照都走 quick。本轮的教训：tab-switch 基线重播种
+  只补了 prod 的 full 通道，quick 停留在 chunk=250 之前的参考值（M 206.9），恢复 switchMs
+  判定后 M 档必然假 FAIL（复算：206.9→350 = 69.2% isOver；重播后 210.9→350 = 66.0%
+  isOver=false）。该纪律由 `tests/unit/perf-baseline-reseed-coverage.test.ts` 锚定：
+  ① quick/full 的 tab-switch 基线在全部文档化通道存在；② `prod-ci-ubuntu/` 下所有
+  tab-switch 基线 `updatedAt` 不早于 chunk=250 口径变更时刻（2026-12-12T06:24Z，
+  PR #469 合入点）——漏播任一 prod 通道单测即红。dev 通道（无 `prod-ci-ubuntu` 前缀）
+  不受②的新鲜度约束：dev 基线是「高水位」（2026-10 播种；实测当前水位低于基线
+  25.6%~75.8%，S/M/L 全 PASS），假 FAIL 风险不存在；重播 dev 通道前先做水位核对
+  （跑一次当前档位，超出基线才重播）。
   ⚠️ **播种不要与 PR / 发版检查并发**：共享 runner 争用会让当次测量整体变慢（实测同一份代码
   在并发播种的时间窗里 88% 的相对行同时变差、被误判成回归）。补播种请在流水线静默时**串行**做。
   该纪律已由流水线强制（#291）：`Benchmark` 用全局 `concurrency` 组（`group: benchmark`）串行化
