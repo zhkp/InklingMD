@@ -153,6 +153,17 @@ mod tests {
 
     static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
 
+    /// 串行化「写 fake pandoc 脚本」与「启动子进程」的测试，消除 Linux 上的 ETXTBSY 竞争：
+    /// A 线程打开脚本文件写入期间，B 线程 fork 出的子进程会短暂继承该可写 fd，A 随即
+    /// exec 同一脚本就会得到 `Text file busy (os error 26)`。锁只用于测试，不影响生产代码。
+    static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// 临时目录，Drop 时自动清理
     struct TestDir {
         path: PathBuf,
@@ -286,6 +297,7 @@ mod tests {
 
     #[test]
     fn missing_pandoc_returns_exec_failure() {
+        let _guard = spawn_lock();
         // 指向一个必然不存在的可执行文件，模拟 pandoc 未安装
         let err = run_pandoc(Command::new("inkling-md-no-such-pandoc-binary")).unwrap_err();
         assert!(
@@ -296,6 +308,7 @@ mod tests {
 
     #[test]
     fn non_zero_exit_returns_conversion_failure() {
+        let _guard = spawn_lock();
         let temp = TestDir::new("convert-fail");
         let script = fake_pandoc_script(&temp.path, 1);
 
@@ -309,6 +322,7 @@ mod tests {
 
     #[test]
     fn zero_exit_returns_ok() {
+        let _guard = spawn_lock();
         let temp = TestDir::new("convert-ok");
         let script = fake_pandoc_script(&temp.path, 0);
 
