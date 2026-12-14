@@ -16,8 +16,8 @@ import {
 } from "../../lib/session-recovery";
 
 const CODE_THEME_OPTIONS: { value: CodeBlockTheme; label: string }[] = [
-  { value: "oneDark", label: "One Dark（深色）" },
-  { value: "light", label: "浅色（彩色高亮）" },
+  { value: "oneDark", label: "墨夜（暖炭底高亮）" },
+  { value: "light", label: "纸页（暖纸底高亮）" },
   { value: "none", label: "无高亮" },
 ];
 

@@ -44,7 +44,7 @@ const OutlineItem = memo(function OutlineItem({
     <button
       ref={active ? activeRef : undefined}
       className={`outline-item outline-h${heading.level}${active ? " outline-item-active" : ""}`}
-      style={{ paddingLeft: `${(heading.level - 1) * 12 + 8}px` }}
+      style={{ paddingLeft: `${(heading.level - 1) * 12 + 10}px` }}
       title={heading.text}
       onClick={() => onClick(heading)}
     >

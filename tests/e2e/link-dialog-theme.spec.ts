@@ -10,11 +10,12 @@ test("链接对话框在浅色和深色主题下使用应用主题样式", async
 
   const dialog = page.locator(".link-dialog-modal");
   await expect(dialog).toBeVisible();
-  await expect(dialog).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(dialog.locator("h3")).toHaveCSS("color", "rgb(31, 35, 40)");
+  // 「墨纸 · 青瓷」浅色基线：--bg-elevated #fffdf8 / --text #1f2421 / --btn-bg #ebe4d6
+  await expect(dialog).toHaveCSS("background-color", "rgb(255, 253, 248)");
+  await expect(dialog.locator("h3")).toHaveCSS("color", "rgb(31, 36, 33)");
   await expect(page.getByRole("button", { name: "取消" })).toHaveCSS(
     "background-color",
-    "rgb(246, 248, 250)",
+    "rgb(235, 228, 214)",
   );
   await page.getByRole("button", { name: "取消" }).click();
 
@@ -25,11 +26,12 @@ test("链接对话框在浅色和深色主题下使用应用主题样式", async
   await page.locator(".ProseMirror").click();
   await page.keyboard.press(`${MOD}+KeyK`);
   await expect(dialog).toBeVisible();
-  await expect(dialog).toHaveCSS("background-color", "rgb(28, 33, 40)");
-  await expect(dialog.locator("h3")).toHaveCSS("color", "rgb(230, 237, 243)");
+  // 「墨纸 · 青瓷」深色基线：--bg-elevated #1e2723 / --text #d8d4c9 / --btn-bg #27302c
+  await expect(dialog).toHaveCSS("background-color", "rgb(30, 39, 35)");
+  await expect(dialog.locator("h3")).toHaveCSS("color", "rgb(216, 212, 201)");
   await expect(page.getByRole("button", { name: "取消" })).toHaveCSS(
     "background-color",
-    "rgb(33, 38, 45)",
+    "rgb(39, 48, 44)",
   );
 
   await page.addStyleTag({

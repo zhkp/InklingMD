@@ -30,6 +30,32 @@ import {
   deleteCurrentBlock,
   exitListIfNeeded,
 } from "./block-commands";
+import {
+  IconAlignCenter,
+  IconAlignLeft,
+  IconAlignRight,
+  IconArrowDownToLine,
+  IconArrowLeftToLine,
+  IconArrowRightToLine,
+  IconArrowUpToLine,
+  IconBraces,
+  IconCode,
+  IconEraser,
+  IconHeading1,
+  IconHeading2,
+  IconHeading3,
+  IconList,
+  IconListOrdered,
+  IconListTree,
+  IconMessageSquare,
+  IconMinus,
+  IconQuote,
+  IconSigma,
+  IconSuperscript,
+  IconTable,
+  IconTrash2,
+  IconWorkflow,
+} from "../icons";
 import "./TableToolbar.css";
 
 interface TableToolbarProps {
@@ -142,33 +168,69 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
 
   return (
     <div className="table-toolbar">
-      {/* 块插入按钮组：与斜杠菜单支持的功能对应 */}
+      {/* 块插入按钮组：图标统一为线性 SVG（与斜杠菜单同一套几何数据） */}
       <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView((v) => turnIntoHeading(v, 1))} title="标题 1">H1</button>
-        <button className="tt-btn" onClick={() => withView((v) => turnIntoHeading(v, 2))} title="标题 2">H2</button>
-        <button className="tt-btn" onClick={() => withView((v) => turnIntoHeading(v, 3))} title="标题 3">H3</button>
+        <button
+          className="tt-btn tt-icon-only"
+          onClick={() => withView((v) => turnIntoHeading(v, 1))}
+          title="标题 1"
+          aria-label="标题 1"
+        >
+          <IconHeading1 size={16} />
+        </button>
+        <button
+          className="tt-btn tt-icon-only"
+          onClick={() => withView((v) => turnIntoHeading(v, 2))}
+          title="标题 2"
+          aria-label="标题 2"
+        >
+          <IconHeading2 size={16} />
+        </button>
+        <button
+          className="tt-btn tt-icon-only"
+          onClick={() => withView((v) => turnIntoHeading(v, 3))}
+          title="标题 3"
+          aria-label="标题 3"
+        >
+          <IconHeading3 size={16} />
+        </button>
       </div>
 
       <span className="tt-sep" />
 
       <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView(wrapBulletList)} title="无序列表">• 列表</button>
-        <button className="tt-btn" onClick={() => withView(wrapOrderedList)} title="有序列表">1. 列表</button>
-        <button className="tt-btn" onClick={() => withView(wrapBlockquote)} title="引用块">❝ 引用</button>
-        <button className="tt-btn" onClick={() => withView(turnIntoCodeBlock)} title="代码块">{"</>"} 代码</button>
+        <button className="tt-btn" onClick={() => withView(wrapBulletList)} title="无序列表">
+          <IconList size={15} /> 无序
+        </button>
+        <button className="tt-btn" onClick={() => withView(wrapOrderedList)} title="有序列表">
+          <IconListOrdered size={15} /> 有序
+        </button>
+        <button className="tt-btn" onClick={() => withView(wrapBlockquote)} title="引用块">
+          <IconQuote size={15} /> 引用
+        </button>
+        <button className="tt-btn" onClick={() => withView(turnIntoCodeBlock)} title="代码块">
+          <IconCode size={15} /> 代码
+        </button>
       </div>
 
       <span className="tt-sep" />
 
       <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView(insertHr)} title="分割线">—</button>
+        <button
+          className="tt-btn tt-icon-only"
+          onClick={() => withView(insertHr)}
+          title="分割线"
+          aria-label="分割线"
+        >
+          <IconMinus size={16} />
+        </button>
         <div className="tt-group tt-has-picker">
           <button
             className="tt-btn"
             onClick={() => setPickerOpen((v) => !v)}
             title="插入表格"
           >
-            <span className="tt-icon">▦</span> 表格
+            <IconTable size={15} /> 表格
           </button>
           {pickerOpen && (
             <div className="table-picker" ref={pickerRef}>
@@ -190,17 +252,29 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
             </div>
           )}
         </div>
-        <button className="tt-btn" onClick={() => withView(insertMathBlock)} title="块级公式">∑ 公式</button>
-        <button className="tt-btn" onClick={() => withView(insertInlineMath)} title="行内公式">$ 行内</button>
-        <button className="tt-btn" onClick={() => withView(turnIntoMermaid)} title="Mermaid 图表">☿ Mermaid</button>
+        <button className="tt-btn" onClick={() => withView(insertMathBlock)} title="块级公式">
+          <IconSigma size={15} /> 公式
+        </button>
+        <button className="tt-btn" onClick={() => withView(insertInlineMath)} title="行内公式">
+          <IconSuperscript size={15} /> 行内
+        </button>
+        <button className="tt-btn" onClick={() => withView(turnIntoMermaid)} title="Mermaid 图表">
+          <IconWorkflow size={15} /> Mermaid
+        </button>
       </div>
 
       <span className="tt-sep" />
 
       <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView((v) => insertCallout(v, "note"))} title="提示框（注意）">! 提示框</button>
-        <button className="tt-btn" onClick={() => withView(insertToc)} title="目录 [TOC]">☰ 目录</button>
-        <button className="tt-btn" onClick={() => withView(insertFrontmatter)} title="YAML Front Matter">Y 元数据</button>
+        <button className="tt-btn" onClick={() => withView((v) => insertCallout(v, "note"))} title="提示框（注意）">
+          <IconMessageSquare size={15} /> 提示框
+        </button>
+        <button className="tt-btn" onClick={() => withView(insertToc)} title="目录 [TOC]">
+          <IconListTree size={15} /> 目录
+        </button>
+        <button className="tt-btn" onClick={() => withView(insertFrontmatter)} title="YAML Front Matter">
+          <IconBraces size={15} /> 元数据
+        </button>
       </div>
 
       <span className="tt-sep" />
@@ -215,7 +289,7 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
           onClick={() => withView(deleteCurrentBlock)}
           title="删除光标所在的整个块（引用/代码块/图表/提示框/元数据等）"
         >
-          ✕ 删除块
+          <IconEraser size={15} /> 删除块
         </button>
       </div>
 
@@ -224,31 +298,66 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
           <span className="tt-sep" />
 
           <div className="tt-group">
-            <button className="tt-btn" onClick={() => callCmd(addRowBeforeCommand.key)} title="在上方插入行">↕ 上行</button>
-            <button className="tt-btn" onClick={() => callCmd(addRowAfterCommand.key)} title="在下方插入行">↕ 下行</button>
-            <button className="tt-btn" onClick={deleteRow_} title="删除当前行">✕ 删行</button>
+            <button className="tt-btn" onClick={() => callCmd(addRowBeforeCommand.key)} title="在上方插入行">
+              <IconArrowUpToLine size={15} /> 上行
+            </button>
+            <button className="tt-btn" onClick={() => callCmd(addRowAfterCommand.key)} title="在下方插入行">
+              <IconArrowDownToLine size={15} /> 下行
+            </button>
+            <button className="tt-btn tt-danger" onClick={deleteRow_} title="删除当前行">
+              <IconTrash2 size={15} /> 删行
+            </button>
           </div>
 
           <span className="tt-sep" />
 
           <div className="tt-group">
-            <button className="tt-btn" onClick={() => callCmd(addColBeforeCommand.key)} title="在左侧插入列">↔ 左列</button>
-            <button className="tt-btn" onClick={() => callCmd(addColAfterCommand.key)} title="在右侧插入列">↔ 右列</button>
-            <button className="tt-btn" onClick={deleteCol} title="删除当前列">✕ 删列</button>
+            <button className="tt-btn" onClick={() => callCmd(addColBeforeCommand.key)} title="在左侧插入列">
+              <IconArrowLeftToLine size={15} /> 左列
+            </button>
+            <button className="tt-btn" onClick={() => callCmd(addColAfterCommand.key)} title="在右侧插入列">
+              <IconArrowRightToLine size={15} /> 右列
+            </button>
+            <button className="tt-btn tt-danger" onClick={deleteCol} title="删除当前列">
+              <IconTrash2 size={15} /> 删列
+            </button>
           </div>
 
           <span className="tt-sep" />
 
           <div className="tt-group">
-            <button className="tt-btn" onClick={() => setAlign("left")} title="左对齐">⬅</button>
-            <button className="tt-btn" onClick={() => setAlign("center")} title="居中">⬌</button>
-            <button className="tt-btn" onClick={() => setAlign("right")} title="右对齐">➡</button>
+            <button
+              className="tt-btn tt-icon-only"
+              onClick={() => setAlign("left")}
+              title="左对齐"
+              aria-label="左对齐"
+            >
+              <IconAlignLeft size={16} />
+            </button>
+            <button
+              className="tt-btn tt-icon-only"
+              onClick={() => setAlign("center")}
+              title="居中"
+              aria-label="居中"
+            >
+              <IconAlignCenter size={16} />
+            </button>
+            <button
+              className="tt-btn tt-icon-only"
+              onClick={() => setAlign("right")}
+              title="右对齐"
+              aria-label="右对齐"
+            >
+              <IconAlignRight size={16} />
+            </button>
           </div>
 
           <span className="tt-sep" />
 
           <div className="tt-group">
-            <button className="tt-btn tt-danger" onClick={deleteTable} title="删除整张表格">删除表格</button>
+            <button className="tt-btn tt-danger" onClick={deleteTable} title="删除整张表格">
+              <IconTrash2 size={15} /> 删除表格
+            </button>
           </div>
         </>
       )}

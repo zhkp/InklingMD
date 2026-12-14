@@ -14,7 +14,7 @@
   /* issue #186：数据安全级模态——自动保存已暂停，提示必须可见。
      高于全局搜索(150)/快捷键(120)等面板及瞬态菜单（现有最高 1000）。 */
   z-index: 2000;
-  animation: conflict-backdrop-in 0.15s var(--ease);
+  animation: conflict-backdrop-in 0.16s var(--ease);
 }
 
 @keyframes conflict-backdrop-in {
@@ -27,7 +27,7 @@
 }
 
 .conflict-dialog {
-  width: 460px;
+  width: 470px;
   max-width: 92vw;
   max-height: 80vh;
   display: flex;
@@ -37,7 +37,7 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  animation: conflict-modal-in 0.18s var(--ease);
+  animation: conflict-modal-in 0.2s var(--ease);
 }
 
 @keyframes conflict-modal-in {
@@ -61,8 +61,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-subtle);
   font-weight: 600;
 }
 
@@ -70,13 +70,16 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--accent);
+  font-family: var(--display-font);
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--text);
 }
 
 .conflict-body {
-  padding: 14px 16px 6px;
-  font-size: 13px;
-  line-height: 1.7;
+  padding: 16px 18px 6px;
+  font-size: 0.83rem;
+  line-height: 1.75;
   color: var(--text);
 }
 
@@ -86,40 +89,42 @@
 
 .conflict-hint {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 0.76rem;
 }
 
 .conflict-error {
-  margin: 0 16px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
+  margin: 0 18px;
+  padding: 9px 11px;
+  border-radius: 10px;
   background: var(--shell-danger-subtle);
   color: var(--danger);
-  font-size: 12px;
+  font-size: 0.76rem;
 }
 
 .conflict-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 12px 16px 16px;
+  padding: 14px 18px 18px;
 }
 
 .conflict-btn {
   flex: 1 1 auto;
   min-width: 140px;
-  padding: 7px 14px;
+  padding: 9px 14px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  border-radius: 10px;
+  background: var(--btn-bg);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 0.8rem;
+  font-family: inherit;
+  font-weight: 500;
   cursor: pointer;
-  transition: background 0.12s var(--ease), border-color 0.12s var(--ease);
+  transition: background-color 0.12s var(--ease), border-color 0.12s var(--ease);
 }
 
 .conflict-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--btn-hover-bg);
   border-color: var(--accent);
 }
 
@@ -148,9 +153,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.75rem;
 }
 
 .conflict-legend {
@@ -187,8 +192,8 @@
   overflow: auto;
   padding: 8px 0;
   font-family: var(--mono-font);
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 0.75rem;
+  line-height: 1.65;
   background: var(--bg-subtle);
 }
 
@@ -203,7 +208,7 @@
   align-items: flex-start;
   white-space: pre-wrap;
   word-break: break-all;
-  padding: 0 12px;
+  padding: 0 14px;
 }
 
 .conflict-diff-sign {

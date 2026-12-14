@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace, type OpenTab } from "../../store/workspace";
 import { TabContextMenu } from "./TabContextMenu";
-import { IconX } from "../icons";
+import { IconDot, IconX } from "../icons";
 import { baseName } from "../../lib/path-utils";
 import { closeTabWithConfirm } from "../../lib/close-tab";
 import "./TabsBar.css";
@@ -250,7 +250,11 @@ export function TabsBar() {
               {pathDescription && (
                 <span className="tab-description">{pathDescription}</span>
               )}
-              {tab.dirty && <span className="tab-dirty" title="未保存">●</span>}
+              {tab.dirty && (
+                <span className="tab-dirty" title="未保存" aria-label="未保存">
+                  <IconDot size={8} />
+                </span>
+              )}
               <button
                 className="tab-close"
                 title="关闭"

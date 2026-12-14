@@ -10,14 +10,16 @@ import type { EditorView as PMView } from "@milkdown/kit/prose/view";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import { EditorView, lineNumbers, highlightSpecialChars } from "@codemirror/view";
 import {
-  defaultHighlightStyle,
   syntaxHighlighting,
   StreamLanguage,
   LanguageSupport,
 } from "@codemirror/language";
 import { yaml as yamlLegacy } from "@codemirror/legacy-modes/mode/yaml";
 import remarkFrontmatter from "remark-frontmatter";
-import { MONO_FONT_FAMILY } from "../../lib/codemirror-shared";
+import {
+  inkSyntaxHighlightStyle,
+  MONO_FONT_FAMILY,
+} from "../../lib/codemirror-shared";
 
 // 提前实例化 YAML 语言支持，避免每个 frontmatter 节点重复创建
 const yamlSupport = new LanguageSupport(StreamLanguage.define(yamlLegacy));
@@ -133,7 +135,7 @@ function createFrontmatterView(): NodeViewConstructor {
       extensions: [
         lineNumbers(),
         highlightSpecialChars(),
-        syntaxHighlighting(defaultHighlightStyle),
+        syntaxHighlighting(inkSyntaxHighlightStyle),
         yamlSupport,
         cmTheme,
         EditorView.updateListener.of((u) => {

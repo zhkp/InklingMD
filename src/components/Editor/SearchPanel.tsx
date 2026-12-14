@@ -14,7 +14,13 @@ import {
   type SearchOpts,
 } from "./search";
 import { flushActiveHydration } from "./tab-editor-cache";
-import { IconChevronDown, IconChevronRight, IconX } from "../icons";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconChevronDown,
+  IconChevronRight,
+  IconX,
+} from "../icons";
 import "./SearchPanel.css";
 
 interface Props {
@@ -193,13 +199,23 @@ export function SearchPanel({ getEditor, onClose, showReplace, onShowReplaceChan
         <span className="search-count">
           {count > 0 ? `${current}/${count}` : find ? "无结果" : ""}
         </span>
-        <button className="search-btn" title="上一个" onClick={goPrev}>
-          ↑
+        <button
+          className="search-btn search-nav-btn"
+          title="上一个"
+          aria-label="上一个"
+          onClick={goPrev}
+        >
+          <IconArrowUp size={14} />
         </button>
-        <button className="search-btn" title="下一个" onClick={goNext}>
-          ↓
+        <button
+          className="search-btn search-nav-btn"
+          title="下一个"
+          aria-label="下一个"
+          onClick={goNext}
+        >
+          <IconArrowDown size={14} />
         </button>
-        <button className="search-btn search-close-btn" title="关闭" onClick={onClose}>
+        <button className="search-btn search-close-btn" title="关闭" aria-label="关闭" onClick={onClose}>
           <IconX size={13} />
         </button>
       </div>

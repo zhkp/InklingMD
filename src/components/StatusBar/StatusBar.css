@@ -4,13 +4,14 @@
 .status-bar {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  padding: 0.32rem 0.9rem;
-  border-top: 1px solid var(--border);
+  gap: 0.5rem;
+  padding: 0.28rem 0.9rem;
+  border-top: 1px solid var(--border-subtle);
   background: var(--statusbar-bg);
+  /* 次要文字（状态栏）：--text-muted 提升后 6.3:1（light）/ 9.0:1（dark） */
   color: var(--text-muted);
-  font-size: 0.72rem;
-  letter-spacing: 0.01em;
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
   flex-shrink: 0;
   user-select: none;
 }
@@ -21,7 +22,7 @@
 }
 
 .status-sep {
-  opacity: 0.4;
+  opacity: 0.45;
 }
 
 /* 弹性间隔：把右侧缩放按钮推到状态栏最右 */
@@ -29,24 +30,31 @@
   flex: 1;
 }
 
-/* 缩放按钮：默认无边框融入状态栏，hover 高亮 */
+/* 缩放按钮：融入状态栏的小胶囊，hover / 激活态才有描边与底色 */
 .status-zoom {
-  padding: 0.05rem 0.45rem;
-  border: none;
+  padding: 0.08rem 0.5rem;
+  border: 1px solid transparent;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   font: inherit;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
 }
 .status-zoom:hover {
   background: var(--row-hover-bg);
+  border-color: var(--border-subtle);
   color: var(--text);
 }
 /* 非 100% 时高亮提示用户当前处于缩放态 */
 .status-zoom-active {
+  background: var(--accent-subtle);
+  border-color: transparent;
   color: var(--accent);
   font-weight: 600;
 }

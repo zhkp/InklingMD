@@ -10,9 +10,10 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import {
   bracketMatching,
-  defaultHighlightStyle,
+  HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
+  type TagStyle,
 } from "@codemirror/language";
 import type { Extension } from "@codemirror/state";
 import {
@@ -24,7 +25,7 @@ import {
   lineNumbers,
   type KeyBinding,
 } from "@codemirror/view";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { oneDarkHighlightStyle } from "@codemirror/theme-one-dark";
 import { replaceNext, search, searchKeymap } from "@codemirror/search";
 import type { CodeBlockTheme } from "../store/settings";
 import { namedGroupReplacementSupport } from "./source-mode-search";
@@ -34,7 +35,7 @@ import { namedGroupReplacementSupport } from "./source-mode-search";
  * 两处必须同步修改：占位文本在 CodeMirror 挂载前渲染，字体不同会造成可见跳变。
  */
 export const MONO_FONT_FAMILY =
-  '"SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace';
+  '"SFMono-Regular", "Cascadia Mono", "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace';
 
 /**
  * CM 宿主主题工厂（#310 评审阻塞项 1）。
@@ -95,10 +96,10 @@ function cmHostTheme(
       borderRight: "1px solid var(--code-block-gutter-border, var(--border))",
     },
     ".cm-activeLineGutter": {
-      backgroundColor: "rgba(175, 184, 193, 0.15)",
+      backgroundColor: "rgba(196, 185, 165, 0.16)",
     },
     ".cm-activeLine": {
-      backgroundColor: "rgba(175, 184, 193, 0.1)",
+      backgroundColor: "rgba(196, 185, 165, 0.1)",
     },
     ".cm-content": {
       padding: "0.4rem 0",
@@ -111,7 +112,7 @@ function cmHostTheme(
     // 留在 0-1-0 会被压过（覆写 `--code-block-focus` 读不回）。提升到 `&.cm-editor …`（0-3-0）
     // 之后 token 才真正权威；同一 token 在 App.css 的 `.code-block-lang:focus` 上早已生效。
     "&.cm-editor .cm-cursor, &.cm-editor .cm-dropCursor": {
-      borderLeftColor: "var(--code-block-focus, #528bff)",
+      borderLeftColor: "var(--code-block-focus, var(--accent))",
     },
   });
 }
@@ -128,13 +129,52 @@ export const sourceModeCodeMirrorTheme = cmHostTheme("var(--editor-font)", {
   height: "100%",
 });
 
+/**
+ * 统一的语法高亮色板（「墨纸 · 青瓷」）：沿用 oneDark 的标签分组，只把颜色重映射到
+ * 应用自己的 CSS 变量（--syntax-*），彻底去掉纯饱和蓝：
+ * - 代码块：`--syntax-*` 由 `.code-block[data-code-theme="oneDark"|"light"]` 局部覆盖，
+ *   分别给出墨夜（暖炭底）与纸页（暖纸底）两套色板，与应用明暗主题解耦；
+ * - 源码模式 / frontmatter：没有局部覆盖，直接继承 :root 的 `--syntax-*`，
+ *   随应用明暗主题自动切换（浅色纸面用深色墨字、暗色墨底用浅色字）；
+ * 因此一套 HighlightStyle 即可在亮/暗底色上都保持可读。
+ */
+const SYNTAX_COLOR_VARS: Record<string, string> = {
+  "#c678dd": "var(--syntax-keyword)",
+  "#e06c75": "var(--syntax-name)",
+  "#61afef": "var(--syntax-function)",
+  "#d19a66": "var(--syntax-number)",
+  "#abb2bf": "var(--syntax-name)",
+  "#e5c07b": "var(--syntax-type)",
+  "#56b6c2": "var(--syntax-operator)",
+  "#7d8799": "var(--syntax-comment)",
+  "#98c379": "var(--syntax-string)",
+  "#ffffff": "var(--syntax-invalid)",
+};
+
+/** 把上游高亮样式里的字面色值替换为 --syntax-* 变量（未知颜色兜底到 operator，绝不漏出纯蓝） */
+function retintHighlightSpecs(specs: readonly TagStyle[]): TagStyle[] {
+  return specs.map((spec) => {
+    const color = typeof spec.color === "string" ? spec.color.toLowerCase() : null;
+    if (!color) return { ...spec };
+    return {
+      ...spec,
+      color: SYNTAX_COLOR_VARS[color] ?? "var(--syntax-operator)",
+    };
+  });
+}
+
+/** 应用自定义的语法高亮样式（颜色为 CSS 变量，随容器上解析到的 --syntax-* 生效） */
+export const inkSyntaxHighlightStyle = HighlightStyle.define(
+  retintHighlightSpecs(oneDarkHighlightStyle.specs),
+);
+
 /** 根据主题名返回 CodeMirror 主题扩展 */
 export function codeThemeExt(name: CodeBlockTheme): Extension[] {
   switch (name) {
     case "oneDark":
-      return [oneDark];
     case "light":
-      return [syntaxHighlighting(defaultHighlightStyle)];
+      // 两套代码主题共用同一 HighlightStyle；具体色板由代码块上的 --syntax-* 局部变量切换
+      return [syntaxHighlighting(inkSyntaxHighlightStyle)];
     case "none":
       return [];
   }
