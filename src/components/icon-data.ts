@@ -140,6 +140,16 @@ export const ICON_GLYPHS = {
     { tag: "path", attrs: { d: "M3 3v5h5" } },
   ],
   dot: [{ tag: "circle", attrs: { cx: 12, cy: 12, r: 5, fill: "currentColor", stroke: "none" } }],
+  // #473：代码块一键复制 / 分隔条复位（icons.tsx 与命令式 DOM 渲染共用同一份几何）
+  copy: [
+    { tag: "rect", attrs: { width: 14, height: 14, x: 8, y: 8, rx: 2, ry: 2 } },
+    { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } },
+  ],
+  check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  reset: [
+    { tag: "path", attrs: { d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" } },
+    { tag: "path", attrs: { d: "M3 3v5h5" } },
+  ],
 } as const satisfies Record<string, readonly IconNode[]>;
 
 export type IconGlyphName = keyof typeof ICON_GLYPHS;

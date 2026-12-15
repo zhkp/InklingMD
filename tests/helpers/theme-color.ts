@@ -168,9 +168,12 @@ export function builtinThemeTokens(themeId: string): TokenResolver {
 
 export const CODE_BLOCK_SELECTOR = ".editor-scroll .milkdown .code-block";
 
-/** 解析代码块主题的局部 token（应用浅色基线 + .code-block 结构 token + data-code-theme 色板） */
-export function codeBlockTokens(theme: "oneDark" | "light" | "none"): TokenResolver {
-  const raw = new Map(appRuleTokens(LIGHT_SELECTOR));
+/** 解析代码块主题的局部 token（应用明/暗基线 + .code-block 结构 token + data-code-theme 色板） */
+export function codeBlockTokens(
+  theme: "oneDark" | "light" | "none",
+  mode: "light" | "dark" = "light",
+): TokenResolver {
+  const raw = new Map(appRuleTokens(mode === "dark" ? DARK_SELECTOR : LIGHT_SELECTOR));
   for (const [k, v] of appRuleTokens(CODE_BLOCK_SELECTOR)) raw.set(k, v);
   const scope =
     theme === "oneDark"

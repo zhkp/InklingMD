@@ -8,7 +8,9 @@ import { resolve } from "node:path";
 import { parse } from "postcss";
 import {
   appThemeTokens,
+  builtinThemeTokens,
   codeBlockTokens,
+  composite,
   contrastRatio,
   parseColor,
   type TokenResolver,
@@ -35,6 +37,14 @@ function expectAA(label: string, ratio: number): void {
   expect(ratio, `${label} 对比度 ${ratio.toFixed(2)}:1 低于 WCAG AA 4.5:1`).toBeGreaterThanOrEqual(
     4.5,
   );
+}
+
+/** 非文本 UI 组件（分隔条 / 图标）≥ 3:1（WCAG 1.4.11） */
+function expectUI(label: string, ratio: number): void {
+  expect(
+    ratio,
+    `${label} 对比度 ${ratio.toFixed(2)}:1 低于非文本对比度 3:1（WCAG 1.4.11）`,
+  ).toBeGreaterThanOrEqual(3);
 }
 
 /** 取某个 CSS 文件里指定选择器的声明值（空白归一化选择器） */
@@ -248,6 +258,96 @@ describe("#472 阻塞项 1：CodeMirror 选区 / 面板 / 搜索命中对比度�
     expectAA(
       "纸页行号",
       contrastRatio(paper.get("--code-block-muted"), paper.get("--code-block-gutter-bg")),
+    );
+  });
+});
+
+describe("#473 新增 UI 对比度矩阵（分隔条 / 宽度浮层 / 代码块复制）", () => {
+  it("分隔条 hover 青瓷线（--accent）对三列相邻底色 ≥3:1（浅/暗 + 内置主题）", () => {
+    const themes: [string, TokenResolver][] = [
+      ["浅色基线", light],
+      ["深色基线", dark],
+      ["技术（亮）", builtinThemeTokens("builtin:tech")],
+      ["技术（暗）", builtinThemeTokens("builtin:tech-dark")],
+      ["纸感阅读", builtinThemeTokens("builtin:sepia")],
+      ["高对比", builtinThemeTokens("builtin:contrast")],
+    ];
+    for (const [name, theme] of themes) {
+      for (const base of ["--sidebar-bg", "--editor-bg", "--outline-bg"]) {
+        expectUI(`${name} 分隔条 --accent on ${base}`, ratioOn(theme, "--accent", base));
+      }
+    }
+  });
+
+  it("宽度浮层文字 / 复位按钮 / 右键菜单 hover 在浅/暗与 4 套内置主题下均达 AA", () => {
+    const themes: [string, TokenResolver][] = [
+      ["浅色", light],
+      ["深色", dark],
+      ["技术（亮）", builtinThemeTokens("builtin:tech")],
+      ["技术（暗）", builtinThemeTokens("builtin:tech-dark")],
+      ["纸感阅读", builtinThemeTokens("builtin:sepia")],
+      ["高对比", builtinThemeTokens("builtin:contrast")],
+    ];
+    for (const [name, theme] of themes) {
+      expectAA(`${name} 浮层说明文字`, ratioOn(theme, "--text-muted", "--bg-elevated"));
+      expectAA(`${name} 浮层读数`, ratioOn(theme, "--text", "--bg-elevated"));
+      expectAA(`${name} 浮层复位按钮`, ratioOn(theme, "--accent", "--bg-elevated"));
+      expectAA(`${name} 浮层复位按钮 hover`, ratioOn(theme, "--accent-hover", "--bg-elevated"));
+      expectAA(`${name} 已恢复默认回执`, ratioOn(theme, "--accent", "--bg-elevated"));
+      expectAA(`${name} 菜单文字`, ratioOn(theme, "--text", "--bg-elevated"));
+      expectAA(
+        `${name} 菜单 hover（--accent-hover on --accent-subtle over --bg-elevated）`,
+        ratioOn(theme, "--accent-hover", "--bg-elevated", ["--accent-subtle"]),
+      );
+    }
+  });
+
+  it("浮层文字 on 浮层底叠加 hover 时不掉线（--text / --accent-hover on --accent-subtle over --bg-elevated）", () => {
+    for (const theme of [light, dark]) {
+      expectAA("浮层 hover 文字", ratioOn(theme, "--text", "--bg-elevated", ["--accent-subtle"]));
+      expectAA(
+        "浮层按钮 hover 底",
+        ratioOn(theme, "--accent-hover", "--bg-elevated", ["--accent-subtle"]),
+      );
+    }
+  });
+
+  const copyScopes: { name: string; theme: TokenResolver }[] = [
+    { name: "墨夜代码块（浅色应用）", theme: codeBlockTokens("oneDark", "light") },
+    { name: "墨夜代码块（暗色应用）", theme: codeBlockTokens("oneDark", "dark") },
+    { name: "纸页代码块（浅色应用）", theme: codeBlockTokens("light", "light") },
+    { name: "纸页代码块（暗色应用）", theme: codeBlockTokens("light", "dark") },
+    { name: "跟随主题代码块（浅色）", theme: codeBlockTokens("none", "light") },
+    { name: "跟随主题代码块（暗色）", theme: codeBlockTokens("none", "dark") },
+  ];
+
+  it.each(copyScopes)("$name：复制图标静息色 --code-block-muted on 工具栏底 ≥3:1", ({ theme, name }) => {
+    expectUI(
+      `${name} 复制图标静息`,
+      contrastRatio(theme.get("--code-block-muted"), theme.get("--code-block-toolbar-bg")),
+    );
+  });
+
+  it.each(copyScopes)("$name：复制按钮 hover 文字 on --code-block-control-bg ≥3:1", ({ theme, name }) => {
+    expectUI(
+      `${name} 复制按钮 hover`,
+      contrastRatio(theme.get("--code-block-text"), theme.get("--code-block-control-bg")),
+    );
+  });
+
+  it.each(copyScopes)("$name：复制成功色 --code-block-focus on 工具栏底 / 12% 染色底 ≥3:1", ({ theme, name }) => {
+    const toolbarBg = theme.get("--code-block-toolbar-bg");
+    const focus = theme.get("--code-block-focus");
+    expectUI(`${name} 成功图标`, contrastRatio(focus, toolbarBg));
+    const focusRgba = parseColor(focus);
+    const tinted = composite([focusRgba[0], focusRgba[1], focusRgba[2], 0.12], toolbarBg);
+    expectUI(`${name} 成功图标 on 12% 聚焦色底`, contrastRatio(focus, tinted));
+  });
+
+  it.each(copyScopes)("$name：复制失败图标 --danger on 工具栏底 ≥3:1", ({ theme, name }) => {
+    expectUI(
+      `${name} 失败图标`,
+      contrastRatio(theme.get("--danger"), theme.get("--code-block-toolbar-bg")),
     );
   });
 });

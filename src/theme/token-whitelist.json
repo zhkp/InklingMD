@@ -11,7 +11,9 @@
       "--row-hover-bg",
       "--row-active-bg",
       "--outline-bg",
-      "--outline-hover-bg"
+      "--outline-hover-bg",
+      "--sidebar-width",
+      "--outline-width"
     ],
     "content": [
       "--editor-bg",
@@ -107,6 +109,8 @@
     "--shell-warning-fg",
     "--shell-warning-highlight",
     "--sidebar-bg",
+    "--sidebar-width",
+    "--outline-width",
     "--statusbar-bg",
     "--topbar-bg"
   ],

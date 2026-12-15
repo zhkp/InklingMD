@@ -265,6 +265,9 @@ button svg,
   min-height: 0;
   display: flex;
   flex-direction: row;
+  /* #473 三列宽度变量：App 按偏好与窄窗可视收缩写入内联样式，此处提供静态默认值 */
+  --sidebar-width: 260px;
+  --outline-width: 230px;
 }
 
 .editor-wrap {
@@ -956,6 +959,9 @@ button.save-indicator:focus-visible {
    应用明暗基线的 --syntax-* / --cm-*（不再被墨夜局部变量截胡）。 */
 .editor-scroll .milkdown .code-block[data-code-theme="oneDark"] {
   color-scheme: dark;
+  /* #473：墨夜代码块内失败态图标（复制失败 --danger）需要暗底可达 ≥3:1：
+     局部覆盖为暗色基线 danger，不随浅色应用主题落回深红（对比度矩阵见 theme-contrast.test.ts） */
+  --danger: #f08b7b;
   --syntax-keyword: #e0a177;
   --syntax-name: #e2d6c3;
   --syntax-function: #7fd6c5;
@@ -980,6 +986,9 @@ button.save-indicator:focus-visible {
    保证「浅色代码主题」在暗色界面里仍是纸底深字、可读。 */
 .editor-scroll .milkdown .code-block[data-code-theme="light"] {
   color-scheme: light;
+  /* #473：纸页代码块内失败态图标（复制失败 --danger）需要纸底可达 ≥3:1：
+     局部覆盖为浅色基线 danger，不随暗色应用主题落回浅红 */
+  --danger: #a83626;
   --code-block-bg: #f8f4ec;
   --code-block-toolbar-bg: #f0eade;
   --code-block-control-bg: #fbf8f2;
@@ -1024,6 +1033,7 @@ button.save-indicator:focus-visible {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 0.35rem;
   padding: 0.3rem 0.55rem;
   background: var(--code-block-toolbar-bg);
   border-bottom: 1px solid var(--code-block-border);
@@ -1041,6 +1051,127 @@ button.save-indicator:focus-visible {
 }
 .editor-scroll .milkdown .code-block-lang:focus {
   border-color: var(--code-block-focus);
+}
+/* #473 代码块一键复制：24×24 ghost 图标按钮（不改变宽度，反馈只靠图标与颜色） */
+.editor-scroll .milkdown .code-block-copy {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--code-block-muted);
+  cursor: pointer;
+  transition:
+    color var(--duration) var(--ease),
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    transform 90ms var(--ease);
+}
+/* 成功 / 失败反馈的瞬时底色层（12% 聚焦色，用 opacity 合成避免新增硬编码色） */
+.editor-scroll .milkdown .code-block-copy::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--code-block-focus);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration) var(--ease);
+}
+/* 代码块 hover 或按钮获得焦点：图标提到正文色。
+   copied / failed 状态色优先：祖先 :hover 特异性更高，必须用 :not 排除，否则鼠标点击后状态色永远被覆盖 */
+.editor-scroll .milkdown .code-block:hover .code-block-copy:not([aria-disabled="true"]):not([data-copy-state="copied"]):not([data-copy-state="failed"]),
+.editor-scroll .milkdown .code-block-copy:focus-visible:not([aria-disabled="true"]):not([data-copy-state="copied"]):not([data-copy-state="failed"]) {
+  color: var(--code-block-text);
+}
+/* 代码块主题可能与应用明暗相反：焦点环取代码块自己的聚焦色，保证可见 */
+.editor-scroll .milkdown .code-block-copy:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--code-block-toolbar-bg),
+    0 0 0 4px var(--code-block-focus);
+}
+.editor-scroll .milkdown .code-block-copy:hover:not([aria-disabled="true"]) {
+  background: var(--code-block-control-bg);
+  border-color: var(--code-block-border);
+}
+.editor-scroll .milkdown .code-block-copy:active:not([aria-disabled="true"]) {
+  transform: scale(0.94);
+}
+.editor-scroll .milkdown .code-block-copy[aria-disabled="true"] {
+  cursor: default;
+}
+.editor-scroll .milkdown .code-block-copy[data-copy-state="copied"] {
+  color: var(--code-block-focus);
+}
+.editor-scroll .milkdown .code-block-copy[data-copy-state="copied"]::before {
+  opacity: 0.12;
+}
+.editor-scroll .milkdown .code-block-copy[data-copy-state="failed"] {
+  color: var(--danger);
+}
+.editor-scroll .milkdown .code-block-copy-icons {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+.editor-scroll .milkdown .code-block-copy-icon {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 120ms var(--ease);
+}
+.editor-scroll .milkdown .code-block-copy-icon svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.editor-scroll .milkdown .code-block-copy-icon--copy {
+  opacity: 1;
+}
+.editor-scroll .milkdown .code-block-copy-icon--check {
+  opacity: 0;
+}
+.editor-scroll .milkdown .code-block-copy[data-copy-state="copied"] .code-block-copy-icon--copy {
+  opacity: 0;
+}
+.editor-scroll .milkdown .code-block-copy[data-copy-state="copied"] .code-block-copy-icon--check {
+  opacity: 1;
+  animation: code-copy-check-in 120ms var(--ease);
+}
+@keyframes code-copy-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+/* 复制状态播报（aria-live）：视觉隐藏但不 display:none */
+.editor-scroll .milkdown .code-block-copy-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 .editor-scroll .milkdown .code-block-cm {
   max-height: 32rem;
