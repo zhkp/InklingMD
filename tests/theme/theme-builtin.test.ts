@@ -8,6 +8,13 @@ import { BUILTIN_SELF_THEMES, REQUIRED_OVERRIDES } from "../../src/theme/builtin
 import { BUILTIN_THEMES, getTheme, isBuiltinThemeId, listThemes, themeModeOf } from "../../src/theme/registry";
 import { applyTheme, currentInjectedThemeCss } from "../../src/theme/session";
 import whitelist from "../../src/theme/token-whitelist.json";
+import {
+  appRuleTokens,
+  builtinThemeTokens,
+  contrastRatio,
+  cssTokenDeclarations,
+  type RGBA,
+} from "../helpers/theme-color";
 
 const knownTokens = new Set<string>([
   ...(whitelist.base as string[]),
@@ -102,6 +109,66 @@ describe("#226 自研内置主题：只做 token 覆盖，不漏覆盖、不出�
         // 阴影/聚焦环等**多段值**：以长度开头（含无单位的 0），如 `0 0 0 3px #0033cc`
         /^-?[\d.]+(px|rem|em|%|s|ms)?(\s|$)/.test(value);
       expect(ok, `${theme.id} 的 ${prop}: ${value} 形态可疑`).toBe(true);
+    }
+  });
+});
+
+// #472 评审阻塞项 4：内置主题必须随新 token 体系同步，否则会出现
+// 高对比分隔线失效 / tech·sepia 辅助文字不达 AA / Mermaid 背景脱离主题。
+describe("#472 内置主题与新增 token 体系同步", () => {
+  it.each(BUILTIN_SELF_THEMES.map((t) => [t.id, t] as const))(
+    "%s 的 --text-faint 在书桌底 / 浮层底 / hover 行底 / active 行底均 ≥4.5:1",
+    (_id, theme) => {
+      const r = builtinThemeTokens(theme.id);
+      const fg = r.get("--text-faint");
+      const cases: [string, RGBA][] = [
+        ["sidebar-bg", r.layeredBg("--sidebar-bg", [])],
+        ["bg-elevated", r.layeredBg("--bg-elevated", [])],
+        ["editor-bg", r.layeredBg("--editor-bg", [])],
+        ["sidebar hover", r.layeredBg("--sidebar-bg", [{ token: "--row-hover-bg" }])],
+        ["elevated active", r.layeredBg("--bg-elevated", [{ token: "--accent-subtle" }])],
+      ];
+      for (const [label, bg] of cases) {
+        const ratio = contrastRatio(fg, bg);
+        expect(
+          ratio,
+          `${theme.id} 的 --text-faint (${fg}) 在 ${label} 上仅 ${ratio.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    },
+  );
+
+  it("高对比主题：--border-subtle / --shell-chrome-border 均为纯黑（细分隔线与顶栏分界不消失）", () => {
+    const css = BUILTIN_SELF_THEMES.find((t) => t.id === "builtin:contrast")!.css;
+    const decls = cssTokenDeclarations(css?.kind === "text" ? css.text : "");
+    expect(decls["--border-subtle"]).toBe("#000000");
+    expect(decls["--shell-chrome-border"]).toBe("#000000");
+    const r = builtinThemeTokens("builtin:contrast");
+    expect(r.get("--border-subtle")).toBe(r.get("--border"));
+    // 常规基线里该 token 透明（否则会把「不再画线」的设计改回双线）
+    expect(appRuleTokens(':root, [data-theme="light"]').get("--shell-chrome-border")).toBe(
+      "transparent",
+    );
+    expect(appRuleTokens('[data-theme="dark"]').get("--shell-chrome-border")).toBe("transparent");
+  });
+
+  it("Mermaid 背景跟随主题：--content-mermaid-bg 走 var(--bg-subtle)，内置主题覆盖即同步", () => {
+    // 两个基线的原始声明必须是 var(--bg-subtle)，否则内置主题覆盖 --bg-subtle 不会传导
+    expect(appRuleTokens(':root, [data-theme="light"]').get("--content-mermaid-bg")).toBe(
+      "var(--bg-subtle)",
+    );
+    expect(appRuleTokens('[data-theme="dark"]').get("--content-mermaid-bg")).toBe(
+      "var(--bg-subtle)",
+    );
+    for (const theme of BUILTIN_SELF_THEMES) {
+      const raw = cssTokenDeclarations(theme.css?.kind === "text" ? theme.css.text : "");
+      // 不在主题里写死 Mermaid 背景，避免与 --bg-subtle 双份真相
+      expect(raw["--content-mermaid-bg"], `${theme.id} 不应直接覆盖 --content-mermaid-bg`).toBeUndefined();
+      const r = builtinThemeTokens(theme.id);
+      expect(
+        r.get("--content-mermaid-bg"),
+        `${theme.id} 下 Mermaid 背景应与 --bg-subtle 同步`,
+      ).toBe(r.get("--bg-subtle"));
     }
   });
 });

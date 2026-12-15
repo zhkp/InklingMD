@@ -345,7 +345,8 @@
   margin: 0 6px;
   border: none;
   background: transparent;
-  color: var(--text-faint);
+  /* hover 行底（--row-hover-bg over --sidebar-bg）上 --text-faint 不达 AA，保留 --text-muted */
+  color: var(--text-muted);
   font-size: 0.66rem;
   font-weight: 700;
   padding: 0.35rem 0.6rem 0.25rem;

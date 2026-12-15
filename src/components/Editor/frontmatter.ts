@@ -17,6 +17,7 @@ import {
 import { yaml as yamlLegacy } from "@codemirror/legacy-modes/mode/yaml";
 import remarkFrontmatter from "remark-frontmatter";
 import {
+  cmAppearanceTheme,
   inkSyntaxHighlightStyle,
   MONO_FONT_FAMILY,
 } from "../../lib/codemirror-shared";
@@ -109,6 +110,9 @@ const cmTheme = EditorView.theme({
   ".cm-content": { padding: "0.4rem 0" },
 });
 
+/** frontmatter 随应用明暗切换 dark facet（选区/面板等基础外观由 cmAppearanceTheme 的 --cm-* token 承担） */
+const cmDarkFacet = EditorView.theme({}, { dark: true });
+
 /**
  * frontmatter 节点视图：内嵌 CodeMirror 编辑 YAML，编辑同步回 ProseMirror。
  * atom 节点，结构上不会被拆散到段落里。
@@ -136,8 +140,10 @@ function createFrontmatterView(): NodeViewConstructor {
         lineNumbers(),
         highlightSpecialChars(),
         syntaxHighlighting(inkSyntaxHighlightStyle),
+        cmAppearanceTheme,
         yamlSupport,
         cmTheme,
+        ...(document.documentElement.getAttribute("data-theme") === "dark" ? [cmDarkFacet] : []),
         EditorView.updateListener.of((u) => {
           if (updating || !u.docChanged) return;
           const pos = getPos();

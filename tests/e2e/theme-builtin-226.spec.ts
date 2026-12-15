@@ -140,6 +140,35 @@ test.describe("#226 自研内置主题与跟随", () => {
     expect((await probe(page)).editorBgVar).toBe("#0d141d");
   });
 
+  // #472 评审阻塞项 4：高对比主题下细分隔线与顶栏/标签栏分界必须恢复纯黑
+  test("高对比主题：--border-subtle / 顶栏与标签栏分界恢复纯黑", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    await openThemeMenu(page);
+    await page.locator('[data-theme-option="builtin:contrast"]').click();
+    await expect.poll(async () => (await probe(page)).themeId, { timeout: 5000 }).toBe("builtin:contrast");
+
+    const r = await page.evaluate(() => {
+      const rootCs = getComputedStyle(document.documentElement);
+      const tabs = document.querySelector(".tabs-bar");
+      const topbar = document.querySelector(".editor-topbar");
+      const toolbar = document.querySelector(".table-toolbar");
+      return {
+        borderSubtle: rootCs.getPropertyValue("--border-subtle").trim(),
+        chromeBorder: rootCs.getPropertyValue("--shell-chrome-border").trim(),
+        tabsShadow: tabs ? getComputedStyle(tabs).boxShadow : null,
+        topbarShadow: topbar ? getComputedStyle(topbar).boxShadow : null,
+        toolbarBorder: toolbar ? getComputedStyle(toolbar).borderBottomColor : null,
+      };
+    });
+    expect(r.borderSubtle).toBe("#000000");
+    expect(r.chromeBorder).toBe("#000000");
+    // inset 0 -1px 0 #000000：计算值应为 rgb(0, 0, 0)，而不是 transparent 的 rgba(0, 0, 0, 0)
+    expect(r.tabsShadow, "标签栏底部分界").toMatch(/rgb\(0, 0, 0\)/);
+    expect(r.topbarShadow, "顶栏与格式工具栏分界").toMatch(/rgb\(0, 0, 0\)/);
+    expect(r.toolbarBorder, "格式工具栏底部分隔线").toBe("rgb(0, 0, 0)");
+  });
+
   test("成对变体一键切换（builtin:tech ↔ builtin:tech-dark）", async ({ page }) => {
     await openMockWorkspace(page);
     await openFile(page, "readme.md");

@@ -175,7 +175,8 @@
 .qo-item-dir {
   flex: 1;
   min-width: 0;
-  color: var(--text-faint);
+  /* active 行底（--accent-subtle over --bg-elevated）上 --text-faint 仅 3.94:1（dark），保留 --text-muted */
+  color: var(--text-muted);
   font-size: 0.75rem;
   white-space: nowrap;
   overflow: hidden;

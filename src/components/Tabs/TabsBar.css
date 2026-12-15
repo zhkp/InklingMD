@@ -4,8 +4,10 @@
 .tabs-bar {
   flex-shrink: 0;
   background: var(--sidebar-bg);
-  /* 书桌底色与纸页标题栏的颜色差本身即分层，不再额外画分隔线 */
+  /* 书桌底色与纸页标题栏的颜色差本身即分层，不再额外画分隔线；
+     高对比主题靠 --shell-chrome-border 恢复 1px 分界（常规主题该 token 为 transparent） */
   border-bottom: none;
+  box-shadow: inset 0 -1px 0 var(--shell-chrome-border);
   /* 隐藏横向滚动条（避免占用垂直高度破坏边界对齐），滚轮滚动见 TabsBar.tsx */
   overflow-x: auto;
   overflow-y: hidden;
@@ -95,7 +97,8 @@
   max-width: 160px;
 }
 .tab-description {
-  color: var(--text-faint);
+  /* hover 行底（--row-hover-bg over --sidebar-bg）上 --text-faint 仅 4.33:1，保留 --text-muted（5.8:1+） */
+  color: var(--text-muted);
   flex: 1 1 auto;
   min-width: 36px;
   overflow: hidden;
