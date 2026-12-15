@@ -3,7 +3,8 @@
 // 保证跨平台渲染一致、可随文字颜色继承、尺寸统一。
 // 所有图标默认 16px，基于 24x24 viewBox，可通过 size 属性调整。
 
-import type { ReactNode, SVGProps } from "react";
+import { createElement, type ReactNode, type SVGProps } from "react";
+import { ICON_GLYPHS, type IconGlyphName } from "./icon-data";
 
 export interface IconProps extends SVGProps<SVGSVGElement> {
   /** 图标边长（px），默认 16 */
@@ -256,4 +257,146 @@ export function IconPalette(props: IconProps) {
       <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
     </Svg>
   );
+}
+
+// ===== 线性编辑图标（几何数据统一来自 icon-data.ts，slash-menu 的 DOM 渲染复用同一份） =====
+
+function GlyphIcon({ glyph, ...props }: IconProps & { glyph: IconGlyphName }) {
+  return (
+    <Svg {...props}>
+      {ICON_GLYPHS[glyph].map((node, index) =>
+        createElement(node.tag, { key: index, ...node.attrs }),
+      )}
+    </Svg>
+  );
+}
+
+/** 标题 1（H1 线性图标） */
+export function IconHeading1(props: IconProps) {
+  return <GlyphIcon glyph="heading1" {...props} />;
+}
+
+/** 标题 2（H2 线性图标） */
+export function IconHeading2(props: IconProps) {
+  return <GlyphIcon glyph="heading2" {...props} />;
+}
+
+/** 标题 3（H3 线性图标） */
+export function IconHeading3(props: IconProps) {
+  return <GlyphIcon glyph="heading3" {...props} />;
+}
+
+/** 无序列表 */
+export function IconList(props: IconProps) {
+  return <GlyphIcon glyph="list" {...props} />;
+}
+
+/** 有序列表 */
+export function IconListOrdered(props: IconProps) {
+  return <GlyphIcon glyph="listOrdered" {...props} />;
+}
+
+/** 引用块 */
+export function IconQuote(props: IconProps) {
+  return <GlyphIcon glyph="quote" {...props} />;
+}
+
+/** 分割线（水平线） */
+export function IconMinus(props: IconProps) {
+  return <GlyphIcon glyph="minus" {...props} />;
+}
+
+/** 表格 */
+export function IconTable(props: IconProps) {
+  return <GlyphIcon glyph="table" {...props} />;
+}
+
+/** 块级公式（Σ） */
+export function IconSigma(props: IconProps) {
+  return <GlyphIcon glyph="sigma" {...props} />;
+}
+
+/** 行内公式（x²） */
+export function IconSuperscript(props: IconProps) {
+  return <GlyphIcon glyph="superscript" {...props} />;
+}
+
+/** 流程图 / 图表块（Mermaid） */
+export function IconWorkflow(props: IconProps) {
+  return <GlyphIcon glyph="workflow" {...props} />;
+}
+
+/** 提示框（消息气泡） */
+export function IconMessageSquare(props: IconProps) {
+  return <GlyphIcon glyph="messageSquare" {...props} />;
+}
+
+/** 目录（树形列表） */
+export function IconListTree(props: IconProps) {
+  return <GlyphIcon glyph="listTree" {...props} />;
+}
+
+/** 元数据 / 花括号 */
+export function IconBraces(props: IconProps) {
+  return <GlyphIcon glyph="braces" {...props} />;
+}
+
+/** 橡皮擦（删除整块） */
+export function IconEraser(props: IconProps) {
+  return <GlyphIcon glyph="eraser" {...props} />;
+}
+
+/** 行上方插入（箭头到顶线） */
+export function IconArrowUpToLine(props: IconProps) {
+  return <GlyphIcon glyph="arrowUpToLine" {...props} />;
+}
+
+/** 行下方插入（箭头到底线） */
+export function IconArrowDownToLine(props: IconProps) {
+  return <GlyphIcon glyph="arrowDownToLine" {...props} />;
+}
+
+/** 左侧插入列（箭头到左线） */
+export function IconArrowLeftToLine(props: IconProps) {
+  return <GlyphIcon glyph="arrowLeftToLine" {...props} />;
+}
+
+/** 右侧插入列（箭头到右线） */
+export function IconArrowRightToLine(props: IconProps) {
+  return <GlyphIcon glyph="arrowRightToLine" {...props} />;
+}
+
+/** 左对齐 */
+export function IconAlignLeft(props: IconProps) {
+  return <GlyphIcon glyph="alignLeft" {...props} />;
+}
+
+/** 居中对齐 */
+export function IconAlignCenter(props: IconProps) {
+  return <GlyphIcon glyph="alignCenter" {...props} />;
+}
+
+/** 右对齐 */
+export function IconAlignRight(props: IconProps) {
+  return <GlyphIcon glyph="alignRight" {...props} />;
+}
+
+/** 上箭头（上一个） */
+export function IconArrowUp(props: IconProps) {
+  return <GlyphIcon glyph="arrowUp" {...props} />;
+}
+
+/** 下箭头（下一个） */
+export function IconArrowDown(props: IconProps) {
+  return <GlyphIcon glyph="arrowDown" {...props} />;
+}
+
+/** 逆时针旋转（恢复默认） */
+export function IconRotateCcw(props: IconProps) {
+  return <GlyphIcon glyph="rotateCcw" {...props} />;
+}
+
+/** 实心圆点（未保存标记，用 SVG 代替文字符号） */
+export function IconDot(props: IconProps) {
+  return <GlyphIcon glyph="dot" {...props} />;
 }

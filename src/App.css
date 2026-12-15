@@ -13,26 +13,33 @@
  */
 @layer base {
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
-    Arial, "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+  /* 界面字：Win11 的 Segoe UI Variable → macOS 的 PingFang → 各平台退到清晰的无衬线 */
+  font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
   font-size: 16px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  /* 统一 motion 曲线：所有 hover/展开过渡保持一致 */
-  --ease: cubic-bezier(0.2, 0, 0, 1);
-  --duration: 0.15s;
-  --mono-font: "SFMono-Regular", "SF Mono", Consolas, "Liberation Mono", Menlo,
-    monospace;
-  /* #223 §3.1：**源码模式**（CodeMirror host）字体，默认与系统字体栈一致，主题可覆盖（S17 口径） */
-  --editor-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    Helvetica, Arial, "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC",
-    sans-serif;
+  /* 统一 motion 曲线：所有 hover/展开过渡保持一致（缓出，短促但不生硬） */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --duration: 0.16s;
+  --mono-font: "SFMono-Regular", "Cascadia Mono", "Cascadia Code", "SF Mono",
+    Consolas, "Liberation Mono", Menlo, monospace;
+  /* 展示字（标题 / 品牌 / 弹窗标题）：旧式衬线 + 思源/Noto 宋体 → 杂志排版层次。
+     仅承担展示层，不进入正文，避免长文阅读疲劳。 */
+  --display-font: "Iowan Old Style", "Palatino Linotype", "Palatino",
+    "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC",
+    Georgia, serif;
+  /* #223 §3.1：**源码模式**（CodeMirror host）字体，默认与界面字体栈一致，主题可覆盖（S17 口径） */
+  --editor-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
   /* #226：**阅读视图正文字体**（与上面分列 —— 二者语义不同：前者源码模式，后者阅读区字形）。
-     默认值取原 `:root { font-family }` 的同一栈 → 零视觉变化；主题可覆盖（如纸感阅读用衬线） */
-  --content-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    Helvetica, Arial, "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC",
-    sans-serif;
+     基线保持无衬线长文阅读体验；主题可覆盖（如纸感阅读用衬线） */
+  --content-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
 }
 
 /* 浅色主题（默认） */
@@ -41,96 +48,108 @@
   color-scheme: light;
   color: var(--text);
   background-color: var(--editor-bg);
-  /* 品牌强调色：统一原先散落的 #0969da / #2f81f7 */
-  --accent: #0969da;
-  --accent-hover: #0550ae;
-  --accent-subtle: rgba(9, 105, 218, 0.1);
+  /* 「墨纸 · 青瓷」浅色：暖纸底 + 墨色字 + 青瓷绿单一强调色 */
+  --accent: #0d6e63;
+  --accent-hover: #09564e;
+  --accent-subtle: rgba(13, 110, 99, 0.1);
   --accent-fg: #ffffff;
-  /* #223 §3.1：顶栏激活态底色（原 var(--accent-muted, rgba(88,166,255,.15)) 悬空引用） */
-  --accent-muted: rgba(88, 166, 255, 0.15);
-  --border: #d8dee4;
-  --border-strong: #c8d0d9;
-  /* #223 §3.1：h1 分隔线（等价原回退值 rgba(0,0,0,.06)，dark 现状同值，语义统一另立 issue） */
-  --border-subtle: rgba(0, 0, 0, 0.06);
-  /* h2 分隔线比 h1 更淡（等价原回退值 rgba(0,0,0,.04)） */
-  --content-heading-border-soft: rgba(0, 0, 0, 0.04);
-  --text: #1f2328;
-  --text-muted: #5f6b76;
-  --text-faint: #8c959f;
-  --topbar-bg: #ffffff;
-  --btn-bg: #f6f8fa;
-  --btn-hover-bg: #e9edf1;
-  --sidebar-bg: #f7f8fa;
-  --outline-bg: #f7f8fa;
-  --statusbar-bg: #f7f8fa;
-  --row-hover-bg: rgba(31, 35, 40, 0.05);
-  --row-active-bg: rgba(9, 105, 218, 0.1);
-  --outline-hover-bg: rgba(31, 35, 40, 0.05);
-  --outline-active-bg: rgba(9, 105, 218, 0.1);
-  --bg-subtle: #f6f8fa;
-  --bg-elevated: #ffffff;
-  --bg-hover: rgba(31, 35, 40, 0.05);
-  --editor-bg: #ffffff;
-  --success: #1a7f37;
-  --danger: #cf222e;
-  --warning: #9a6700;
-  /* 阴影：分层柔和，替代原先生硬的单层阴影 */
-  --shadow-sm: 0 1px 2px rgba(31, 35, 40, 0.07);
+  --border: #d9cfbe;
+  --border-strong: #c3b7a2;
+  /* 细分隔线：暖黑透明，避免生硬描边 */
+  --border-subtle: rgba(40, 34, 24, 0.085);
+  --text: #1f2421;
+  /* 次要文字：在纸面/书桌/按钮底上均达到 WCAG AA（实测 6.2:1–7.5:1） */
+  --text-muted: #4b5650;
+  --text-faint: #5b6760;
+  --topbar-bg: #fbf8f2;
+  --btn-bg: #ebe4d6;
+  --btn-hover-bg: #e2dacb;
+  /* 书桌（侧栏/大纲/标签栏/状态栏）比纸页（编辑区/标题栏）深一档，拉开主次层次 */
+  --sidebar-bg: #eee8dc;
+  --outline-bg: #eee8dc;
+  --statusbar-bg: #eee8dc;
+  --row-hover-bg: rgba(40, 34, 24, 0.06);
+  --row-active-bg: var(--accent-subtle);
+  --outline-hover-bg: rgba(40, 34, 24, 0.06);
+  --bg-subtle: #f1ece2;
+  --bg-elevated: #fffdf8;
+  --bg-hover: rgba(40, 34, 24, 0.06);
+  --editor-bg: #fbf8f2;
+  --success: #35763b;
+  /* 告警/危险文字在书桌底、hover 底与危险浅底上均 ≥ 4.5:1（见 tests/styles/theme-contrast.test.ts） */
+  --danger: #a83626;
+  --warning: #7f5607;
+  /* 语法高亮色板（浅色代码底）：暖纸页上的墨色/青瓷/赭石/橄榄，无纯饱和蓝 */
+  --syntax-keyword: #a4502b;
+  --syntax-name: #242a26;
+  --syntax-function: #0b5f57;
+  --syntax-string: #4f6b35;
+  --syntax-number: #8a5a12;
+  --syntax-comment: #5b6760;
+  --syntax-operator: #4b5650;
+  --syntax-type: #0d6e63;
+  --syntax-property: #7a4a1e;
+  --syntax-invalid: #b8402f;
+  /* 阴影：暖调、低对比、双层扩散，只在浮层上出现（编辑区零阴影） */
+  --shadow-sm: 0 1px 2px rgba(45, 36, 20, 0.08), 0 1px 1px rgba(45, 36, 20, 0.04);
   --shadow-md:
-    0 3px 6px rgba(140, 149, 159, 0.15), 0 8px 24px rgba(140, 149, 159, 0.2);
+    0 2px 4px rgba(45, 36, 20, 0.05), 0 10px 30px -8px rgba(45, 36, 20, 0.18);
   --shadow-lg:
-    0 8px 24px rgba(140, 149, 159, 0.25), 0 16px 48px rgba(140, 149, 159, 0.3);
-  /* 圆角尺度 */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
+    0 4px 10px rgba(45, 36, 20, 0.06), 0 28px 64px -18px rgba(45, 36, 20, 0.28);
+  /* 圆角尺度：更大的圆角（小控件 7 / 输入与菜单 11 / 浮层与弹窗 18） */
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 18px;
   /* 键盘聚焦环（focus-visible 专用，鼠标点击不触发） */
-  --ring: 0 0 0 3px rgba(9, 105, 218, 0.3);
+  --ring: 0 0 0 3px rgba(13, 110, 99, 0.28);
 
   /* ===== #223 新增：外壳层 token（--shell-*，第三方 Typora 主题不可覆盖） ===== */
-  --shell-backdrop: rgba(31, 35, 40, 0.45);
-  --shell-backdrop-strong: rgba(0, 0, 0, 0.4);
-  --shell-danger-subtle: rgba(207, 34, 46, 0.08);
-  --shell-danger-subtle-hover: rgba(207, 34, 46, 0.1);
-  --shell-warning-highlight: rgba(210, 153, 34, 0.35);
-  --shell-warning-bg: #fff8c5;
-  --shell-warning-border: #e3b341;
+  --shell-backdrop: rgba(32, 28, 20, 0.42);
+  --shell-backdrop-strong: rgba(24, 21, 15, 0.5);
+  --shell-danger-subtle: rgba(184, 64, 47, 0.09);
+  --shell-danger-subtle-hover: rgba(184, 64, 47, 0.13);
+  --shell-warning-highlight: rgba(214, 160, 50, 0.4);
+  --shell-warning-bg: #fdf6dd;
+  --shell-warning-border: #e2bd6a;
   --shell-warning-fg: #5d4204;
-  --shell-capture-bg: #fff8c5;
+  --shell-capture-bg: #fdf3cf;
   --shell-capture-border: #d4a72c;
   --shell-capture-fg: #633c01;
-  --shell-switch-bg: rgba(140, 149, 159, 0.45);
-  --shell-switch-knob-bg: #ffffff;
-  --shell-switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --shell-dialog-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-  --shell-diff-remove-bg: rgba(207, 34, 46, 0.12);
-  --shell-diff-add-bg: rgba(26, 127, 55, 0.12);
-  --shell-diff-remove-soft: rgba(207, 34, 46, 0.25);
-  --shell-diff-add-soft: rgba(26, 127, 55, 0.25);
-  --shell-diff-remove-border: rgba(207, 34, 46, 0.5);
-  --shell-diff-add-border: rgba(26, 127, 55, 0.5);
+  --shell-switch-bg: rgba(92, 102, 95, 0.35);
+  --shell-switch-knob-bg: #fffdf8;
+  --shell-switch-knob-shadow: 0 1px 3px rgba(30, 24, 15, 0.28);
+  --shell-dialog-shadow:
+    0 2px 6px rgba(45, 36, 20, 0.06), 0 24px 56px -16px rgba(45, 36, 20, 0.28);
+  --shell-diff-remove-bg: rgba(184, 64, 47, 0.11);
+  --shell-diff-add-bg: rgba(53, 118, 59, 0.11);
+  --shell-diff-remove-soft: rgba(184, 64, 47, 0.24);
+  --shell-diff-add-soft: rgba(53, 118, 59, 0.24);
+  --shell-diff-remove-border: rgba(184, 64, 47, 0.45);
+  --shell-diff-add-border: rgba(53, 118, 59, 0.45);
   --shell-diff-remove-fg: var(--danger);
   --shell-diff-add-fg: var(--success);
-  --shell-scrollbar-thumb: rgba(140, 149, 159, 0.35);
-  --shell-scrollbar-thumb-hover: rgba(140, 149, 159, 0.55);
-  --shell-selection-bg: rgba(9, 105, 218, 0.22);
+  --shell-scrollbar-thumb: rgba(92, 102, 95, 0.3);
+  --shell-scrollbar-thumb-hover: rgba(92, 102, 95, 0.55);
+  --shell-selection-bg: rgba(13, 110, 99, 0.2);
+  /* 顶栏/标签栏分隔：常规主题透明（靠底色层次分层），高对比主题覆盖为纯黑以恢复边界 */
+  --shell-chrome-border: transparent;
 
-  /* ===== #223 新增：内容层 token（--content-*，所有主题可覆盖），仅搬现值 ===== */
+  /* ===== #223 新增：内容层 token（--content-*，所有主题可覆盖） ===== */
   --content-heading: var(--text);
   --content-body: var(--text);
-  --content-link: #0969da;
-  --content-inline-code-bg: rgba(175, 184, 193, 0.22);
+  --content-link: #0d6e63;
+  --content-inline-code-bg: rgba(40, 34, 24, 0.07);
   --content-quote-border: var(--accent);
-  --content-quote-bg: var(--bg-subtle);
-  --content-table-head-bg: rgba(175, 184, 193, 0.18);
-  --content-table-selection-bg: rgba(9, 105, 218, 0.12);
+  --content-quote-bg: #f4efe5;
+  --content-table-head-bg: rgba(40, 34, 24, 0.05);
+  --content-table-selection-bg: rgba(13, 110, 99, 0.12);
   --content-table-handle: var(--accent);
   --content-table-toolbar-hover: var(--btn-hover-bg);
   --content-block-handle: var(--text-faint);
   --content-drop-indicator: var(--accent);
-  --content-drop-indicator-shadow: 0 0 4px rgba(9, 105, 218, 0.5);
-  --content-mark-bg: #fff8c5;
-  --content-frontmatter-label-bg: rgba(175, 184, 193, 0.12);
+  --content-drop-indicator-shadow: 0 0 0 3px rgba(13, 110, 99, 0.18);
+  --content-mark-bg: #f7e7a6;
+  --content-frontmatter-label-bg: rgba(40, 34, 24, 0.045);
   /* #310 评审必改项：这里原先引用 --code-block-gutter-border，而该 token 只定义在
      `.code-block[data-code-theme=…]`（元素级）上 → 在 root 作用域引用属跨作用域，
      消费时 IACVT（回退 currentColor）。light 下 frontmatter 行号栏边框的历史取值就是
@@ -138,15 +157,31 @@
   --content-frontmatter-gutter-border: var(--border);
   --content-toc-label-bg: transparent;
   --content-math: var(--text);
+  /* 跟随 --bg-subtle，内置主题（tech / tech-dark / contrast / sepia）覆盖底色时 Mermaid 同步跟随 */
   --content-mermaid-bg: var(--bg-subtle);
   --content-mermaid-text: var(--text-muted);
-  --content-image-handle-bg: #2f81f7;
-  --content-image-handle-border: #ffffff;
-  --content-image-handle-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  --content-search-match-bg: rgba(255, 213, 79, 0.45);
-  --content-search-match-ring: rgba(255, 193, 7, 0.25);
-  --content-search-current-bg: #ff9800;
+  --content-image-handle-bg: var(--accent);
+  --content-image-handle-border: #fffdf8;
+  --content-image-handle-shadow: 0 1px 4px rgba(30, 24, 15, 0.3);
+  --content-search-match-bg: rgba(232, 178, 60, 0.4);
+  --content-search-match-ring: rgba(214, 150, 30, 0.3);
+  --content-search-current-bg: #b45309;
   --content-search-current-fg: #ffffff;
+
+  /* ===== CodeMirror 基础交互 token（选区 / 搜索面板 / 搜索命中 / 当前行 / 折叠占位） =====
+     源码模式与 frontmatter 随应用明暗主题切换；代码块由
+     `.code-block[data-code-theme="oneDark"|"light"]` 局部覆盖，独立于应用主题。
+     这些类由 style-mod 未分层注入，故只能经 codemirror-shared.ts 的 CM 主题消费（S17）。 */
+  --cm-selection-bg: rgba(13, 110, 99, 0.18);
+  --cm-panel-bg: #f1ece2;
+  --cm-panel-fg: #1f2421;
+  --cm-panel-border: #d9cfbe;
+  /* 非选中命中：透明度压到 0.18，使任意 --syntax-* 前景色叠在命中底上仍 ≥4.5:1 */
+  --cm-search-match-bg: rgba(232, 178, 60, 0.18);
+  --cm-search-match-selected-bg: #b45309;
+  --cm-search-match-selected-fg: #ffffff;
+  --cm-active-line-bg: rgba(40, 34, 24, 0.045);
+  --cm-fold-placeholder-fg: #5b6760;
 }
 
 * {
@@ -162,24 +197,24 @@ body,
 }
 
 /* ===== 全局现代化基础 ===== */
-/* 细滚动条：默认半透明细条，hover 加深，不抢占视觉焦点 */
+/* 细滚动条：透明轨道 + 悬浮圆角滑块，仅在滚动容器内绘制，不抢占正文视觉 */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--shell-scrollbar-thumb);
-  border-radius: 5px;
-  border: 2px solid transparent;
+  border-radius: 999px;
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--shell-scrollbar-thumb-hover);
   background-clip: padding-box;
-  border: 2px solid transparent;
+  border: 3px solid transparent;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -220,6 +255,8 @@ button svg,
   height: 100%;
   display: flex;
   flex-direction: column;
+  /* 外壳自身永不滚动：滚动只发生在编辑区 / 文件树 / 大纲列表等内部容器 */
+  overflow: hidden;
 }
 
 /* 三列主体容器：状态栏改为全宽后，三列包在 app-main 行容器内 */
@@ -241,24 +278,37 @@ button svg,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.35rem 0.85rem;
-  border-bottom: 1px solid var(--border);
+  gap: 0.75rem;
+  padding: 0.18rem 0.9rem 0.18rem 0.8rem;
+  /* 默认不画分隔线：WYSIWYG 下由格式工具栏底部那一条细线统一分隔内容；
+     源码模式没有格式工具栏，下面用 :has 补一条同样的细线。 */
+  border-bottom: none;
   background: var(--topbar-bg);
   flex-shrink: 0;
-  min-height: 38px;
+  min-height: 36px;
+}
+.editor-wrap > .editor-topbar:has(+ .editor-body) {
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* 有格式工具栏时顶栏默认不画线（避免双线）；高对比主题下由 token 恢复分界（常规主题透明） */
+.editor-wrap > .editor-topbar:has(+ .table-toolbar) {
+  box-shadow: inset 0 -1px 0 var(--shell-chrome-border);
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.5rem;
   min-width: 0;
 }
 
+/* 当前文件名：衬线展示字，像书页眉的标题，与工具的界面无衬线形成层次 */
 .topbar-file {
-  font-size: 0.84rem;
+  font-family: var(--display-font);
+  font-size: 1rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.005em;
+  line-height: 1.2;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -266,12 +316,33 @@ button svg,
 }
 
 .save-indicator {
-  font-size: 0.74rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.69rem;
   color: var(--text-muted);
   flex-shrink: 0;
+  white-space: nowrap;
 }
+/* 无状态（空 span）时不占位、不画点 */
+.save-indicator:empty {
+  display: none;
+}
+.save-indicator::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+.save-indicator.save-ok::before {
+  opacity: 1;
+}
+/* 「已保存」状态统一到青瓷主色系 */
 .save-indicator.save-ok {
-  color: var(--success);
+  color: var(--accent);
 }
 .save-indicator.save-error {
   color: var(--danger);
@@ -294,26 +365,31 @@ button.save-indicator:focus-visible {
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.38rem;
+  flex-shrink: 0;
 }
 
-/* 顶栏按钮：ghost 图标风格，无边框，hover 灰底（VSCode/Typora 式） */
+/* 顶栏按钮：全部统一为圆角胶囊；图标按钮固定 28×28（含 1px 透明边框，盒模型与标签按钮一致），
+   标签按钮宽度自适应并带轻描边底 */
 .topbar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.3rem;
-  min-width: 28px;
+  gap: 0.35rem;
+  width: 28px;
   height: 28px;
-  font-size: 0.78rem;
-  padding: 0 0.35rem;
-  border: none;
-  border-radius: var(--radius-md);
+  font-size: 0.77rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   font-family: inherit;
   flex-shrink: 0;
+  white-space: nowrap;
+  overflow: visible;
+  line-height: 1;
 }
 .topbar-btn:hover {
   background: var(--btn-hover-bg);
@@ -322,15 +398,35 @@ button.save-indicator:focus-visible {
 .topbar-btn:active {
   background: var(--row-active-bg);
 }
-/* 带文字标签的按钮（导出/主题）内边距略宽 */
+/* 带文字标签的按钮（源码模式 / 导出 / 主题）：浮起的浅色胶囊，右侧留足内边距避免箭头贴边/被裁切 */
 .topbar-btn-label {
-  padding: 0 0.55rem;
-  font-weight: 500;
+  width: auto;
+  height: 28px;
+  gap: 0.38rem;
+  padding: 0 0.7rem 0 0.62rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  font-weight: 550;
   color: var(--text);
+}
+.topbar-btn-label:hover {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+}
+/* 标签按钮内的图标（含右侧下拉箭头）禁止被压扁或被 SVG 视口裁切 */
+.topbar-btn-label > svg {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 .export-menu {
   position: relative;
+  flex-shrink: 0;
+  /* 用 flex 包裹按钮，消除 inline-flex 按钮基线行盒造成的 1px 级高度差 →
+     "···" 与源码/导出/主题按钮严格同高同中心线 */
+  display: flex;
+  align-items: center;
 }
 .export-backdrop {
   position: fixed;
@@ -341,21 +437,25 @@ button.save-indicator:focus-visible {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  min-width: 168px;
+  min-width: 190px;
+  /* 长主题列表可在浮层内滚动，避免菜单超出视口被裁切 */
+  max-height: min(72vh, 620px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   z-index: 11;
-  overflow: hidden;
-  padding: 5px;
-  animation: menu-in 0.12s var(--ease);
+  padding: 6px;
+  animation: menu-in 0.16s var(--ease);
 }
-/* 菜单弹出入场：轻微上移 + 淡入 */
+/* 菜单弹出入场：轻微上移 + 淡入（仅低频浮层使用） */
 @keyframes menu-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(-6px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -365,18 +465,21 @@ button.save-indicator:focus-visible {
 .export-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.55rem;
   width: 100%;
   border: none;
   background: transparent;
   color: var(--text);
-  font-size: 0.8rem;
-  padding: 0.42rem 0.6rem;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  padding: 0.48rem 0.65rem;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-md);
-  transition: none;
+  border-radius: calc(var(--radius-md) - 1px);
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 .export-item:hover {
   background: var(--accent-subtle);
@@ -389,22 +492,27 @@ button.save-indicator:focus-visible {
   color: var(--accent);
 }
 .export-item-active {
+  background: var(--accent-subtle);
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 600;
+}
+.export-item-active svg {
+  color: var(--accent);
 }
 .export-item-muted {
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: 0.76rem;
 }
 .theme-scan-issues-details {
   max-height: 180px;
   overflow: auto;
-  margin: 2px 4px 5px;
-  padding: 6px 8px 6px 16px;
-  border-left: 1px solid var(--border);
+  margin: 4px 6px 6px;
+  padding: 8px 10px 8px 14px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 8px 8px 0;
   color: var(--text-muted);
   font-size: 0.72rem;
-  line-height: 1.45;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .theme-scan-issues-details:focus-visible {
@@ -420,19 +528,22 @@ button.save-indicator:focus-visible {
 }
 .export-sep {
   height: 1px;
-  background: var(--border);
-  margin: 5px 4px;
+  background: var(--border-subtle);
+  margin: 6px 6px;
 }
 /* #307 主题菜单分组标签 / 选中态提示 */
 .export-label {
-  font-size: 0.68rem;
-  color: var(--text-muted);
-  padding: 4px 8px 2px;
-  letter-spacing: 0.03em;
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--text-faint);
+  padding: 8px 10px 3px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }
 .export-item-hint {
   margin-left: auto;
-  font-size: 0.68rem;
+  font-size: 0.66rem;
+  font-weight: 600;
   color: var(--accent);
 }
 
@@ -448,13 +559,21 @@ button.save-indicator:focus-visible {
   margin: auto;
   text-align: center;
   color: var(--text-muted);
-  animation: fade-in 0.3s var(--ease);
+  padding: 3rem 2.75rem;
+  border-radius: 28px;
+  /* 静态径向淡彩代替渐变字：像纸面中央的一圈水渍光晕，零运行时开销 */
+  background: radial-gradient(
+    ellipse at 50% 32%,
+    var(--accent-subtle),
+    transparent 68%
+  );
+  animation: fade-in 0.32s var(--ease);
 }
 .empty-state-logo {
   display: block;
   width: 72px;
   height: 72px;
-  margin: 0 auto 1rem;
+  margin: 0 auto 1.15rem;
 }
 @keyframes fade-in {
   from {
@@ -467,19 +586,28 @@ button.save-indicator:focus-visible {
   }
 }
 .empty-state h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.6rem;
+  margin: 0 0 0.55rem;
+  font-family: var(--display-font);
+  font-size: 2.35rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
-  background: linear-gradient(135deg, var(--text) 30%, var(--accent));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.empty-state h2::after {
+  content: "";
+  display: block;
+  width: 30px;
+  height: 2px;
+  margin: 0.85rem auto 0;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .empty-state p {
   margin: 0;
   font-size: 0.9rem;
-  line-height: 1.7;
+  line-height: 1.8;
 }
 
 /* 编辑器根容器：占满编辑区宽度，工具栏横跨，内容居中 */
@@ -518,9 +646,12 @@ button.save-indicator:focus-visible {
  * 写在这里的 .cm-* 声明必然失效（#310 评审阻塞项 1 / S17 禁止）。
  * 本选择器只保留应用自己的容器布局。 */
 
-.topbar-btn-active {
-  background: var(--accent-muted);
-  color: var(--accent);
+/* 激活态：实心青瓷胶囊（选中态语言与侧栏/大纲一致） */
+.topbar-btn-active,
+.topbar-btn-active:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
 }
 
 /* 专注模式：弱化非当前块，聚焦块保持完整不透明。
@@ -573,48 +704,99 @@ button.save-indicator:focus-visible {
   box-shadow: var(--content-drop-indicator-shadow);
 }
 
-/* Milkdown 编辑区容器样式 */
+/* Milkdown 编辑区容器样式：一张居中"纸页"，零阴影零毛玻璃（长文档滚动/输入只重绘文字） */
 .editor-scroll .milkdown {
   width: 100%;
-  max-width: 800px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 2.5rem 2.8rem;
+  padding: 3.25rem 3.25rem 6rem;
   background: var(--editor-bg);
   /* #226：阅读视图字形由 `--content-font` 决定（此前正文只能继承 `:root { font-family }`，
      主题无法改字形 → 「暖色阅读风」的衬线要求落不到正文）。基线两块同值，故零视觉变化 */
   font-family: var(--content-font);
+  font-size: 1.02rem;
+  font-weight: 400;
+  line-height: 1.8;
+  color: var(--content-body);
 }
 
 .editor-scroll .milkdown .editor {
   outline: none;
 }
 
-/* 标题：优化垂直节奏与层次感 */
-.editor-scroll .milkdown h1 {
-  font-size: 1.85rem;
-  margin: 2.2rem 0 0.8rem;
+/* 链接：青瓷色 + 发丝级下划线（0.07em ≈ 1px）并下移 offset，避免切到字形；
+   悬停只换色，不改变粗细（避免跨字号观感不一致） */
+.editor-scroll .milkdown a {
+  color: var(--content-link);
+  text-decoration: underline;
+  text-decoration-thickness: 0.07em;
+  text-decoration-color: var(--content-link);
+  text-underline-offset: 0.22em;
+  text-decoration-skip-ink: auto;
+}
+.editor-scroll .milkdown a:hover {
+  color: var(--accent-hover);
+  text-decoration-color: currentColor;
+}
+
+/* 标题：h1–h3 衬线展示字（杂志层次），h4–h6 回到界面无衬线，层级对比更清晰 */
+.editor-scroll .milkdown h1,
+.editor-scroll .milkdown h2,
+.editor-scroll .milkdown h3 {
+  font-family: var(--display-font);
   font-weight: 700;
-  letter-spacing: -0.02em;
-  padding-bottom: 0.35rem;
-  border-bottom: 1px solid var(--border-subtle);
+  color: var(--content-heading);
+}
+.editor-scroll .milkdown h1 {
+  position: relative;
+  font-size: 2.15rem;
+  line-height: 1.32;
+  margin: 0.4rem 0 1.6rem;
+  letter-spacing: -0.012em;
+  padding-bottom: 0.8rem;
+  border-bottom: none;
+}
+/* 标题下的短青瓷色横线：替代贯穿整行的分隔线，留出呼吸感 */
+.editor-scroll .milkdown h1::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 2.5rem;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 .editor-scroll .milkdown h2 {
-  font-size: 1.45rem;
-  margin: 1.8rem 0 0.6rem;
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  padding-bottom: 0.2rem;
-  border-bottom: 1px solid var(--content-heading-border-soft);
+  font-size: 1.55rem;
+  line-height: 1.4;
+  margin: 2.35rem 0 0.85rem;
+  letter-spacing: -0.006em;
+  padding-bottom: 0;
+  border-bottom: none;
 }
 .editor-scroll .milkdown h3 {
-  font-size: 1.22rem;
-  margin: 1.4rem 0 0.5rem;
-  font-weight: 600;
+  font-size: 1.24rem;
+  line-height: 1.5;
+  margin: 1.85rem 0 0.55rem;
+  font-weight: 650;
 }
 .editor-scroll .milkdown h4 {
-  font-size: 1.08rem;
-  margin: 1.2rem 0 0.4rem;
-  font-weight: 600;
+  font-size: 1.04rem;
+  margin: 1.5rem 0 0.4rem;
+  font-weight: 650;
+  letter-spacing: 0.004em;
+}
+.editor-scroll .milkdown h5 {
+  font-size: 0.96rem;
+  margin: 1.3rem 0 0.35rem;
+  font-weight: 650;
+}
+.editor-scroll .milkdown h6 {
+  font-size: 0.88rem;
+  margin: 1.2rem 0 0.3rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
 }
 .editor-scroll .milkdown h1,
 .editor-scroll .milkdown h2,
@@ -625,46 +807,63 @@ button.save-indicator:focus-visible {
   color: var(--content-heading);
 }
 
-/* 段落与列表：提升行高至 1.75 */
+/* 段落与列表：1.82 行高，长文阅读更松弛 */
 .editor-scroll .milkdown p {
-  margin: 0.8rem 0;
-  line-height: 1.75;
+  margin: 0.85rem 0;
+  line-height: 1.82;
   color: var(--content-body);
 }
 .editor-scroll .milkdown ul,
 .editor-scroll .milkdown ol {
-  margin: 0.8rem 0;
-  padding-left: 1.6rem;
+  margin: 0.85rem 0;
+  padding-left: 1.55rem;
 }
 .editor-scroll .milkdown li {
   margin: 0.3rem 0;
-  line-height: 1.75;
+  line-height: 1.8;
+}
+/* 无序列表圆点用青瓷色点缀，有序列表编号保持墨色更克制 */
+.editor-scroll .milkdown ul > li::marker {
+  color: var(--accent);
+}
+.editor-scroll .milkdown ol > li::marker {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.editor-scroll .milkdown input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
-/* 引用 */
+/* 引用：细竖线 + 纸感底，段落继承引用色 */
 .editor-scroll .milkdown blockquote {
-  margin: 1rem 0;
-  padding: 0.5rem 1.1rem;
-  border-left: 3px solid var(--content-quote-border);
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  margin: 1.4rem 0;
+  padding: 0.7rem 1.2rem;
+  border-left: 2px solid var(--content-quote-border);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
   color: var(--text-muted);
   background: var(--content-quote-bg);
 }
+.editor-scroll .milkdown blockquote p {
+  margin: 0.35rem 0;
+  color: inherit;
+}
 
-/* 分割线 */
+/* 分割线：居中短横线，像书页里的分节符 */
 .editor-scroll .milkdown hr {
   border: none;
-  border-top: 1px solid var(--border);
-  margin: 1.5rem 0;
+  width: 72px;
+  height: 1px;
+  margin: 2.4rem auto;
+  background: var(--border-strong);
 }
 
 /* 代码 */
 .editor-scroll .milkdown code {
   font-family: var(--mono-font);
-  font-size: 0.88em;
+  font-size: 0.86em;
   background: var(--content-inline-code-bg);
-  padding: 0.15em 0.4em;
-  border-radius: var(--radius-sm);
+  padding: 0.14em 0.4em;
+  border-radius: 5px;
 }
 
 /* 表格 */
@@ -679,13 +878,13 @@ button.save-indicator:focus-visible {
 .editor-scroll .milkdown th,
 .editor-scroll .milkdown td {
   border: 1px solid var(--border);
-  padding: 0.45rem 0.7rem;
+  padding: 0.55rem 0.8rem;
   vertical-align: top;
   position: relative;
 }
 .editor-scroll .milkdown th {
   background: var(--content-table-head-bg);
-  font-weight: 600;
+  font-weight: 650;
   text-align: left;
 }
 .editor-scroll .milkdown td p,
@@ -732,38 +931,83 @@ button.save-indicator:focus-visible {
   pointer-events: none;
 }
 
-/* 代码块（CodeMirror，外观跟随独立的代码高亮主题） */
+/* 代码块（CodeMirror，外观跟随独立的代码高亮主题）
+   默认「墨夜」：暖炭底 + 暖象牙字，不再是蓝灰 One Dark；
+   语法色板用 --syntax-* 局部变量（与暖米色 + 青绿主调协调，去掉纯饱和蓝）。 */
 .editor-scroll .milkdown .code-block {
-  --code-block-bg: #282c34;
-  --code-block-toolbar-bg: #21252b;
-  --code-block-control-bg: #282c34;
-  --code-block-gutter-bg: #282c34;
-  --code-block-border: #30363d;
-  --code-block-gutter-border: #3b4048;
-  --code-block-text: #abb2bf;
-  --code-block-muted: #5c6370;
-  --code-block-focus: #528bff;
-  margin: 1rem 0;
-  border-radius: 6px;
+  --code-block-bg: #1f211d;
+  --code-block-toolbar-bg: #191c18;
+  --code-block-control-bg: #1f211d;
+  --code-block-gutter-bg: #1a1d19;
+  --code-block-border: #2f342e;
+  --code-block-gutter-border: #353b33;
+  --code-block-text: #ded8cc;
+  --code-block-muted: #97a19a;
+  --code-block-focus: #63d2be;
+  margin: 1.1rem 0;
+  border-radius: var(--radius-md);
   overflow: hidden;
   border: 1px solid var(--code-block-border);
   background: var(--code-block-bg);
   color: var(--code-block-text);
 }
+/* 墨夜代码块（oneDark）：语法色板 + CodeMirror 选区/搜索面板色板。
+   放在显式 data-code-theme 作用域而非 .code-block 基块：`none` 主题因此能继承
+   应用明暗基线的 --syntax-* / --cm-*（不再被墨夜局部变量截胡）。 */
 .editor-scroll .milkdown .code-block[data-code-theme="oneDark"] {
   color-scheme: dark;
+  --syntax-keyword: #e0a177;
+  --syntax-name: #e2d6c3;
+  --syntax-function: #7fd6c5;
+  --syntax-string: #b9c78a;
+  --syntax-number: #e6c07a;
+  --syntax-comment: #919b94;
+  --syntax-operator: #c4b9a8;
+  --syntax-type: #8fd3c4;
+  --syntax-property: #d7b48a;
+  --syntax-invalid: #f08b7b;
+  --cm-selection-bg: rgba(99, 210, 190, 0.24);
+  --cm-panel-bg: #191c18;
+  --cm-panel-fg: #ded8cc;
+  --cm-panel-border: #2f342e;
+  --cm-search-match-bg: rgba(230, 192, 122, 0.08);
+  --cm-search-match-selected-bg: #e6c07a;
+  --cm-search-match-selected-fg: #1f211d;
+  --cm-active-line-bg: rgba(222, 216, 204, 0.06);
+  --cm-fold-placeholder-fg: #97a19a;
 }
+/* 浅色代码配色：暖纸底 + 墨/青瓷/赭石/橄榄语法色；局部变量同时覆盖应用深色主题，
+   保证「浅色代码主题」在暗色界面里仍是纸底深字、可读。 */
 .editor-scroll .milkdown .code-block[data-code-theme="light"] {
   color-scheme: light;
-  --code-block-bg: #ffffff;
-  --code-block-toolbar-bg: #f6f8fa;
-  --code-block-control-bg: #ffffff;
-  --code-block-gutter-bg: #f6f8fa;
-  --code-block-border: #d0d7de;
-  --code-block-gutter-border: #d0d7de;
-  --code-block-text: #1f2328;
-  --code-block-muted: #6e7681;
-  --code-block-focus: #0969da;
+  --code-block-bg: #f8f4ec;
+  --code-block-toolbar-bg: #f0eade;
+  --code-block-control-bg: #fbf8f2;
+  --code-block-gutter-bg: #f3eee4;
+  --code-block-border: #ddd4c4;
+  --code-block-gutter-border: #e4dccd;
+  --code-block-text: #232822;
+  --code-block-muted: #5b6760;
+  --code-block-focus: #0d6e63;
+  --syntax-keyword: #a4502b;
+  --syntax-name: #242a26;
+  --syntax-function: #0b5f57;
+  --syntax-string: #4f6b35;
+  --syntax-number: #8a5a12;
+  --syntax-comment: #5b6760;
+  --syntax-operator: #4b5650;
+  --syntax-type: #0d6e63;
+  --syntax-property: #7a4a1e;
+  --syntax-invalid: #b8402f;
+  --cm-selection-bg: rgba(13, 110, 99, 0.18);
+  --cm-panel-bg: #f0eade;
+  --cm-panel-fg: #232822;
+  --cm-panel-border: #ddd4c4;
+  --cm-search-match-bg: rgba(232, 178, 60, 0.14);
+  --cm-search-match-selected-bg: #b45309;
+  --cm-search-match-selected-fg: #ffffff;
+  --cm-active-line-bg: rgba(40, 34, 24, 0.05);
+  --cm-fold-placeholder-fg: #5b6760;
 }
 .editor-scroll .milkdown .code-block[data-code-theme="none"] {
   --code-block-bg: var(--editor-bg);
@@ -774,21 +1018,22 @@ button.save-indicator:focus-visible {
   --code-block-gutter-border: var(--border);
   --code-block-text: var(--text);
   --code-block-muted: var(--text-muted);
-  --code-block-focus: #2f81f7;
+  --code-block-focus: var(--accent);
 }
 .editor-scroll .milkdown .code-block-toolbar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 0.25rem 0.5rem;
+  padding: 0.3rem 0.55rem;
   background: var(--code-block-toolbar-bg);
   border-bottom: 1px solid var(--code-block-border);
 }
 .editor-scroll .milkdown .code-block-lang {
-  font-size: 0.75rem;
-  padding: 0.1rem 0.4rem;
+  font-size: 0.74rem;
+  letter-spacing: 0.02em;
+  padding: 0.16rem 0.48rem;
   border: 1px solid var(--code-block-border);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--code-block-control-bg);
   color: var(--code-block-text);
   cursor: pointer;
@@ -810,7 +1055,7 @@ button.save-indicator:focus-visible {
   max-height: 32rem;
   overflow: hidden;
   padding: 0.4rem 0;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: "SFMono-Regular", "Cascadia Mono", "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: 0.85rem;
   line-height: 1.5;
   white-space: pre;
@@ -851,9 +1096,9 @@ button.save-indicator:focus-visible {
 .editor-scroll .milkdown .mermaid-block {
   background: var(--content-mermaid-bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 12px;
-  margin: 0.5em 0;
+  border-radius: var(--radius-md);
+  padding: 14px;
+  margin: 1rem 0;
   overflow-x: auto;
 }
 .editor-scroll .milkdown .mermaid-render {
@@ -885,7 +1130,7 @@ button.save-indicator:focus-visible {
   margin: 0;
   padding: 8px;
   color: var(--danger);
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: var(--mono-font);
   font-size: 0.8rem;
   white-space: pre-wrap;
   word-break: break-all;
@@ -920,10 +1165,10 @@ button.save-indicator:focus-visible {
   opacity: 1;
 }
 .editor-scroll .milkdown .mermaid-toolbar button {
-  padding: 2px 8px;
+  padding: 3px 9px;
   font-size: 0.72rem;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 6px;
   /* #311（#223 移出项 I1）修复：原值回退到纯白（`--bg` 全仓未定义）→ 暗色下真实白块。
      改用已登记、语义相符的 `--bg-elevated`：light = 纯白（与原回退值完全等价 → 零视觉回归），
      dark = 跟随面板色。旧豁免标记（issue-i1）已随本修复从登记清单移除，S9 重新约束此处。
@@ -960,26 +1205,26 @@ button.save-indicator:focus-visible {
 }
 .editor-scroll .milkdown .html-inline kbd {
   display: inline-block;
-  padding: 2px 6px;
-  font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 0.85em;
-  line-height: 1;
+  padding: 2px 7px;
+  font-family: var(--mono-font);
+  font-size: 0.83em;
+  line-height: 1.2;
   color: var(--text);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .editor-scroll .milkdown .html-inline mark {
   background: var(--content-mark-bg);
-  padding: 0 2px;
-  border-radius: 2px;
+  padding: 0 3px;
+  border-radius: 3px;
 }
 .editor-scroll .milkdown .html-inline details {
-  margin: 0.5em 0;
-  padding: 8px 12px;
+  margin: 0.8em 0;
+  padding: 10px 14px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }
 .editor-scroll .milkdown .html-inline summary {
@@ -990,7 +1235,7 @@ button.save-indicator:focus-visible {
 .editor-scroll .milkdown .html-inline blockquote {
   margin: 0.5em 0;
   padding-left: 12px;
-  border-left: 3px solid var(--border);
+  border-left: 2px solid var(--content-quote-border);
   color: var(--text-muted);
 }
 
@@ -1016,9 +1261,9 @@ button.save-indicator:focus-visible {
   display: inline-block;
   min-width: 80px;
   min-height: 1.5em;
-  padding: 4px 10px;
-  border: 1px dashed var(--border);
-  border-radius: 4px;
+  padding: 5px 11px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
   background: var(--bg-subtle);
 }
 .editor-scroll .milkdown .math-display.math-empty {
@@ -1033,20 +1278,21 @@ button.save-indicator:focus-visible {
 
 /* YAML Front Matter 块 */
 .editor-scroll .milkdown .frontmatter-block {
-  margin: 0.5rem 0 1.2rem;
+  margin: 0.8rem 0 1.4rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--bg-subtle);
 }
 .editor-scroll .milkdown .frontmatter-label {
-  font-size: 0.7rem;
-  letter-spacing: 0.04em;
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--text-muted);
-  padding: 0.3rem 0.7rem;
+  color: var(--text-faint);
+  padding: 0.38rem 0.8rem;
   background: var(--content-frontmatter-label-bg);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .editor-scroll .milkdown .frontmatter-cm {
   max-height: 24rem;
@@ -1057,28 +1303,29 @@ button.save-indicator:focus-visible {
 
 /* [TOC] 目录块 */
 .editor-scroll .milkdown .toc-block {
-  margin: 0.8rem 0;
-  padding: 0.6rem 1rem 0.7rem;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
+  margin: 1rem 0;
+  padding: 0.8rem 1.1rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   background: var(--bg-subtle);
 }
 
-/* callout 提示框 */
+/* callout 提示框：配色跟随语义 token（明暗主题自动适配），圆角与正文块统一 */
 .editor-scroll .milkdown .callout-block {
-  margin: 0.8rem 0;
-  padding: 0.6rem 0.9rem;
-  border-left: 4px solid var(--callout-accent);
-  border-radius: 4px;
+  margin: 1rem 0;
+  padding: 0.8rem 1rem;
+  border-left: 3px solid var(--callout-accent);
+  border-radius: var(--radius-md);
   background: var(--callout-bg);
 }
 .editor-scroll .milkdown .callout-header {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  margin-bottom: 0.3rem;
-  font-size: 0.85rem;
-  font-weight: 600;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
   color: var(--callout-accent);
 }
 .editor-scroll .milkdown .callout-icon {
@@ -1092,46 +1339,46 @@ button.save-indicator:focus-visible {
   margin-bottom: 0;
 }
 .editor-scroll .milkdown .callout-note {
-  --callout-accent: #2f81f7;
-  --callout-bg: rgba(47, 129, 247, 0.08);
+  --callout-accent: var(--accent);
+  --callout-bg: var(--accent-subtle);
 }
 .editor-scroll .milkdown .callout-warning {
-  --callout-accent: #d29922;
-  --callout-bg: rgba(210, 153, 34, 0.1);
+  --callout-accent: var(--warning);
+  --callout-bg: rgba(214, 160, 50, 0.12);
 }
 .editor-scroll .milkdown .callout-tip {
-  --callout-accent: #2ea043;
-  --callout-bg: rgba(46, 160, 67, 0.1);
+  --callout-accent: var(--success);
+  --callout-bg: rgba(72, 150, 100, 0.12);
 }
 .editor-scroll .milkdown .callout-important {
-  --callout-accent: #cf222e;
-  --callout-bg: rgba(207, 34, 46, 0.08);
+  --callout-accent: var(--danger);
+  --callout-bg: rgba(190, 70, 52, 0.09);
 }
 
 /* 斜杠菜单浮层 */
 .slash-popup {
   position: fixed;
   z-index: 300;
-  width: 248px;
+  width: 252px;
   max-height: 320px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   overflow: hidden;
-  animation: menu-in 0.12s var(--ease);
+  animation: menu-in 0.16s var(--ease);
 }
 .slash-list {
   max-height: 320px;
   overflow-y: auto;
-  padding: 5px;
+  padding: 6px;
 }
 .slash-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 0.55rem;
-  border-radius: var(--radius-md);
+  gap: 0.55rem;
+  padding: 0.44rem 0.6rem;
+  border-radius: calc(var(--radius-md) - 1px);
   cursor: pointer;
   font-size: 0.82rem;
   color: var(--text);
@@ -1142,19 +1389,22 @@ button.save-indicator:focus-visible {
 }
 .slash-item-active {
   color: var(--accent);
+  font-weight: 550;
 }
 .slash-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: var(--radius-sm);
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 9px;
   background: var(--bg-subtle);
   text-align: center;
-  font-size: 0.72rem;
-  font-weight: 600;
   color: var(--text-muted);
+  flex-shrink: 0;
+}
+.slash-icon svg {
+  display: block;
   flex-shrink: 0;
 }
 .slash-item-active .slash-icon {
@@ -1190,9 +1440,10 @@ button.save-indicator:focus-visible {
   color: var(--danger);
 }
 .editor-error-title {
-  font-size: 1.05rem;
-  font-weight: 600;
-  margin: 0 0 0.4rem;
+  font-family: var(--display-font);
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 0 0 0.45rem;
 }
 .editor-error-desc {
   font-size: 0.85rem;
@@ -1224,9 +1475,9 @@ button.save-indicator:focus-visible {
   background: var(--accent);
   color: var(--accent-fg);
   font-size: 0.82rem;
-  font-weight: 500;
-  padding: 0.42rem 1.2rem;
-  border-radius: var(--radius-md);
+  font-weight: 550;
+  padding: 0.5rem 1.35rem;
+  border-radius: 999px;
   cursor: pointer;
   font-family: inherit;
 }
@@ -1234,11 +1485,12 @@ button.save-indicator:focus-visible {
   background: var(--accent-hover);
 }
 .editor-scroll .milkdown .toc-label {
-  font-size: 0.72rem;
-  letter-spacing: 0.04em;
+  font-size: 0.65rem;
+  font-weight: 650;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--text-muted);
-  margin-bottom: 0.3rem;
+  color: var(--text-faint);
+  margin-bottom: 0.4rem;
   background: var(--content-toc-label-bg);
 }
 .editor-scroll .milkdown .toc-list {
@@ -1252,12 +1504,12 @@ button.save-indicator:focus-visible {
   color: var(--text);
 }
 .editor-scroll .milkdown .toc-list .toc-item a {
+  /* 下划线粗细 / offset / 颜色统一继承 `.milkdown a` 的细线样式 */
   color: var(--content-link);
-  text-decoration: none;
   cursor: pointer;
 }
 .editor-scroll .milkdown .toc-list .toc-item a:hover {
-  text-decoration: underline;
+  color: var(--accent-hover);
 }
 .editor-scroll .milkdown .toc-empty {
   margin: 0;
@@ -1315,103 +1567,126 @@ button.save-indicator:focus-visible {
   color: var(--text);
   background-color: var(--editor-bg);
   /* #226：与 light 块同值（字体栈不含颜色，故两态一致；S2 要求 token 双块齐备） */
-  --content-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    Helvetica, Arial, "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC",
-    sans-serif;
-  --accent: #2f81f7;
-  --accent-hover: #58a6ff;
-  --accent-subtle: rgba(47, 129, 247, 0.15);
-  --accent-fg: #ffffff;
-  /* #223：与 light 同值（现状即如此，原悬空回退 rgba(88,166,255,.15)） */
-  --accent-muted: rgba(88, 166, 255, 0.15);
-  --border: #2d333b;
-  --border-strong: #3d444d;
-  /* h1 分隔线：等价原回退值（dark 现状即 rgba(0,0,0,.06)，近乎不可见，语义统一另立 issue） */
-  --border-subtle: rgba(0, 0, 0, 0.06);
-  --content-heading-border-soft: rgba(0, 0, 0, 0.04);
-  --text: #e6edf3;
-  --text-muted: #9198a1;
-  --text-faint: #6e7681;
-  --topbar-bg: #0d1117;
-  --btn-bg: #21262d;
-  --btn-hover-bg: #2a3139;
-  --sidebar-bg: #11161d;
-  --outline-bg: #11161d;
-  --statusbar-bg: #11161d;
-  --row-hover-bg: rgba(230, 237, 243, 0.06);
-  --row-active-bg: rgba(47, 129, 247, 0.18);
-  --outline-hover-bg: rgba(230, 237, 243, 0.06);
-  --outline-active-bg: rgba(47, 129, 247, 0.18);
-  --bg-subtle: #161b22;
-  --bg-elevated: #1c2128;
-  --bg-hover: rgba(230, 237, 243, 0.06);
-  --editor-bg: #0d1117;
-  --success: #3fb950;
-  --danger: #f85149;
-  --warning: #d29922;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --content-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI",
+    "Microsoft YaHei", sans-serif;
+  --accent: #63d2be;
+  --accent-hover: #8ce3d4;
+  --accent-subtle: rgba(99, 210, 190, 0.13);
+  --accent-fg: #052420;
+  --border: #2b3531;
+  --border-strong: #3e4a43;
+  /* 细分隔线：暖象牙透明，避免黑线在深底上"消失" */
+  --border-subtle: rgba(233, 228, 214, 0.08);
+  /* 正文：柔和浅灰白（12.2:1），不刺眼也不接近纯白 */
+  --text: #d8d4c9;
+  --text-muted: #aab4ad;
+  --text-faint: #8e9992;
+  /* 三层明度阶梯：侧栏/状态栏最沉（书桌）→ 大纲次之 → 主编辑区略亮（纸页） */
+  --topbar-bg: #121715;
+  --btn-bg: #27302c;
+  --btn-hover-bg: #313c37;
+  --sidebar-bg: #0a0f0e;
+  --outline-bg: #0d1211;
+  --statusbar-bg: #0a0f0e;
+  --row-hover-bg: rgba(234, 229, 217, 0.06);
+  --row-active-bg: var(--accent-subtle);
+  --outline-hover-bg: rgba(234, 229, 217, 0.06);
+  --bg-subtle: #181f1c;
+  --bg-elevated: #1e2723;
+  --bg-hover: rgba(234, 229, 217, 0.06);
+  --editor-bg: #121715;
+  --success: #78c48a;
+  --danger: #f08b7b;
+  --warning: #dbaa4c;
+  /* 语法高亮色板（深色代码底）：暖炭底上的铜/青瓷/鼠尾草/琥珀，无纯饱和蓝 */
+  --syntax-keyword: #e0a177;
+  --syntax-name: #e2d6c3;
+  --syntax-function: #7fd6c5;
+  --syntax-string: #b9c78a;
+  --syntax-number: #e6c07a;
+  --syntax-comment: #919b94;
+  --syntax-operator: #c4b9a8;
+  --syntax-type: #8fd3c4;
+  --syntax-property: #d7b48a;
+  --syntax-invalid: #f08b7b;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-md:
-    0 3px 6px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.4);
+    0 2px 6px rgba(0, 0, 0, 0.32), 0 14px 34px -8px rgba(0, 0, 0, 0.55);
   --shadow-lg:
-    0 8px 24px rgba(0, 0, 0, 0.4), 0 16px 48px rgba(0, 0, 0, 0.5);
-  --ring: 0 0 0 3px rgba(47, 129, 247, 0.35);
+    0 4px 12px rgba(0, 0, 0, 0.4), 0 32px 72px -18px rgba(0, 0, 0, 0.72);
+  --ring: 0 0 0 3px rgba(99, 210, 190, 0.32);
 
-  /* ===== #223 新增：外壳层 token（值 = dark 下当前实际渲染） ===== */
-  --shell-backdrop: rgba(31, 35, 40, 0.45);
-  --shell-backdrop-strong: rgba(0, 0, 0, 0.4);
-  --shell-danger-subtle: rgba(207, 34, 46, 0.08);
-  --shell-danger-subtle-hover: rgba(207, 34, 46, 0.1);
-  --shell-warning-highlight: rgba(210, 153, 34, 0.35);
-  --shell-warning-bg: #fff8c5;
-  --shell-warning-border: #e3b341;
-  --shell-warning-fg: #5d4204;
-  --shell-capture-bg: #4a3a00;
-  --shell-capture-border: #d4a72c;
-  --shell-capture-fg: #fff8c5;
-  --shell-switch-bg: rgba(140, 149, 159, 0.45);
-  --shell-switch-knob-bg: #ffffff;
-  --shell-switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --shell-dialog-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-  --shell-diff-remove-bg: rgba(207, 34, 46, 0.12);
-  --shell-diff-add-bg: rgba(26, 127, 55, 0.12);
-  --shell-diff-remove-soft: rgba(207, 34, 46, 0.25);
-  --shell-diff-add-soft: rgba(26, 127, 55, 0.25);
-  --shell-diff-remove-border: rgba(207, 34, 46, 0.5);
-  --shell-diff-add-border: rgba(26, 127, 55, 0.5);
-  --shell-diff-remove-fg: #f4a3ab;
-  --shell-diff-add-fg: #7ee29b;
-  --shell-scrollbar-thumb: rgba(110, 118, 129, 0.4);
-  --shell-scrollbar-thumb-hover: rgba(110, 118, 129, 0.6);
-  --shell-selection-bg: rgba(47, 129, 247, 0.35);
+  /* ===== #223 新增：外壳层 token（dark：深墨绿炭底 + 暖象牙字） ===== */
+  --shell-backdrop: rgba(3, 6, 5, 0.62);
+  --shell-backdrop-strong: rgba(2, 4, 3, 0.7);
+  --shell-danger-subtle: rgba(240, 139, 123, 0.1);
+  --shell-danger-subtle-hover: rgba(240, 139, 123, 0.16);
+  --shell-warning-highlight: rgba(219, 170, 76, 0.35);
+  --shell-warning-bg: #3a2e10;
+  --shell-warning-border: #8a6a25;
+  --shell-warning-fg: #f3dfae;
+  --shell-capture-bg: #3f3312;
+  --shell-capture-border: #b08a38;
+  --shell-capture-fg: #f6e2b0;
+  --shell-switch-bg: rgba(159, 168, 161, 0.3);
+  --shell-switch-knob-bg: #eae5d9;
+  --shell-switch-knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shell-dialog-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.4), 0 24px 64px -16px rgba(0, 0, 0, 0.7);
+  --shell-diff-remove-bg: rgba(240, 139, 123, 0.14);
+  --shell-diff-add-bg: rgba(120, 196, 138, 0.13);
+  --shell-diff-remove-soft: rgba(240, 139, 123, 0.24);
+  --shell-diff-add-soft: rgba(120, 196, 138, 0.24);
+  --shell-diff-remove-border: rgba(240, 139, 123, 0.45);
+  --shell-diff-add-border: rgba(120, 196, 138, 0.45);
+  --shell-diff-remove-fg: #f4a99d;
+  --shell-diff-add-fg: #9adbae;
+  --shell-scrollbar-thumb: rgba(159, 168, 161, 0.28);
+  --shell-scrollbar-thumb-hover: rgba(159, 168, 161, 0.5);
+  --shell-selection-bg: rgba(99, 210, 190, 0.26);
+  --shell-chrome-border: transparent;
 
-  /* ===== #223 新增：内容层 token（值 = dark 下当前实际渲染；无 dark 覆盖者沿用现值） ===== */
+  /* ===== #223 新增：内容层 token（dark） ===== */
   --content-heading: var(--text);
   --content-body: var(--text);
-  --content-link: #2f81f7;
-  --content-inline-code-bg: rgba(175, 184, 193, 0.22);
-  --content-quote-border: var(--border-strong);
-  --content-quote-bg: var(--bg-subtle);
-  --content-table-head-bg: rgba(139, 148, 158, 0.18);
-  --content-table-selection-bg: rgba(47, 129, 247, 0.18);
+  --content-link: #7bdbc9;
+  --content-inline-code-bg: rgba(234, 229, 217, 0.085);
+  --content-quote-border: var(--accent);
+  --content-quote-bg: #171e1b;
+  --content-table-head-bg: rgba(234, 229, 217, 0.06);
+  --content-table-selection-bg: rgba(99, 210, 190, 0.16);
   --content-table-handle: var(--accent);
-  --content-table-toolbar-hover: rgba(139, 148, 158, 0.2);
-  --content-block-handle: #555;
+  --content-table-toolbar-hover: rgba(159, 168, 161, 0.16);
+  --content-block-handle: #6f7972;
   --content-drop-indicator: var(--accent);
-  --content-drop-indicator-shadow: 0 0 4px rgba(9, 105, 218, 0.5);
-  --content-mark-bg: #fff8c5;
-  --content-frontmatter-label-bg: rgba(139, 148, 158, 0.12);
-  --content-frontmatter-gutter-border: #30363d;
-  --content-toc-label-bg: rgba(139, 148, 158, 0.12);
+  --content-drop-indicator-shadow: 0 0 0 3px rgba(99, 210, 190, 0.22);
+  --content-mark-bg: rgba(221, 170, 70, 0.3);
+  --content-frontmatter-label-bg: rgba(234, 229, 217, 0.05);
+  --content-frontmatter-gutter-border: #343f39;
+  --content-toc-label-bg: rgba(234, 229, 217, 0.05);
   --content-math: var(--text);
+  /* 跟随 --bg-subtle（与浅色基线同一口径），内置暗色主题覆盖底色时同步跟随 */
   --content-mermaid-bg: var(--bg-subtle);
   --content-mermaid-text: var(--text-muted);
-  --content-image-handle-bg: #2f81f7;
-  --content-image-handle-border: #ffffff;
-  --content-image-handle-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  --content-search-match-bg: rgba(255, 213, 79, 0.35);
-  --content-search-match-ring: rgba(255, 193, 7, 0.25);
-  --content-search-current-bg: #ff9800;
-  --content-search-current-fg: #ffffff;
+  --content-image-handle-bg: var(--accent);
+  --content-image-handle-border: #121715;
+  --content-image-handle-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  --content-search-match-bg: rgba(232, 178, 60, 0.32);
+  --content-search-match-ring: rgba(232, 178, 60, 0.25);
+  --content-search-current-bg: #f0b24a;
+  --content-search-current-fg: #201607;
+
+  /* CodeMirror 基础交互 token（暗色基线：选区/面板/搜索命中随应用暗色切换） */
+  --cm-selection-bg: rgba(99, 210, 190, 0.22);
+  --cm-panel-bg: #181f1c;
+  --cm-panel-fg: #d8d4c9;
+  --cm-panel-border: #2b3531;
+  --cm-search-match-bg: rgba(232, 178, 60, 0.13);
+  --cm-search-match-selected-bg: #f0b24a;
+  --cm-search-match-selected-fg: #201607;
+  --cm-active-line-bg: rgba(234, 229, 217, 0.055);
+  --cm-fold-placeholder-fg: #aab4ad;
 }
 
 /* #225 归并：原本散落于此的 [data-theme="dark"] 纯颜色覆盖规则已删除 ——
@@ -1419,15 +1694,15 @@ button.save-indicator:focus-visible {
    仅保留**结构属性**规则（::-webkit-scrollbar-* 的 border/background-clip）与 .split-pane。
    归并口径见 #223 / #225（PR #310 / #315）与兼容性矩阵 D6/D30（docs/typora-compatibility-matrix.md）。 */
 
-/* 深色滚动条：轨道透明，滑块更亮 */
+/* 深色滚动条：轨道透明，滑块更亮（边缘宽度与全局 12px 轨道对齐） */
 [data-theme="dark"] ::-webkit-scrollbar-thumb {
   background: var(--shell-scrollbar-thumb);
-  border: 2px solid transparent;
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 [data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   background: var(--shell-scrollbar-thumb-hover);
-  border: 2px solid transparent;
+  border: 3px solid transparent;
   background-clip: padding-box;
 }
 
@@ -1475,27 +1750,30 @@ button.save-indicator:focus-visible {
 /* 图片右键菜单 */
 .image-context-menu {
   position: fixed;
-  min-width: 132px;
+  min-width: 140px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  padding: 5px;
+  padding: 6px;
   z-index: 1000;
-  animation: menu-in 0.12s var(--ease);
+  animation: menu-in 0.16s var(--ease);
 }
 .image-context-item {
   display: block;
   width: 100%;
-  padding: 6px 12px;
+  padding: 7px 11px;
   background: none;
   border: none;
   text-align: left;
   cursor: pointer;
-  border-radius: var(--radius-md);
-  color: inherit;
-  font-size: 13px;
-  transition: none;
+  border-radius: calc(var(--radius-md) - 1px);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.81rem;
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 .image-context-item:hover {
   background: var(--accent-subtle);
@@ -1503,8 +1781,8 @@ button.save-indicator:focus-visible {
 }
 .image-context-sep {
   height: 1px;
-  background: var(--border);
-  margin: 5px 4px;
+  background: var(--border-subtle);
+  margin: 6px 6px;
 }
 
 /* 编辑器降级模式：Milkdown 加载失败时的只读 textarea */
@@ -1515,7 +1793,7 @@ button.save-indicator:focus-visible {
   padding: 10px 14px;
   background: var(--shell-warning-bg);
   border: 1px solid var(--shell-warning-border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   color: var(--shell-warning-fg);
   font-size: 13px;
   margin-bottom: 12px;
@@ -1527,7 +1805,7 @@ button.save-indicator:focus-visible {
   margin: 8px 16px 0;
   background: var(--shell-warning-bg);
   border: 1px solid var(--shell-warning-border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   color: var(--shell-warning-fg);
   font-size: 13px;
   display: inline-block;
@@ -1540,14 +1818,14 @@ button.save-indicator:focus-visible {
   transform: translateX(-50%);
   z-index: 60;
   max-width: min(520px, 80vw);
-  padding: 8px 14px;
+  padding: 9px 15px;
   border: 1px solid var(--shell-warning-border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--shell-warning-bg);
   color: var(--shell-warning-fg);
   font-size: 13px;
   line-height: 1.5;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
   pointer-events: none;
   white-space: pre-wrap;
 }
@@ -1561,11 +1839,11 @@ button.save-indicator:focus-visible {
   width: 100%;
   min-height: 60vh;
   padding: 16px;
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  font-family: var(--mono-font);
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-elevated);
   color: var(--text);
   resize: vertical;
@@ -1578,18 +1856,18 @@ button.save-indicator:focus-visible {
   align-items: center;
   gap: 0.45rem;
   margin-top: 22px;
-  padding: 8px 18px;
+  padding: 0.6rem 1.3rem;
   font-size: 0.85rem;
-  font-weight: 500;
+  font-weight: 550;
   font-family: inherit;
   background: var(--accent);
   border: none;
-  border-radius: var(--radius-md);
+  border-radius: 999px;
   cursor: pointer;
   color: var(--accent-fg);
   box-shadow: var(--shadow-sm);
   transition:
-    background var(--duration) var(--ease),
+    background-color var(--duration) var(--ease),
     transform var(--duration) var(--ease),
     box-shadow var(--duration) var(--ease);
 }
@@ -1638,6 +1916,14 @@ button.save-indicator:focus-visible {
 .tree-row-side:hover {
   color: var(--danger);
 }
+/* 选中行里的取消书签按钮跟随当前行文字色（浅色实心胶囊=白；深色浅青胶囊=青） */
+.tree-row-active .tree-row-side {
+  color: currentColor;
+}
+.tree-row-active .tree-row-side:hover {
+  color: currentColor;
+  opacity: 0.7;
+}
 .tree-row-main {
   flex: 1;
   display: flex;
@@ -1681,11 +1967,11 @@ button.save-indicator:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.3rem 0.9rem;
-  border-bottom: 1px solid var(--border);
+  padding: 0.18rem 0.9rem;
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--topbar-bg);
   flex-shrink: 0;
-  min-height: 38px;
+  min-height: 36px;
 }
 .split-pane-header .topbar-actions {
   gap: 0.4rem;
@@ -1702,7 +1988,7 @@ button.save-indicator:focus-visible {
   width: 100%;
   max-width: 820px;
   margin: 0 auto;
-  padding: 2.5rem 3rem;
+  padding: 3rem 2.5rem 5rem;
   background: var(--editor-bg);
 }
 /* 深色主题下分屏分隔线 */
@@ -1711,6 +1997,12 @@ button.save-indicator:focus-visible {
 }
 
 /* ===== 响应式视口适配 ===== */
+@media (max-width: 1280px) {
+  .editor-scroll .milkdown {
+    padding: 2.6rem 2.5rem 5rem;
+  }
+}
+
 @media (max-width: 960px) {
   .outline-panel {
     display: none;
@@ -1719,10 +2011,29 @@ button.save-indicator:focus-visible {
 
 @media (max-width: 768px) {
   .editor-scroll .milkdown {
-    padding: 1.5rem 1.2rem;
+    padding: 1.6rem 1.25rem 3rem;
   }
   .editor-topbar {
-    padding: 0.35rem 0.5rem;
+    gap: 0.4rem;
+    padding: 0.18rem 0.55rem;
+  }
+  .topbar-actions {
+    gap: 0.25rem;
+  }
+  .topbar-btn-label {
+    padding: 0 0.52rem 0 0.46rem;
+  }
+}
+
+/* 降低动效偏好：关闭所有装饰性过渡与动画（含菜单/弹窗入场与状态脉冲） */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
 }
 }

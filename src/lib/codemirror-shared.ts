@@ -10,7 +10,7 @@ import {
 import { markdown } from "@codemirror/lang-markdown";
 import {
   bracketMatching,
-  defaultHighlightStyle,
+  HighlightStyle,
   indentOnInput,
   syntaxHighlighting,
 } from "@codemirror/language";
@@ -24,7 +24,7 @@ import {
   lineNumbers,
   type KeyBinding,
 } from "@codemirror/view";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { tags } from "@lezer/highlight";
 import { replaceNext, search, searchKeymap } from "@codemirror/search";
 import type { CodeBlockTheme } from "../store/settings";
 import { namedGroupReplacementSupport } from "./source-mode-search";
@@ -34,7 +34,7 @@ import { namedGroupReplacementSupport } from "./source-mode-search";
  * 两处必须同步修改：占位文本在 CodeMirror 挂载前渲染，字体不同会造成可见跳变。
  */
 export const MONO_FONT_FAMILY =
-  '"SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace';
+  '"SFMono-Regular", "Cascadia Mono", "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace';
 
 /**
  * CM 宿主主题工厂（#310 评审阻塞项 1）。
@@ -48,16 +48,15 @@ export const MONO_FONT_FAMILY =
  *
  * 为什么部分选择器要自提特异性（`&.cm-editor …`）：
  * CM 把主题模块按 `styleModules.concat(baseTheme).reverse()` 挂载，同特异性规则的
- * 先后由**数组位置**决定；代码块宿主的扩展数组把高亮主题放在最前，于是高亮主题
- * （oneDark 等）反而比宿主主题后挂载、优先级更高（`.cm-gutters { color: #7d8799 }`
- * 会压掉应用的 `--code-block-muted: #5c6370`）。App.css 时代这些属性靠优先级胜出，
- * 迁进主题后必须显式提升到**高于竞争规则**的特异性，而不是依赖挂载顺序：
- * - 行号栏那组：竞争者是高亮主题的 `.cm-gutters`（0-1-0）⇒ `&.cm-editor .cm-gutters`（0-3-0）；
- * - **编辑器文字色（#313）**：竞争者是高亮主题的 `&`（0-1-0，oneDark 的 `#abb2bf`）⇒
- *   放 `&.cm-editor`（0-2-0）即可 —— 留在 `&` 上会因同特异性 + 后挂载而被高亮主题压过，
- *   token 静默失权威（今天三态取值恰好相同，故不可见）。
- * 仅「原由 App.css 覆盖」的属性做提升；`.cm-activeLine` / 光标 / 内边距等保持默认
- * 特异性，继续让高亮主题按原有关系覆盖。
+ * 先后由**扩展数组位置**决定：数组里越靠前的主题越后挂载、优先级越高。宿主主题与
+ * 高亮主题（当前只含 HighlightStyle，不再挂 oneDarkTheme）都经此路径挂载；把行号栏、
+ * 编辑器文字色、光标提升到更高特异性（`&.cm-editor …`）后，无论将来是否重新引入
+ * 带 `&`/`.cm-gutters` 规则的高亮主题，应用 token 都保持权威：
+ * - 行号栏：`&.cm-editor .cm-gutters`（0-3-0）压过 baseTheme `&light/&dark .cm-gutters`；
+ * - 编辑器文字色（#313）：`&.cm-editor`（0-2-0）压过 baseTheme `&` 与高亮主题 `&`；
+ * - 光标：`&.cm-editor .cm-cursor`（0-3-0）压过 baseTheme 的 `.cm-cursor`。
+ * 其余交互样式（选区 / 面板 / 搜索命中）统一由下方 `cmAppearanceTheme` 显式交付，
+ * 颜色全部走 `--cm-*` token。
  *
  * 颜色一律走 `--code-block-*` 元素级 token + 兜底：代码块宿主（`.code-block` 上定义了
  * 这些 token）取主题配色；源代码模式 / frontmatter 等无该 token 的宿主自动回退全局值。
@@ -94,47 +93,204 @@ function cmHostTheme(
       border: "none",
       borderRight: "1px solid var(--code-block-gutter-border, var(--border))",
     },
-    ".cm-activeLineGutter": {
-      backgroundColor: "rgba(175, 184, 193, 0.15)",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "rgba(175, 184, 193, 0.1)",
-    },
     ".cm-content": {
       padding: "0.4rem 0",
       // caret（文本插入符）**有意不在此声明**（#325）：CodeMirror 的 base theme 在只读/非编辑态
       // 给 `.cm-content { caretColor: transparent !important }`（`& :focus` 另给 `initial !important`），
       // 靠特异性赢不了 `!important` —— 保留一条永不生效的声明比删掉更误导。caret 归 CodeMirror 自己。
     },
-    // 光标边框（#325）：与编辑器文字色（#313）同一竞争关系 —— oneDark 自带
-    // `.cm-cursor, .cm-dropCursor { borderLeftColor: cursor }`（0-1-0）且按挂载顺序在后，
-    // 留在 0-1-0 会被压过（覆写 `--code-block-focus` 读不回）。提升到 `&.cm-editor …`（0-3-0）
-    // 之后 token 才真正权威；同一 token 在 App.css 的 `.code-block-lang:focus` 上早已生效。
+    // 光标边框（#325）：与编辑器文字色（#313）同一竞争关系 —— baseTheme 的
+    // `.cm-cursor, .cm-dropCursor { borderLeftColor }` 为 0-1-0，且高亮主题历史上也带同款规则。
+    // 提升到 `&.cm-editor …`（0-3-0）之后 token 才真正权威；同一 token 在 App.css 的
+    // `.code-block-lang:focus` 上早已生效。
     "&.cm-editor .cm-cursor, &.cm-editor .cm-dropCursor": {
-      borderLeftColor: "var(--code-block-focus, #528bff)",
+      borderLeftColor: "var(--code-block-focus, var(--accent))",
     },
   });
 }
 
-/** 代码块宿主的共享基础主题（等宽字体） */
-export const sharedCodeMirrorBaseTheme = cmHostTheme(MONO_FONT_FAMILY);
+/**
+ * 所有 CodeMirror 宿主共享的「基础交互外观」主题（选区 / 搜索面板 / 搜索命中 / 当前行 / 括号匹配）。
+ *
+ * 为什么必须显式声明（#472 评审阻塞项 1）：
+ * - 移除 oneDarkTheme 后 CM 不再有 dark facet，baseTheme 会落回 `&light` 的选区色
+ *   `#d7d4f0` 与浅色面板 `#f5f5f5` 黑字。墨夜代码块（#1f211d 底）与暗色源码模式
+ *   （#121715 底）上选中文字与选区底对比度仅约 1.0:1，几乎不可读；
+ * - 这些类由 style-mod 以未分层样式注入，App.css 无法覆盖（S17），只能经
+ *   EditorView.theme 交付。颜色全部走 `--cm-*` token：代码块按 `data-code-theme`
+ *   局部覆盖，源码模式 / frontmatter 随应用 `data-theme` 自动切换；
+ * - 选择器提升到 `&.cm-editor …`：压过 baseTheme 的 `&light/&dark .cm-*`
+ *   （未分层样式之间靠特异性与挂载顺序决胜）。
+ */
+export const cmAppearanceTheme: Extension = EditorView.theme({
+  "&.cm-editor .cm-selectionBackground, &.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-editor .cm-content ::selection":
+    {
+      backgroundColor: "var(--cm-selection-bg)",
+    },
+  "&.cm-editor .cm-panels": {
+    backgroundColor: "var(--cm-panel-bg)",
+    color: "var(--cm-panel-fg)",
+    borderColor: "var(--cm-panel-border)",
+  },
+  "&.cm-editor .cm-panels.cm-panels-top": {
+    borderBottom: "1px solid var(--cm-panel-border)",
+  },
+  "&.cm-editor .cm-panels.cm-panels-bottom": {
+    borderTop: "1px solid var(--cm-panel-border)",
+  },
+  "&.cm-editor .cm-textfield": {
+    backgroundColor: "var(--cm-panel-bg)",
+    color: "var(--cm-panel-fg)",
+    border: "1px solid var(--cm-panel-border)",
+  },
+  "&.cm-editor .cm-button": {
+    backgroundColor: "var(--cm-panel-bg)",
+    backgroundImage: "none",
+    color: "var(--cm-panel-fg)",
+    border: "1px solid var(--cm-panel-border)",
+  },
+  "&.cm-editor .cm-searchMatch": {
+    backgroundColor: "var(--cm-search-match-bg)",
+    outline: "1px solid var(--cm-search-match-selected-bg)",
+  },
+  "&.cm-editor .cm-searchMatch.cm-searchMatch-selected": {
+    backgroundColor: "var(--cm-search-match-selected-bg)",
+    color: "var(--cm-search-match-selected-fg)",
+  },
+  "&.cm-editor .cm-selectionMatch": {
+    backgroundColor: "var(--cm-selection-bg)",
+  },
+  "&.cm-editor.cm-focused .cm-matchingBracket, &.cm-editor.cm-focused .cm-nonmatchingBracket": {
+    backgroundColor: "var(--cm-selection-bg)",
+  },
+  "&.cm-editor .cm-activeLine": {
+    backgroundColor: "var(--cm-active-line-bg)",
+  },
+  "&.cm-editor .cm-activeLineGutter": {
+    backgroundColor: "var(--cm-active-line-bg)",
+  },
+  "&.cm-editor .cm-foldPlaceholder": {
+    backgroundColor: "transparent",
+    border: "1px solid var(--cm-panel-border)",
+    color: "var(--cm-fold-placeholder-fg)",
+  },
+});
+
+/** 代码块宿主的共享基础主题（交互外观 + 等宽字体） */
+export const sharedCodeMirrorBaseTheme: Extension = [
+  cmAppearanceTheme,
+  cmHostTheme(MONO_FONT_FAMILY),
+];
 
 /**
  * 源代码模式宿主主题：字体跟随 `--editor-font`（#223 新增的字体落点，供 #306 主题字体映射）。
  * `height: 100%` 原为 App.css `.source-mode-cm-host .cm-editor`，随本批迁入以保持
  * 「应用样式全在层内」。
  */
-export const sourceModeCodeMirrorTheme = cmHostTheme("var(--editor-font)", {
-  height: "100%",
-});
+export const sourceModeCodeMirrorTheme: Extension = [
+  cmAppearanceTheme,
+  cmHostTheme("var(--editor-font)", { height: "100%" }),
+];
 
-/** 根据主题名返回 CodeMirror 主题扩展 */
+/**
+ * 统一的语法高亮色板（「墨纸 · 青瓷」）：按 @lezer/highlight 的语法 tag 语义显式分组
+ * （不再按 oneDark 的字面色值反推 token —— 那会把 number 映射成 type、让 --syntax-property
+ * 零消费），每组只引用 --syntax-* CSS 变量：
+ * - 代码块：`--syntax-*` 由 `.code-block[data-code-theme="oneDark"|"light"]` 局部覆盖，
+ *   分别给出墨夜（暖炭底）与纸页（暖纸底）两套色板，与应用明暗主题解耦；
+ * - 源码模式 / frontmatter：没有局部覆盖，直接继承 :root 的 `--syntax-*`，
+ *   随应用明暗主题自动切换（浅色纸面用深色墨字、暗色墨底用浅色字）。
+ */
+export const inkSyntaxHighlightStyle = HighlightStyle.define([
+  {
+    tag: [
+      tags.keyword,
+      tags.controlKeyword,
+      tags.definitionKeyword,
+      tags.moduleKeyword,
+      tags.operatorKeyword,
+    ],
+    color: "var(--syntax-keyword)",
+  },
+  {
+    tag: [
+      tags.name,
+      tags.deleted,
+      tags.character,
+      tags.macroName,
+      tags.definition(tags.name),
+      tags.labelName,
+    ],
+    color: "var(--syntax-name)",
+  },
+  { tag: tags.propertyName, color: "var(--syntax-property)" },
+  {
+    tag: [tags.function(tags.variableName), tags.standard(tags.name)],
+    color: "var(--syntax-function)",
+  },
+  {
+    tag: [tags.string, tags.inserted, tags.processingInstruction],
+    color: "var(--syntax-string)",
+  },
+  {
+    tag: [
+      tags.number,
+      tags.atom,
+      tags.bool,
+      tags.color,
+      tags.constant(tags.name),
+      tags.special(tags.variableName),
+    ],
+    color: "var(--syntax-number)",
+  },
+  { tag: [tags.meta, tags.comment], color: "var(--syntax-comment)" },
+  {
+    tag: [
+      tags.operator,
+      tags.url,
+      tags.escape,
+      tags.regexp,
+      tags.link,
+      tags.special(tags.string),
+    ],
+    color: "var(--syntax-operator)",
+  },
+  {
+    tag: [
+      tags.typeName,
+      tags.className,
+      tags.changed,
+      tags.annotation,
+      tags.modifier,
+      tags.self,
+      tags.namespace,
+    ],
+    color: "var(--syntax-type)",
+  },
+  { tag: tags.invalid, color: "var(--syntax-invalid)" },
+  { tag: tags.heading, color: "var(--syntax-keyword)", fontWeight: "bold" },
+  { tag: tags.strong, fontWeight: "bold" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.strikethrough, textDecoration: "line-through" },
+  { tag: tags.link, textDecoration: "underline" },
+]);
+
+/** 墨夜代码块 / 暗色源码模式使用的 dark facet（EditorView.theme 的 { dark: true }） */
+const inkDarkFacet: Extension = EditorView.theme({}, { dark: true });
+
+/** 高亮样式扩展（none 主题不启用语法高亮）；具体色板由容器上的 --syntax-* 局部变量切换 */
+function syntaxHighlightExt(name: CodeBlockTheme): Extension[] {
+  return name === "none" ? [] : [syntaxHighlighting(inkSyntaxHighlightStyle)];
+}
+
+/** 根据代码块主题名返回 CodeMirror 扩展（含墨夜 dark facet） */
 export function codeThemeExt(name: CodeBlockTheme): Extension[] {
   switch (name) {
     case "oneDark":
-      return [oneDark];
+      // 墨夜是独立于应用主题的暗色代码主题 → 必须带 dark facet（面板输入框/按钮等 &dark 规则）
+      return [inkDarkFacet, ...syntaxHighlightExt(name)];
     case "light":
-      return [syntaxHighlighting(defaultHighlightStyle)];
+      return syntaxHighlightExt(name);
     case "none":
       return [];
   }
@@ -147,6 +303,8 @@ export function createMarkdownLanguageSupport() {
 
 export interface SourceModeExtensionOpts {
   codeBlockTheme: CodeBlockTheme;
+  /** 应用当前明暗（data-theme=dark）→ 为源码模式提供 CM dark facet（选区/面板等基础规则） */
+  dark?: boolean;
   /** 是否只读（fallback 不用这个函数） */
   readOnly?: boolean;
   /** 是否启用浏览器拼写检查 */
@@ -205,7 +363,9 @@ export function createSourceModeExtensions(opts: SourceModeExtensionOpts): Exten
     createMarkdownLanguageSupport(),
     EditorView.lineWrapping,
   ];
-  exts.push(...codeThemeExt(opts.codeBlockTheme));
+  // 源码模式的语法高亮跟随代码块主题开关（none 关闭），但 UI 明暗跟随应用主题（dark facet）
+  exts.push(...syntaxHighlightExt(opts.codeBlockTheme));
+  if (opts.dark) exts.push(inkDarkFacet);
   if (opts.readOnly) {
     exts.push(EditorView.editable.of(false));
   }

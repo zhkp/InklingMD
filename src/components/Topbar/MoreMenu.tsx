@@ -34,7 +34,7 @@ export function MoreMenu({
         aria-haspopup="menu"
         aria-expanded={open}
       >
-        <IconMoreHorizontal size={15} />
+        <IconMoreHorizontal size={16} />
       </button>
       {open && (
         <>

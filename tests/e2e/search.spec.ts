@@ -68,7 +68,7 @@ test.describe("查找替换", () => {
     if (countText && countText.includes("/")) {
       const m = countText.match(/(\d+)\/(\d+)/);
       if (m && parseInt(m[2]) > 1) {
-        await page.locator(".search-btn", { hasText: "↓" }).click();
+        await page.locator('.search-btn[title="下一个"]').click();
         await expect(page.locator(".search-count")).not.toHaveText(countText);
       }
     }

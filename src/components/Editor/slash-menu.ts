@@ -7,6 +7,7 @@
 
 import { Plugin, PluginKey, NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { ICON_GLYPHS, type IconGlyphName } from "../icon-data";
 
 /** 插件状态 */
 export interface SlashState {
@@ -22,7 +23,8 @@ export interface SlashState {
 export interface SlashCommand {
   label: string;
   keywords: string;
-  icon: string;
+  /** 线性 SVG 图标 id（几何数据见 src/components/icon-data.ts，与工具栏共用同一套） */
+  icon: IconGlyphName;
   run: (view: EditorView, anchorPos: number) => void;
 }
 
@@ -126,7 +128,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: `标题 ${lv}`,
       keywords: `heading h${lv} 标题`,
-      icon: "H",
+      icon: level === 1 ? "heading1" : level === 2 ? "heading2" : "heading3",
       run: (v, anchor) => {
         const headingType = schema.nodes.heading;
         if (!headingType) return;
@@ -146,7 +148,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "无序列表",
       keywords: "bullet list ul 无序列表 列表",
-      icon: "•",
+      icon: "list",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
@@ -164,7 +166,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "有序列表",
       keywords: "ordered list ol 有序列表 编号",
-      icon: "1.",
+      icon: "listOrdered",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
@@ -181,7 +183,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "引用块",
       keywords: "quote blockquote 引用",
-      icon: "❝",
+      icon: "quote",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
@@ -197,7 +199,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "代码块",
       keywords: "code codeblock 代码",
-      icon: "</>",
+      icon: "code",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "text" });
@@ -212,7 +214,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "分割线",
       keywords: "hr divider 分割线 横线",
-      icon: "—",
+      icon: "minus",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         insertBlockAtCursor(tr, schema.nodes.hr.create());
@@ -227,7 +229,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "表格",
       keywords: "table 表格",
-      icon: "▦",
+      icon: "table",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const cell = schema.nodes.table_cell;
@@ -268,7 +270,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "块级公式",
       keywords: "math formula 公式 display",
-      icon: "∑",
+      icon: "sigma",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const node = schema.nodes.math_display.create();
@@ -309,7 +311,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "行内公式",
       keywords: "math formula 公式 inline 行内",
-      icon: "$",
+      icon: "superscript",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         const node = schema.nodes.math_inline.create();
@@ -339,7 +341,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "Mermaid 图表",
       keywords: "mermaid diagram 图表 流程图",
-      icon: "☿",
+      icon: "workflow",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "mermaid" });
@@ -361,7 +363,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       cmds.push({
         label: ct.label,
         keywords: ct.kw,
-        icon: "!",
+        icon: "messageSquare",
         run: (v, anchor) => {
           const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
           const callout = schema.nodes.callout.create(
@@ -381,7 +383,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "目录 [TOC]",
       keywords: "toc 目录 contents",
-      icon: "☰",
+      icon: "listTree",
       run: (v, anchor) => {
         const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
         insertBlockAtCursor(tr, schema.nodes.toc.create());
@@ -396,7 +398,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     cmds.push({
       label: "YAML Front Matter",
       keywords: "frontmatter yaml 元数据",
-      icon: "Y",
+      icon: "braces",
       run: (v, anchor) => {
         v.dispatch(v.state.tr.deleteRange(anchor, v.state.selection.from));
         const doc = v.state.doc;
@@ -420,6 +422,30 @@ interface SlashViewHandle {
   items: HTMLDivElement[];
 }
 
+/** 按 icon-data 几何数据构建线性 SVG 图标（不拼 HTML 字符串，避免 innerHTML 注入面） */
+function createSvgIcon(name: IconGlyphName): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  for (const node of ICON_GLYPHS[name]) {
+    const el = document.createElementNS(ns, node.tag);
+    for (const [attr, value] of Object.entries(node.attrs)) {
+      el.setAttribute(attr, String(value));
+    }
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
 function renderPopup(
   handle: SlashViewHandle,
   commands: SlashCommand[],
@@ -436,7 +462,7 @@ function renderPopup(
 
     const icon = document.createElement("span");
     icon.className = "slash-icon";
-    icon.textContent = cmd.icon;
+    icon.appendChild(createSvgIcon(cmd.icon));
 
     const label = document.createElement("span");
     label.className = "slash-label";

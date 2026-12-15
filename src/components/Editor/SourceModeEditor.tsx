@@ -33,6 +33,7 @@ import {
   SOURCE_OUTLINE_DEBOUNCE_MS,
 } from "../../lib/restartable-debounce";
 import { useSettings } from "../../store/settings";
+import { useTheme } from "../../store/theme";
 
 /** 视口顶部采样偏移（与 WYSIWYG outline-tracker 的 VIEWPORT_HEADING_OFFSET 一致） */
 const VIEWPORT_HEADING_OFFSET = 12;
@@ -93,6 +94,8 @@ export function SourceModeEditor({
   const themeCompRef = useRef(new Compartment());
 
   const codeBlockTheme = useSettings((s) => s.codeBlockTheme);
+  const themeMode = useTheme((s) => s.mode);
+  const dark = themeMode === "dark";
 
   // 用 useLayoutEffect 确保卸载 cleanup 在父组件 layout effect 读取快照之前执行
   useLayoutEffect(() => {
@@ -235,7 +238,7 @@ export function SourceModeEditor({
       doc: value,
       selection: { anchor: safeCursor, head: safeCursor },
       extensions: [
-        themeComp.of(createSourceModeExtensions({ codeBlockTheme, spellcheck })),
+        themeComp.of(createSourceModeExtensions({ codeBlockTheme, spellcheck, dark })),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
           documentVersion += 1;
@@ -462,16 +465,16 @@ export function SourceModeEditor({
     });
   }, [value]);
 
-  // 代码块主题变化时重配
+  // 代码块主题 / 应用明暗 / 拼写检查变化时重配（dark facet 随 data-theme 切换）
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
       effects: themeCompRef.current.reconfigure(
-        createSourceModeExtensions({ codeBlockTheme, spellcheck }),
+        createSourceModeExtensions({ codeBlockTheme, spellcheck, dark }),
       ),
     });
-  }, [codeBlockTheme, spellcheck]);
+  }, [codeBlockTheme, spellcheck, dark]);
 
   return (
     <div

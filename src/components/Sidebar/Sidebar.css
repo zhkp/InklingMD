@@ -2,29 +2,45 @@
    存量色值已收敛为语义 token，S9 断言禁止新增散落硬编码色。 */
 @layer base {
 .sidebar {
-  width: 248px;
+  width: 260px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
   background: var(--sidebar-bg);
   height: 100%;
+  min-height: 0;
+  /* 外壳自身不滚动：只有内部文件树/最近列表各自滚动 */
+  overflow: hidden;
 }
 
 .sidebar-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 0.75rem;
-  border-bottom: 1px solid var(--border);
-  gap: 0.5rem;
-  height: 40px;
+  justify-content: flex-start;
+  padding: 0 0.75rem 0 0.85rem;
+  border-bottom: 1px solid var(--border-subtle);
+  gap: 0.55rem;
+  /* 与标签栏 / 标题栏 / 大纲头部同高 */
+  height: 36px;
+}
+/* 工作区标题前的"墨滴"：品牌记忆点，仅用两枚 token 绘制，不增加 DOM */
+.sidebar-header::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 
 .sidebar-title {
-  font-size: 0.78rem;
+  flex: 1;
+  min-width: 0;
+  font-size: 0.68rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-muted);
   overflow: hidden;
@@ -50,24 +66,25 @@
 .sidebar-actions {
   display: flex;
   align-items: center;
-  gap: 0.15rem;
+  gap: 0.2rem;
   flex-shrink: 0;
+  margin-left: auto;
 }
 .sidebar-btn-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.7rem;
-  height: 1.7rem;
+  width: 26px;
+  height: 26px;
   border: none;
-  border-radius: 5px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   font-size: 0.95rem;
   line-height: 1;
   padding: 0;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 .sidebar-btn-icon:hover {
   background: var(--btn-hover-bg);
@@ -83,7 +100,7 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding: 0.25rem 0;
+  padding: 0.3rem 0 0.45rem;
 }
 
 /* 文件树使用固定行高窗口化渲染，DOM 数量只随视口高度变化 */
@@ -127,27 +144,33 @@
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  width: calc(100% - 8px);
+  gap: 0.45rem;
+  width: calc(100% - 12px);
   border: none;
   background: transparent;
   color: var(--text);
   font-size: 0.82rem;
-  padding: 0.24rem 0.5rem;
-  margin: 0 4px;
+  font-weight: 400;
+  padding: 0.24rem 0.6rem;
+  margin: 0 6px;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-md);
+  /* 选中态统一为胶囊语言（虚拟行高仍为 28px，不影响窗口化渲染） */
+  border-radius: 999px;
   transition:
-    background-color 0.1s var(--ease),
-    color 0.1s var(--ease);
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 .tree-row:hover {
   background: var(--row-hover-bg);
 }
 .tree-row-dir {
   font-weight: 500;
+}
+/* 深色：目录行也用常规字重（仅选中项加粗），正文与侧栏整体更轻盈 */
+[data-theme="dark"] .tree-row-dir {
+  font-weight: 400;
 }
 .tree-row-file {
   cursor: pointer;
@@ -178,14 +201,54 @@
 .tree-row-error:hover {
   background: var(--shell-danger-subtle);
 }
-/* 活跃文件：Subtle Pill 胶囊选中态，柔和圆角与 accent 背景 */
-.tree-row-active {
-  background: var(--row-active-bg);
-  color: var(--accent);
-  font-weight: 500;
+/* 活跃文件：实心青瓷胶囊（浅色 6.1:1 / 深色 9.0:1），与标签页/大纲的胶囊选中态呼应 */
+.tree-row-active,
+.tree-row-active:hover {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
 }
 .tree-row-active .tree-icon {
-  color: var(--accent);
+  color: var(--accent-fg);
+}
+/* 选中行上的"已打开"圆点反色，避免与胶囊底色融在一起 */
+.tree-row-active .tree-open-dot {
+  background: var(--accent-fg);
+  opacity: 0.8;
+}
+
+/* 浅色：「最近打开 / 书签」的当前项降为浅青底 + 青字 + 左侧竖线，
+   同屏仅文件树保留一块实心深青胶囊，避免多块大色块抢视线 */
+.recent-list .tree-row-active,
+.recent-list .tree-row-active:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+  font-weight: 550;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.recent-list .tree-row-active .tree-icon {
+  color: var(--accent-hover);
+}
+
+/* 深色：文件树 / 最近打开统一浅青底 + 青字 + 左侧竖线，不用高亮实心块
+   （全屏同时最多一处较强填充，留给顶栏的源码模式开关等单个控件） */
+[data-theme="dark"] .tree-row-active,
+[data-theme="dark"] .tree-row-active:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+[data-theme="dark"] .tree-row-active .tree-icon {
+  color: var(--accent-hover);
+}
+[data-theme="dark"] .recent-list .tree-row-active,
+[data-theme="dark"] .recent-list .tree-row-active:hover {
+  font-weight: 550;
+}
+[data-theme="dark"] .tree-row-active .tree-open-dot {
+  background: var(--accent);
+  opacity: 1;
 }
 
 .tree-icon {
@@ -269,30 +332,31 @@
   min-height: 26px;
   max-height: 35%;
   overflow-y: auto;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.3rem;
-  margin-bottom: 0.3rem;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 0.35rem;
+  margin-bottom: 0.35rem;
 }
 
 .recent-header {
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  width: calc(100% - 8px);
-  margin: 0 4px;
+  gap: 0.4rem;
+  width: calc(100% - 12px);
+  margin: 0 6px;
   border: none;
   background: transparent;
+  /* hover 行底（--row-hover-bg over --sidebar-bg）上 --text-faint 不达 AA，保留 --text-muted */
   color: var(--text-muted);
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   font-weight: 700;
-  padding: 0.3rem 0.5rem 0.25rem;
+  padding: 0.35rem 0.6rem 0.25rem;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  border-radius: var(--radius-md);
-  transition: background-color 0.1s var(--ease);
+  letter-spacing: 0.1em;
+  border-radius: 8px;
+  transition: background-color 0.12s var(--ease);
 }
 .recent-header:hover {
   background: var(--row-hover-bg);
@@ -314,23 +378,23 @@
   flex: 1;
   min-width: 0;
   border: 1px solid var(--accent);
-  border-radius: var(--radius-sm);
+  border-radius: 7px;
   background: var(--editor-bg);
   color: var(--text);
   font-size: 0.82rem;
   font-family: inherit;
-  padding: 0.14rem 0.35rem;
+  padding: 0.16rem 0.4rem;
   outline: none;
-  box-shadow: 0 0 0 2px var(--accent-subtle);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 .tree-row-rename,
 .tree-row-new {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  padding: 0.22rem 0.5rem;
-  margin: 0 4px;
-  width: calc(100% - 8px);
+  padding: 0.22rem 0.6rem;
+  margin: 0 6px;
+  width: calc(100% - 12px);
 }
 
 /* 文件树右键菜单 */
@@ -341,14 +405,14 @@
 }
 .tree-context-menu {
   position: fixed;
-  min-width: 156px;
+  min-width: 168px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  padding: 5px;
+  padding: 6px;
   z-index: 201;
-  animation: menu-in 0.12s var(--ease);
+  animation: menu-in 0.16s var(--ease);
 }
 .tree-context-item {
   display: block;
@@ -356,13 +420,15 @@
   border: none;
   background: transparent;
   color: var(--text);
-  font-size: 0.8rem;
-  padding: 0.4rem 0.6rem;
+  font-size: 0.81rem;
+  padding: 0.46rem 0.65rem;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-md);
-  transition: none;
+  border-radius: calc(var(--radius-md) - 1px);
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 .tree-context-item:hover:not(:disabled) {
   background: var(--accent-subtle);
@@ -382,8 +448,8 @@
 }
 .tree-context-sep {
   height: 1px;
-  background: var(--border);
-  margin: 5px 4px;
+  background: var(--border-subtle);
+  margin: 6px 6px;
 }
 
 /* #223 C5：快照健康状态由行内 var() 收拢为 class + token */
@@ -406,9 +472,11 @@
 /* #223 C5：快照「恢复」按钮行内样式收拢（原行内 font-size/padding/border 含回退值） */
 .snapshot-restore-btn {
   font-size: 11px;
-  padding: 2px 6px;
+  padding: 3px 8px;
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
   cursor: pointer;
 }
 }

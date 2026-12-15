@@ -8,16 +8,21 @@ import type { NodeView, NodeViewConstructor } from "@milkdown/kit/prose/view";
 import type { Node } from "@milkdown/kit/prose/model";
 import type { EditorView as PMView } from "@milkdown/kit/prose/view";
 import { NodeSelection } from "@milkdown/kit/prose/state";
+import { Compartment } from "@codemirror/state";
 import { EditorView, lineNumbers, highlightSpecialChars } from "@codemirror/view";
 import {
-  defaultHighlightStyle,
   syntaxHighlighting,
   StreamLanguage,
   LanguageSupport,
 } from "@codemirror/language";
 import { yaml as yamlLegacy } from "@codemirror/legacy-modes/mode/yaml";
 import remarkFrontmatter from "remark-frontmatter";
-import { MONO_FONT_FAMILY } from "../../lib/codemirror-shared";
+import {
+  cmAppearanceTheme,
+  inkSyntaxHighlightStyle,
+  MONO_FONT_FAMILY,
+} from "../../lib/codemirror-shared";
+import { THEME_CHANGED_EVENT } from "../../theme/session";
 
 // 提前实例化 YAML 语言支持，避免每个 frontmatter 节点重复创建
 const yamlSupport = new LanguageSupport(StreamLanguage.define(yamlLegacy));
@@ -108,6 +113,13 @@ const cmTheme = EditorView.theme({
 });
 
 /**
+ * frontmatter 的 dark facet（选区/面板等基础外观由 cmAppearanceTheme 的 --cm-* token 承担）。
+ * facet 决定 baseTheme 的 `&light/&dark` 规则（caretColor、specialChar 等），
+ * 必须在 NodeView 生命周期内随主题切换重配，不能只在创建时判定一次。
+ */
+const cmDarkFacet = EditorView.theme({}, { dark: true });
+
+/**
  * frontmatter 节点视图：内嵌 CodeMirror 编辑 YAML，编辑同步回 ProseMirror。
  * atom 节点，结构上不会被拆散到段落里。
  */
@@ -128,14 +140,19 @@ function createFrontmatterView(): NodeViewConstructor {
     dom.appendChild(cmHost);
 
     let updating = false;
+    const darkFacetComp = new Compartment();
+    const isDarkTheme = () => document.documentElement.getAttribute("data-theme") === "dark";
+    const darkFacetExt = () => (isDarkTheme() ? cmDarkFacet : []);
     const cm = new EditorView({
       doc: (node.attrs.value as string) ?? "",
       extensions: [
         lineNumbers(),
         highlightSpecialChars(),
-        syntaxHighlighting(defaultHighlightStyle),
+        syntaxHighlighting(inkSyntaxHighlightStyle),
+        cmAppearanceTheme,
         yamlSupport,
         cmTheme,
+        darkFacetComp.of(darkFacetExt()),
         EditorView.updateListener.of((u) => {
           if (updating || !u.docChanged) return;
           const pos = getPos();
@@ -169,6 +186,12 @@ function createFrontmatterView(): NodeViewConstructor {
     };
     dom.addEventListener("mousedown", onMouseDown, true);
 
+    // 主题切换（含跨窗口同步）由 session.applyTheme 的统一广播点通知；data-theme 已先写入
+    const onThemeChanged = () => {
+      cm.dispatch({ effects: darkFacetComp.reconfigure(darkFacetExt()) });
+    };
+    window.addEventListener(THEME_CHANGED_EVENT, onThemeChanged);
+
     return {
       dom,
       ignoreMutation: () => true,
@@ -194,6 +217,7 @@ function createFrontmatterView(): NodeViewConstructor {
         return true;
       },
       destroy: () => {
+        window.removeEventListener(THEME_CHANGED_EVENT, onThemeChanged);
         dom.removeEventListener("mousedown", onMouseDown, true);
         cm.destroy();
       },

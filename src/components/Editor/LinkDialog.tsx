@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@milkdown/kit/core";
 import { editorViewCtx } from "@milkdown/kit/core";
+import { IconX } from "../icons";
 import "./LinkDialog.css";
 
 export interface LinkDialogProps {
@@ -92,9 +93,10 @@ export function LinkDialog({ getEditor, onClose }: LinkDialogProps) {
             type="button"
             className="link-dialog-close"
             onClick={onClose}
+            title="关闭"
             aria-label="关闭"
           >
-            ×
+            <IconX size={15} />
           </button>
         </div>
 

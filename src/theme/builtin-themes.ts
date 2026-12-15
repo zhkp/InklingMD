@@ -30,7 +30,8 @@ const TECH_CSS = `:root {
   --statusbar-bg: #eef2f7;
   --text: #0f1b2d;
   --text-muted: #47607f;
-  --text-faint: #7d93ad;
+  /* 辅助文字在书桌底 / hover 底 / 强调浅底上均 ≥ 4.5:1（见 tests/theme/theme-builtin.test.ts） */
+  --text-faint: #4f6884;
   --border: #c9d6e4;
   --border-strong: #a9bdd3;
   --accent: #0b6bcb;
@@ -58,7 +59,7 @@ const TECH_DARK_CSS = `:root {
   --statusbar-bg: #101823;
   --text: #dce6f2;
   --text-muted: #9db0c7;
-  --text-faint: #6d8098;
+  --text-faint: #93a7c1;
   --border: #2a3646;
   --border-strong: #3a4a5e;
   --accent: #4cc2ff;
@@ -93,7 +94,7 @@ const SEPIA_CSS = `:root {
   --statusbar-bg: #f3ece0;
   --text: #3d3226;
   --text-muted: #6d5c48;
-  --text-faint: #96836b;
+  --text-faint: #735f4b;
   --border: #ddceb6;
   --border-strong: #c8b498;
   --accent: #a2542a;
@@ -122,6 +123,10 @@ const CONTRAST_CSS = `:root {
   --text-faint: #333333;
   --border: ${A11Y_BORDER};
   --border-strong: ${A11Y_BORDER};
+  /* 本 PR 把多处细分隔线改消费 --border-subtle：高对比下必须同样纯黑，否则落回浅色透明线 */
+  --border-subtle: ${A11Y_BORDER};
+  /* 常规主题由底色层次分层；纯白底高对比下恢复标签栏/顶栏分隔 */
+  --shell-chrome-border: ${A11Y_BORDER};
   --accent: #0033cc;
   --accent-hover: #001f7f;
   --accent-subtle: rgba(0, 51, 204, 0.18);

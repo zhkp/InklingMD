@@ -4,7 +4,10 @@
 .tabs-bar {
   flex-shrink: 0;
   background: var(--sidebar-bg);
-  border-bottom: 1px solid var(--border);
+  /* 书桌底色与纸页标题栏的颜色差本身即分层，不再额外画分隔线；
+     高对比主题靠 --shell-chrome-border 恢复 1px 分界（常规主题该 token 为 transparent） */
+  border-bottom: none;
+  box-shadow: inset 0 -1px 0 var(--shell-chrome-border);
   /* 隐藏横向滚动条（避免占用垂直高度破坏边界对齐），滚轮滚动见 TabsBar.tsx */
   overflow-x: auto;
   overflow-y: hidden;
@@ -16,78 +19,65 @@
 
 .tabs-list {
   display: flex;
-  /* 39px 内容 + 1px border-bottom = 40px，与侧边栏/大纲头部底边对齐 */
-  height: 39px;
-  align-items: stretch;
-  /* 左侧不留 padding，首个 tab 紧贴侧边栏边界 */
-  padding: 0 4px 0 0;
+  align-items: center;
+  gap: 4px;
+  /* 36px 与侧边栏/大纲头部同高（压缩后的顶部 chrome 基线） */
+  height: 36px;
+  padding: 0 8px;
 }
 
+/* 标签 = 胶囊：未选中透明，hover 淡底，选中浮起为纸色药丸 */
 .tab {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px 0 12px;
+  height: 26px;
   min-width: 0;
-  max-width: 180px;
-  margin-top: 4px;
+  max-width: 184px;
+  padding: 0 8px 0 11px;
   border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: 999px;
   background: transparent;
+  /* 未选中 tab：--text-muted 提升后对书桌底 6.3:1（light）/ 9.0:1（dark） */
   color: var(--text-muted);
   cursor: pointer;
   font-size: 0.78rem;
+  letter-spacing: 0.004em;
   user-select: none;
   position: relative;
   flex-shrink: 0;
   transition:
-    background-color 0.12s var(--ease),
-    color 0.12s var(--ease);
+    background-color 0.14s var(--ease),
+    color 0.14s var(--ease),
+    border-color 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
 }
 .tab-disambiguated {
   max-width: 320px;
 }
 .tab:hover {
   background: var(--row-hover-bg);
+  color: var(--text);
 }
 /* #188：tab 可被键盘聚焦（role=tab + tabIndex），给出可见焦点环 */
 .tab:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  outline-offset: 1px;
+  border-radius: 999px;
 }
-/* 活跃 tab：上浮卡片样式，与编辑区背景融为一体 */
-.tab-active {
+/* 选中态胶囊：浮在书桌上的纸色药丸 */
+.tab-active,
+.tab-active:hover {
   background: var(--editor-bg);
   color: var(--text);
   border-color: var(--border);
-  position: relative;
+  box-shadow: var(--shadow-sm);
 }
-/* 活跃 tab 底部遮住 tabs-bar 的分隔线，形成"连通"效果 */
-.tab-active::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: var(--editor-bg);
-  z-index: 1;
-}
-/* 活跃 tab 顶部强调条 */
-.tab-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--accent);
+.tab-active .tab-name {
+  font-weight: 550;
 }
 
-/* 拖拽悬停时的视觉反馈：左侧蓝色竖线 */
+/* 拖拽悬停时的视觉反馈：左侧青瓷色竖线 */
 .tab-drag-over {
   box-shadow: -2px 0 0 0 var(--accent);
 }
@@ -107,6 +97,7 @@
   max-width: 160px;
 }
 .tab-description {
+  /* hover 行底（--row-hover-bg over --sidebar-bg）上 --text-faint 仅 4.33:1，保留 --text-muted（5.8:1+） */
   color: var(--text-muted);
   flex: 1 1 auto;
   min-width: 36px;
@@ -115,10 +106,14 @@
   white-space: nowrap;
 }
 
-/* 未保存圆点：accent 色呼吸感 */
+/* 未保存标记：线性圆点 SVG（不再用文字符号 ●） */
 .tab-dirty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
   color: var(--accent);
-  font-size: 0.6rem;
   flex-shrink: 0;
   line-height: 1;
 }
@@ -129,7 +124,7 @@
   opacity: 0.75;
 }
 
-/* 关闭按钮：默认隐藏，hover tab 时显现（现代编辑器惯例） */
+/* 关闭按钮：默认隐藏，hover/focus tab 时显现（现代编辑器惯例） */
 .tab-close {
   border: none;
   background: transparent;
@@ -137,7 +132,7 @@
   cursor: pointer;
   font-size: 0.7rem;
   padding: 2px;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   line-height: 1;
   flex-shrink: 0;
   display: flex;
@@ -159,7 +154,7 @@
 }
 /* 有未保存标记时不隐藏关闭按钮（防止误关未保存文件） */
 .tab-close:hover {
-  background: var(--row-hover-bg);
+  background: var(--btn-hover-bg);
   color: var(--text);
 }
 }

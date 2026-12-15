@@ -40,7 +40,7 @@ describe("Issue #95: Slash menu query range, filtering, and execution", () => {
     const cmd: SlashCommand = {
       label: "标题 1",
       keywords: "heading h1 标题",
-      icon: "H",
+      icon: "heading1",
       run: () => {},
     };
 

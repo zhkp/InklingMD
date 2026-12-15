@@ -112,13 +112,18 @@ async function scrollThenSwitchMidFlight(
       const viewTop = r.top + 8;
       // 按文档顺序取第一个跨越视口顶线的块（bottom > viewTop 且 top 最靠前）。
       // 不依赖 elementFromPoint 取点：padding/margin 区域命中不稳定。
+      // 跳过块拖拽手柄等 ProseMirror widget（"⋮⋮" 不是正文块，排版行高一变就可能排到最前）。
       const children = Array.from(
         scroller!.querySelectorAll(".ProseMirror > *"),
-      );
+      ).filter((b) => !b.classList.contains("ProseMirror-widget"));
       for (const b of children) {
         const br = b.getBoundingClientRect();
         if (br.bottom > viewTop) {
-          return (b.textContent ?? "")
+          // 代码块工具栏的 <select> 把全部语言选项拼在 textContent 最前面（无编号），
+          // 先剔除再取前 120 字，避免恰好停在代码块时截不到锚点编号。
+          const clone = b.cloneNode(true) as HTMLElement;
+          clone.querySelectorAll("select").forEach((s) => s.remove());
+          return (clone.textContent ?? "")
             .replace(/\s+/g, " ")
             .trim()
             .slice(0, 120);

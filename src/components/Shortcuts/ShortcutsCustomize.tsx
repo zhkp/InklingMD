@@ -12,7 +12,7 @@ import {
   type ShortcutId,
 } from "../../store/shortcuts";
 import { getSourceModeConflictBindings } from "../../lib/codemirror-shared";
-import { IconX } from "../icons";
+import { IconRotateCcw, IconX } from "../icons";
 import "./ShortcutsCustomize.css";
 
 // 源码模式 CM 内建键位占用的组合（模块级只算一次）
@@ -122,8 +122,9 @@ export function ShortcutsCustomize({ onClose }: { onClose: () => void }) {
                         setError(null);
                       }}
                       title="恢复默认"
+                      aria-label="恢复默认"
                     >
-                      ↺
+                      <IconRotateCcw size={14} />
                     </button>
                   )}
                 </div>

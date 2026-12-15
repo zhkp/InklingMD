@@ -15,24 +15,24 @@
 .link-dialog-modal {
   background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  width: 420px;
+  border-radius: var(--radius-lg);
+  width: 440px;
   max-width: 90vw;
   box-shadow: var(--shell-dialog-shadow);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: linkDialogFadeIn 0.15s ease-out;
+  animation: linkDialogFadeIn 0.18s var(--ease);
 }
 
 @keyframes linkDialogFadeIn {
   from {
     opacity: 0;
-    transform: scale(0.96);
+    transform: translateY(8px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -40,26 +40,37 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
+  gap: 0.75rem;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .link-dialog-header h3 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-family: var(--display-font);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.005em;
   color: var(--text);
 }
 
 .link-dialog-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
   background: transparent;
   border: none;
-  font-size: 18px;
   line-height: 1;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
+  padding: 0;
+  border-radius: 999px;
+  flex-shrink: 0;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
 }
 
 .link-dialog-close:hover {
@@ -68,32 +79,36 @@
 }
 
 .link-dialog-form {
-  padding: 16px 18px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 15px;
 }
 
 .link-dialog-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .link-dialog-field label {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 0.78rem;
+  font-weight: 550;
   color: var(--text-muted);
 }
 
 .link-dialog-field input {
-  padding: 8px 10px;
-  font-size: 13px;
+  padding: 9px 12px;
+  font-size: 0.84rem;
+  font-family: inherit;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--editor-bg);
   color: var(--text);
   outline: none;
+  transition:
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
 }
 
 .link-dialog-field input:focus {
@@ -109,12 +124,16 @@
 }
 
 .link-dialog-btn {
-  padding: 6px 14px;
-  font-size: 13px;
-  border-radius: 6px;
+  padding: 7px 16px;
+  font-size: 0.82rem;
+  font-family: inherit;
+  border-radius: calc(var(--radius-md) - 1px);
   cursor: pointer;
-  font-weight: 500;
-  transition: all 0.15s ease;
+  font-weight: 550;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
 }
 
 .link-dialog-btn-cancel {
@@ -124,7 +143,8 @@
 }
 
 .link-dialog-btn-cancel:hover {
-  background: var(--bg-hover);
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
 }
 
 .link-dialog-btn-confirm {
@@ -134,7 +154,7 @@
 }
 
 .link-dialog-btn-confirm:hover:not(:disabled) {
-  opacity: 0.9;
+  background: var(--accent-hover);
 }
 
 .link-dialog-btn-confirm:disabled {

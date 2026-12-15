@@ -10,13 +10,13 @@
   align-items: center;
   justify-content: center;
   z-index: 120;
-  animation: backdrop-in 0.15s var(--ease);
+  animation: backdrop-in 0.16s var(--ease);
 }
 
 .sc-modal {
-  width: 500px;
+  width: 520px;
   max-width: 92vw;
-  max-height: 80vh;
+  max-height: 82vh;
   display: flex;
   flex-direction: column;
   background: var(--bg-elevated);
@@ -24,21 +24,23 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  animation: modal-in 0.18s var(--ease);
+  animation: modal-in 0.2s var(--ease);
 }
 
 .sc-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.75rem 1.1rem;
-  border-bottom: 1px solid var(--border);
+  gap: 0.75rem;
+  padding: 0.95rem 1.25rem;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .sc-title {
-  font-size: 0.95rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-family: var(--display-font);
+  font-size: 1.18rem;
+  font-weight: 700;
+  letter-spacing: 0.005em;
   color: var(--text);
 }
 
@@ -46,16 +48,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border: none;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 0.9rem;
+  font-size: 0.8rem;
   padding: 0;
-  border-radius: var(--radius-md);
+  border-radius: 999px;
   line-height: 1;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
 }
 .sc-close:hover {
   background: var(--row-hover-bg);
@@ -65,7 +70,7 @@
 .sc-body {
   flex: 1;
   overflow: auto;
-  padding: 0.4rem 1.1rem 0.7rem;
+  padding: 0.4rem 1.25rem 0.85rem;
 }
 
 .sc-row {
@@ -73,8 +78,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.6rem 0;
-  border-bottom: 1px solid var(--border);
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .sc-row:last-child {
   border-bottom: none;
@@ -93,13 +98,13 @@
 }
 
 .sc-tag {
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   color: var(--text-muted);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 0 0.3rem;
-  line-height: 1.5;
+  border-radius: 999px;
+  padding: 0 0.4rem;
+  line-height: 1.6;
 }
 
 .sc-actions {
@@ -111,16 +116,19 @@
 
 .sc-binding {
   font-family: var(--mono-font);
-  font-size: 0.78rem;
+  font-size: 0.77rem;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-bottom-width: 2px;
-  border-radius: var(--radius-md);
-  padding: 0.28rem 0.65rem;
+  border-radius: 10px;
+  padding: 0.32rem 0.7rem;
   color: var(--text);
   cursor: pointer;
-  min-width: 6.5rem;
+  min-width: 7rem;
   text-align: center;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
 }
 .sc-binding:hover {
   background: var(--row-hover-bg);
@@ -141,14 +149,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 28px;
+  height: 28px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 0.9rem;
-  padding: 0.22rem 0.5rem;
-  border-radius: var(--radius-md);
+  font-size: 0.85rem;
+  padding: 0;
+  border-radius: 999px;
   line-height: 1;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
 }
 .sc-reset:hover {
   background: var(--row-hover-bg);
@@ -162,8 +176,8 @@
 }
 
 .sc-footer {
-  padding: 0.65rem 1.1rem;
-  border-top: 1px solid var(--border);
+  padding: 0.8rem 1.25rem;
+  border-top: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -171,20 +185,24 @@
 }
 
 .sc-hint {
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   color: var(--text-muted);
 }
 
 .sc-reset-all {
   border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  background: var(--btn-bg);
   color: var(--text);
-  font-size: 0.78rem;
-  padding: 0.34rem 0.8rem;
-  border-radius: var(--radius-md);
+  font-size: 0.79rem;
+  font-weight: 500;
+  padding: 0.4rem 0.9rem;
+  border-radius: 10px;
   cursor: pointer;
   font-family: inherit;
   flex-shrink: 0;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
 }
 .sc-reset-all:hover {
   background: var(--btn-hover-bg);

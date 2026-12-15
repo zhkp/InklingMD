@@ -2,90 +2,99 @@
    存量色值已收敛为语义 token，S9 断言禁止新增散落硬编码色。 */
 @layer base {
 .outline-panel {
-  width: 220px;
+  width: 230px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--border-subtle);
   background: var(--outline-bg);
   height: 100%;
+  min-height: 0;
+  /* 面板自身不滚动：只有内部 .outline-tree 在标题超出时滚动，避免外壳出现多余滚动条 */
+  overflow: hidden;
 }
 
 .outline-header {
   display: flex;
   align-items: center;
-  padding: 0 0.75rem;
-  border-bottom: 1px solid var(--border);
-  height: 40px;
+  padding: 0 0.85rem;
+  border-bottom: 1px solid var(--border-subtle);
+  /* 与标签栏 / 标题栏 / 侧栏头部同高 */
+  height: 36px;
+  flex-shrink: 0;
 }
 
 .outline-title {
-  font-size: 0.78rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--text-muted);
 }
 
 .outline-tree {
   flex: 1;
-  overflow: auto;
-  padding: 0.25rem 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.3rem 0 0.45rem;
 }
 
 .outline-empty {
-  padding: 1rem 0.75rem;
+  padding: 1rem 0.85rem;
   font-size: 0.8rem;
   color: var(--text-muted);
-  line-height: 1.6;
+  line-height: 1.7;
 }
 
 .outline-item {
   display: block;
-  width: calc(100% - 8px);
-  margin: 0 4px;
+  width: calc(100% - 12px);
+  margin: 1px 6px;
   border: none;
   background: transparent;
-  color: var(--text);
-  font-size: 0.82rem;
-  padding: 0.24rem 0.5rem;
+  /* 未选中项：常规字重 + 次要色（对书桌底 6.3:1 / 9.0:1，AA 以上） */
+  color: var(--text-muted);
+  font-size: 0.81rem;
+  font-weight: 400;
+  line-height: 1.45;
+  /* 左右内边距同为 10px；层级缩进由 OutlinePanel.tsx 的 paddingLeft 叠加（每级 +12px） */
+  padding: 0.3rem 10px;
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  border-radius: var(--radius-md);
+  border-radius: 999px;
   overflow: hidden;
   transition:
-    background-color 0.1s var(--ease),
-    color 0.1s var(--ease);
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
 }
 .outline-item:hover {
   background: var(--outline-hover-bg);
 }
-/* 当前标题：accent 淡底 + 左侧指示条，与文件树活跃态统一 */
-.outline-item-active {
-  background: var(--outline-active-bg);
+/* 当前标题：浅青底 + 青字 + 左侧 2px 竖线 + 加粗（不再是实心大色块） */
+.outline-item-active,
+.outline-item-active:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+  font-weight: 650;
   box-shadow: inset 2px 0 0 var(--accent);
-  color: var(--accent);
-  font-weight: 500;
 }
 
-/* 按层级缩进字号递减，体现层级关系 */
+/* 层级用字号区分（字重统一：未选中常规、选中加粗） */
 .outline-h1 {
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-size: 0.87rem;
 }
 .outline-h2 {
-  font-size: 0.82rem;
-  font-weight: 500;
+  font-size: 0.83rem;
 }
 .outline-h3 {
-  font-size: 0.8rem;
+  font-size: 0.81rem;
 }
 .outline-h4,
 .outline-h5,
 .outline-h6 {
   font-size: 0.78rem;
-  color: var(--text-muted);
 }
 
 .outline-item-text {
