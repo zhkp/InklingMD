@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8");
+// 统一换行：Windows CI checkout 可能是 CRLF，样式断言不依赖行尾
+const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), "utf8").replace(/\r\n/g, "\n");
 const resizerCss = read("src/components/Layout/PanelResizer.css");
 const sidebarCss = read("src/components/Sidebar/Sidebar.css");
 const outlineCss = read("src/components/Outline/OutlinePanel.css");
