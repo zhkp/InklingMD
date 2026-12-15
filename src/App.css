@@ -77,7 +77,7 @@
   --editor-bg: #fbf8f2;
   --success: #35763b;
   /* 告警/危险文字在书桌底、hover 底与危险浅底上均 ≥ 4.5:1（见 tests/styles/theme-contrast.test.ts） */
-  --danger: #ad3a2a;
+  --danger: #a83626;
   --warning: #7f5607;
   /* 语法高亮色板（浅色代码底）：暖纸页上的墨色/青瓷/赭石/橄榄，无纯饱和蓝 */
   --syntax-keyword: #a4502b;
@@ -176,7 +176,8 @@
   --cm-panel-bg: #f1ece2;
   --cm-panel-fg: #1f2421;
   --cm-panel-border: #d9cfbe;
-  --cm-search-match-bg: rgba(232, 178, 60, 0.45);
+  /* 非选中命中：透明度压到 0.18，使任意 --syntax-* 前景色叠在命中底上仍 ≥4.5:1 */
+  --cm-search-match-bg: rgba(232, 178, 60, 0.18);
   --cm-search-match-selected-bg: #b45309;
   --cm-search-match-selected-fg: #ffffff;
   --cm-active-line-bg: rgba(40, 34, 24, 0.045);
@@ -969,7 +970,7 @@ button.save-indicator:focus-visible {
   --cm-panel-bg: #191c18;
   --cm-panel-fg: #ded8cc;
   --cm-panel-border: #2f342e;
-  --cm-search-match-bg: rgba(230, 192, 122, 0.35);
+  --cm-search-match-bg: rgba(230, 192, 122, 0.08);
   --cm-search-match-selected-bg: #e6c07a;
   --cm-search-match-selected-fg: #1f211d;
   --cm-active-line-bg: rgba(222, 216, 204, 0.06);
@@ -1002,7 +1003,7 @@ button.save-indicator:focus-visible {
   --cm-panel-bg: #f0eade;
   --cm-panel-fg: #232822;
   --cm-panel-border: #ddd4c4;
-  --cm-search-match-bg: rgba(232, 178, 60, 0.5);
+  --cm-search-match-bg: rgba(232, 178, 60, 0.14);
   --cm-search-match-selected-bg: #b45309;
   --cm-search-match-selected-fg: #ffffff;
   --cm-active-line-bg: rgba(40, 34, 24, 0.05);
@@ -1681,7 +1682,7 @@ button.save-indicator:focus-visible {
   --cm-panel-bg: #181f1c;
   --cm-panel-fg: #d8d4c9;
   --cm-panel-border: #2b3531;
-  --cm-search-match-bg: rgba(232, 178, 60, 0.32);
+  --cm-search-match-bg: rgba(232, 178, 60, 0.13);
   --cm-search-match-selected-bg: #f0b24a;
   --cm-search-match-selected-fg: #201607;
   --cm-active-line-bg: rgba(234, 229, 217, 0.055);

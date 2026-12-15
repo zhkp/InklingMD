@@ -442,4 +442,161 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
     for (const c of propColors) expect(c, "属性名应使用 --syntax-property").toBe(r!.property);
     expect(r!.number, "墨夜色板中 --syntax-number 不应等于 --syntax-type").not.toBe(r!.type);
   });
+
+  // #472 第二轮评审阻塞项 1：frontmatter 的 dark facet 必须随主题实时切换（不重开文件）
+  test("S17j frontmatter：主题实时切换更新 dark facet，切回浅色无残留", async ({ page }) => {
+    await openFile(page, "frontmatter-demo.md");
+    await expect(page.locator(".frontmatter-cm .cm-editor")).toBeVisible({ timeout: 10_000 });
+    await waitNodes(page, ".frontmatter-block", [".cm-editor", ".cm-content", ".cm-gutters"]);
+
+    const read = () =>
+      page.evaluate(() => {
+        const block = document.querySelector(".frontmatter-block") as HTMLElement | null;
+        const editor = block?.querySelector(".cm-editor") as HTMLElement | null;
+        const content = block?.querySelector(".cm-content") as HTMLElement | null;
+        if (!block || !editor || !content) return null;
+        const probe = document.createElement("span");
+        probe.style.backgroundColor = "var(--bg-subtle)";
+        block.appendChild(probe);
+        const backdrop = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return {
+          theme: document.documentElement.getAttribute("data-theme"),
+          caret: getComputedStyle(content).caretColor,
+          color: getComputedStyle(content).color,
+          backdrop,
+          // 去掉焦点态类，只比较 baseTheme/dark facet 带来的类差异
+          editorClass: editor.className
+            .split(/\s+/)
+            .filter((c) => c && c !== "cm-focused")
+            .sort()
+            .join(" "),
+        };
+      });
+
+    const light = await read();
+    expect(light, "frontmatter CM 宿主未挂载").not.toBeNull();
+    expect(light!.theme).toBe("light");
+    expect(light!.caret, "浅色下 frontmatter 光标应为黑色（CM &light 规则）").toBe("rgb(0, 0, 0)");
+    const lightRatio = contrastRatio(light!.color, light!.backdrop, light!.backdrop);
+    expect(lightRatio, `浅色 frontmatter 文字对比度 ${lightRatio.toFixed(2)}:1 < 4.5`).toBeGreaterThanOrEqual(4.5);
+
+    // 不重开文件，主题菜单切深色
+    await page.locator('.topbar-btn[title="主题"]').click();
+    await page.locator('[data-theme-option="builtin:dark"]').click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect
+      .poll(async () => (await read())?.caret, { timeout: 5_000, message: "等待 frontmatter dark facet 重配" })
+      .toBe("rgb(255, 255, 255)");
+
+    const dark = await read();
+    expect(dark!.caret, "深色下 frontmatter 光标应翻白（dark facet 已重配）").toBe("rgb(255, 255, 255)");
+    expect(dark!.backdrop, "frontmatter 背景应随主题变深").not.toBe(light!.backdrop);
+    expect(dark!.editorClass, "dark facet 应改变 CM baseTheme 类").not.toBe(light!.editorClass);
+    const darkRatio = contrastRatio(dark!.color, dark!.backdrop, dark!.backdrop);
+    expect(darkRatio, `深色 frontmatter 文字对比度 ${darkRatio.toFixed(2)}:1 < 4.5`).toBeGreaterThanOrEqual(4.5);
+
+    // 切回浅色：不能残留 dark facet
+    await page.locator('.topbar-btn[title="主题"]').click();
+    await page.locator('[data-theme-option="builtin:light"]').click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect
+      .poll(async () => (await read())?.caret, { timeout: 5_000, message: "等待 frontmatter dark facet 移除" })
+      .toBe("rgb(0, 0, 0)");
+    const back = await read();
+    expect(back!.caret, "切回浅色后光标应回到黑色").toBe("rgb(0, 0, 0)");
+    expect(back!.editorClass, "切回浅色后不应残留 dark facet 类").toBe(light!.editorClass);
+  });
+
+  // #472 第二轮评审阻塞项 2：非选中搜索命中沿用 --syntax-*，命中底透明度必须让每个语法色都达 AA
+  test("S17i 源码模式非选中搜索命中：浅/深色下命中文字对比度 ≥4.5", async ({ page }) => {
+    await openFile(page, "readme.md");
+    await page.keyboard.press(`${MOD}+Alt+KeyS`);
+    const host = page.getByTestId("source-mode-editor");
+    await expect(host.locator(".cm-editor")).toBeVisible({ timeout: 5_000 });
+    await waitNodes(page, '[data-testid="source-mode-editor"]', [".cm-editor", ".cm-content"]);
+
+    await host.locator(".cm-content").click();
+    await page.keyboard.press(`${MOD}+a`);
+    await page.keyboard.type("# alpha alpha");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("<!-- alpha comment -->");
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(host.locator(".cm-panels")).toBeVisible({ timeout: 5_000 });
+    // CM 搜索面板在 change/keyup 时提交查询：fill 后补一次按键触发 commit
+    // （直接 type 可能因面板自动聚焦的帧时序把字符打进编辑器）
+    const searchInput = host.locator(".cm-textfield").first();
+    await searchInput.fill("alpha");
+    await searchInput.press("End");
+    await expect
+      .poll(() => host.locator(".cm-searchMatch:not(.cm-searchMatch-selected)").count(), {
+        timeout: 10_000,
+        message: "等待非选中搜索命中渲染",
+      })
+      .toBeGreaterThan(0);
+
+    const readMatches = () =>
+      page.evaluate(() => {
+        const hostEl = document.querySelector(
+          '[data-testid="source-mode-editor"]',
+        ) as HTMLElement | null;
+        if (!hostEl) return null;
+        const probe = document.createElement("span");
+        probe.style.backgroundColor = "var(--editor-bg)";
+        hostEl.appendChild(probe);
+        const backdrop = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const marks = [
+          ...hostEl.querySelectorAll(".cm-searchMatch:not(.cm-searchMatch-selected)"),
+        ] as HTMLElement[];
+        const samples: { text: string; color: string; bg: string }[] = [];
+        for (const mark of marks) {
+          const markBg = getComputedStyle(mark).backgroundColor;
+          const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+          let node = walker.nextNode();
+          while (node) {
+            const text = (node.textContent ?? "").trim();
+            const el = node.parentElement;
+            if (text && el) {
+              samples.push({ text, color: getComputedStyle(el).color, bg: markBg });
+            }
+            node = walker.nextNode();
+          }
+        }
+        return { backdrop, samples };
+      });
+
+    const assertMatches = async (label: string) => {
+      const r = await readMatches();
+      expect(r, "源码模式宿主未挂载").not.toBeNull();
+      const samples = r!.samples.filter((s) => s.text.includes("alpha"));
+      expect(samples.length, `${label} 未找到命中文字样本`).toBeGreaterThanOrEqual(2);
+      // 命中文字仍沿用语法色（至少关键字/注释两种），证明不是靠统一前景色绕过
+      expect(new Set(samples.map((s) => s.color)).size, `${label} 应出现多种语法色`).toBeGreaterThanOrEqual(2);
+      for (const s of samples) {
+        const ratio = contrastRatio(s.color, s.bg, r!.backdrop);
+        expect(
+          ratio,
+          `${label} 命中「${s.text}」颜色 ${s.color} on ${s.bg} 对比度 ${ratio.toFixed(2)}:1 < 4.5`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      return samples;
+    };
+
+    const lightSamples = await assertMatches("浅色源码模式");
+    const lightColors = new Set(lightSamples.map((s) => s.color));
+
+    await page.locator('.topbar-btn[title="主题"]').click();
+    await page.locator('[data-theme-option="builtin:dark"]').click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect
+      .poll(async () => {
+        const r = await readMatches();
+        return r ? r.samples.filter((s) => !lightColors.has(s.color)).length : 0;
+      }, { timeout: 5_000, message: "等待命中文字切换到深色语法色板" })
+      .toBeGreaterThan(0);
+
+    await assertMatches("深色源码模式");
+  });
 });

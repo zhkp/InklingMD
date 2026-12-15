@@ -65,6 +65,15 @@ describe("#472 阻塞项 3：改动处 CSS 规则真的换用了达标 token", (
   ])("%s 的 %s 保留 --text-muted（hover/active 底上仍达 AA）", (file, selector) => {
     expect(declOf(file, selector, "color")).toBe("var(--text-muted)");
   });
+
+  it("文件树加载失败行 hover 使用 --danger on --shell-danger-subtle", () => {
+    expect(declOf("src/components/Sidebar/Sidebar.css", ".tree-row-error", "color")).toBe(
+      "var(--danger)",
+    );
+    expect(
+      declOf("src/components/Sidebar/Sidebar.css", ".tree-row-error:hover", "background"),
+    ).toBe("var(--shell-danger-subtle)");
+  });
 });
 
 describe("#472 阻塞项 3：浅色基线对比度矩阵", () => {
@@ -85,6 +94,13 @@ describe("#472 阻塞项 3：浅色基线对比度矩阵", () => {
     expectAA(
       "snapshot-health-warning:hover",
       ratioOn(light, "--warning", "--sidebar-bg", ["--row-hover-bg"]),
+    );
+  });
+
+  it("文件树错误行 hover：--danger on --shell-danger-subtle over --sidebar-bg ≥4.5", () => {
+    expectAA(
+      "tree-row-error:hover",
+      ratioOn(light, "--danger", "--sidebar-bg", ["--shell-danger-subtle"]),
     );
   });
 
@@ -124,6 +140,13 @@ describe("#472 阻塞项 3：深色基线对比度矩阵", () => {
     expectAA(
       "snapshot-health-warning:hover",
       ratioOn(dark, "--warning", "--sidebar-bg", ["--row-hover-bg"]),
+    );
+  });
+
+  it("文件树错误行 hover：--danger on --shell-danger-subtle over --sidebar-bg ≥4.5", () => {
+    expectAA(
+      "tree-row-error:hover",
+      ratioOn(dark, "--danger", "--sidebar-bg", ["--shell-danger-subtle"]),
     );
   });
 
@@ -181,6 +204,39 @@ describe("#472 阻塞项 1：CodeMirror 选区 / 面板 / 搜索命中对比度�
       ),
     );
   });
+
+  // #472 第二轮评审阻塞项 2：非选中 .cm-searchMatch 不设置独立前景色，命中文字沿用 --syntax-*。
+  // 因此命中底透明度必须保证「任意 --syntax-* × 命中底」都 ≥4.5:1，覆盖源码模式与两套代码块色板。
+  const SYNTAX_TOKENS = [
+    "--syntax-keyword",
+    "--syntax-name",
+    "--syntax-function",
+    "--syntax-string",
+    "--syntax-number",
+    "--syntax-comment",
+    "--syntax-operator",
+    "--syntax-type",
+    "--syntax-property",
+    "--syntax-invalid",
+  ];
+  const searchScopes: { name: string; theme: TokenResolver; bgToken: string }[] = [
+    { name: "浅色源码模式", theme: light, bgToken: "--editor-bg" },
+    { name: "深色源码模式", theme: dark, bgToken: "--editor-bg" },
+    { name: "墨夜代码块", theme: codeBlockTokens("oneDark"), bgToken: "--code-block-bg" },
+    { name: "纸页代码块", theme: codeBlockTokens("light"), bgToken: "--code-block-bg" },
+  ];
+  for (const scope of searchScopes) {
+    it.each(SYNTAX_TOKENS)(
+      `${scope.name}：非选中搜索命中 %s on 命中底 ≥4.5`,
+      (token) => {
+        const bg = scope.theme.layeredBg(scope.bgToken, [{ token: "--cm-search-match-bg" }]);
+        expectAA(
+          `${scope.name} ${token} × 搜索命中底`,
+          contrastRatio(scope.theme.get(token), bg),
+        );
+      },
+    );
+  }
 
   it("代码块行号（浅/深）达到 AA（修正 PR 描述的 6.39/6.39 误报）", () => {
     const oneDark = codeBlockTokens("oneDark");
