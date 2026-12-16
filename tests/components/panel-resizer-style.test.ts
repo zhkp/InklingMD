@@ -33,6 +33,15 @@ describe("#473 分隔条与浮层样式契约", () => {
     expect(block(appCss, ".app-main")).toContain("--outline-width: 230px");
   });
 
+  it("焦点环只由键盘模态 class 点亮：指针/程序化回焦不残留 ring", () => {
+    expect(resizerCss).toMatch(
+      /\.panel-resizer \.panel-resizer-hit:focus-visible\s*\{[^}]*box-shadow: none;/,
+    );
+    expect(resizerCss).toMatch(
+      /\.panel-resizer\.panel-resizer--keyboard \.panel-resizer-hit[^{]*\{[^}]*box-shadow: var\(--ring\);/,
+    );
+  });
+
   it("热区 6px 绝对定位不占布局、col-resize、touch-action:none；拖动期间 body resizing 态", () => {
     const hit = block(resizerCss, ".panel-resizer-hit");
     expect(hit).toContain("position: absolute");

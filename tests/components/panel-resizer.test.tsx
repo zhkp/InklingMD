@@ -609,6 +609,110 @@ describe("#473 拖动：rAF 合帧、实时读数、不写存储、pointerup 落
     expect(persisted.outlineWidth).toBe(230);
   });
 
+  it("键盘打开菜单后点击外部（遮罩）：菜单/遮罩关闭、无键盘态与焦点环残留，焦点回到分隔条；随后悬停可正常弹提示", () => {
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+    act(() => hit.focus());
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+
+    fireEvent.keyDown(hit, { key: "ContextMenu" });
+    const menu = container.querySelector<HTMLElement>(".panel-resizer-menu")!;
+    const backdrop = container.querySelector<HTMLElement>(".panel-resizer-menu-backdrop")!;
+    expect(menu).not.toBeNull();
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+
+    // mousedown 不得直接卸载遮罩（否则 mouseup/click 会穿透到下层编辑器）；关闭发生在 click
+    fireEvent.mouseDown(backdrop);
+    expect(container.querySelector(".panel-resizer-menu")).not.toBeNull();
+    fireEvent.click(backdrop);
+    expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+    expect(container.querySelector(".panel-resizer-menu-backdrop")).toBeNull();
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+    expect(document.activeElement).toBe(hit);
+    advance(T.exitMs);
+    expect(pop(container)).toBeNull();
+
+    // 键盘态残留曾卡死 handleHitPointerEnter 的 dwell 条件：现在悬停 700ms 能正常弹首次提示
+    enter(hit);
+    advance(T.dwellMs);
+    expect(pop(container)!.classList.contains("panel-resizer-pop--hint")).toBe(true);
+  });
+
+  it("已处于键盘态时右键打开菜单再点外部关闭：键盘态收敛且焦点不落到编辑器", () => {
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+    act(() => hit.focus());
+    fireEvent.contextMenu(hit, { clientX: 100, clientY: 100 });
+    const backdrop = container.querySelector<HTMLElement>(".panel-resizer-menu-backdrop")!;
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+    expect(container.querySelector(".panel-resizer-menu-backdrop")).toBeNull();
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+    expect(document.activeElement).toBe(hit);
+    advance(T.exitMs);
+    expect(pop(container)).toBeNull();
+  });
+
+  it("菜单打开时 Tab / Shift+Tab 关闭菜单与遮罩并把焦点交还分隔条（键盘模态）", () => {
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+
+    for (const shiftKey of [false, true]) {
+      fireEvent.contextMenu(hit, { clientX: 100, clientY: 100 });
+      const item = container.querySelector<HTMLElement>('[role="menuitem"]')!;
+      expect(document.activeElement).toBe(item);
+      fireEvent.keyDown(item, { key: "Tab", shiftKey });
+      expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+      expect(container.querySelector(".panel-resizer-menu-backdrop")).toBeNull();
+      expect(document.activeElement).toBe(hit);
+      expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+      // 再按一次 Tab 正常离开分隔条（键盘浮层收起、焦点外移）
+      fireEvent.keyDown(hit, { key: "Tab" });
+    }
+  });
+
+  it("菜单打开时焦点程序化移出菜单：关闭菜单并收敛键盘态（不抢回焦点）", () => {
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+    act(() => hit.focus());
+    fireEvent.keyDown(hit, { key: "ContextMenu" });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    act(() => outside.focus());
+    expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("菜单项点击/ Escape 关闭路径：键盘菜单返回键盘模态，指针菜单返回指针模态", () => {
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+
+    // 键盘打开 → Escape → 回到键盘模态
+    act(() => hit.focus());
+    fireEvent.keyDown(hit, { key: "F10", shiftKey: true });
+    const item = container.querySelector<HTMLElement>('[role="menuitem"]')!;
+    fireEvent.keyDown(item, { key: "Escape" });
+    expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+    expect(document.activeElement).toBe(hit);
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+
+    // 指针右键打开 → Escape → 指针模态（无键盘态）
+    fireEvent.contextMenu(hit, { clientX: 120, clientY: 80 });
+    const item2 = container.querySelector<HTMLElement>('[role="menuitem"]')!;
+    fireEvent.keyDown(item2, { key: "Escape" });
+    expect(container.querySelector(".panel-resizer-menu")).toBeNull();
+    expect(document.activeElement).toBe(hit);
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+  });
+
   it("触屏长按 500ms 唤出右键菜单，且不误触发拖动", () => {
     useUI.setState({ sidebarWidth: 288 });
     const { container } = render(<SidebarHarness />);
@@ -686,6 +790,54 @@ describe("#473 复位四入口与宽度过渡", () => {
     expect(document.activeElement).toBe(hit); // 焦点还给分隔条（指针态）
     advance(T.confirmLifetimeMs);
     expect(pop(container)).toBeNull();
+  });
+
+  it("复位按钮聚焦时方向键回到默认宽度：按钮卸载前焦点回到分隔条、无键盘态/焦点环残留，方向键可继续调整", () => {
+    useUI.setState({ sidebarWidth: 268, panelResizeHintSeen: true });
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+    act(() => hit.focus());
+    const btn = pop(container)!.querySelector<HTMLButtonElement>(".panel-resizer-reset")!;
+    act(() => btn.focus());
+    expect(document.activeElement).toBe(btn);
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+
+    fireEvent.keyDown(btn, { key: "ArrowLeft" });
+    expect(hit.getAttribute("aria-valuenow")).toBe("260");
+    expect(document.activeElement).toBe(hit);
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+    advance(T.exitMs);
+    expect(pop(container)).toBeNull();
+    advance(T.keyboardCommitDebounceMs);
+    expect(useUI.getState().sidebarWidth).toBe(260);
+
+    // 方向键仍可继续调整（重新进入键盘模态）
+    fireEvent.keyDown(hit, { key: "ArrowRight" });
+    expect(hit.getAttribute("aria-valuenow")).toBe("268");
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+    expect(pop(container)!.classList.contains("panel-resizer-pop--keyboard")).toBe(true);
+    advance(T.keyboardCommitDebounceMs);
+    expect(useUI.getState().sidebarWidth).toBe(268);
+  });
+
+  it("指针态浮层复位按钮获得焦点后按方向键：不丢焦点，切到键盘模态并继续调宽", () => {
+    useUI.setState({ sidebarWidth: 288 });
+    const { container } = render(<SidebarHarness />);
+    const hit = sep(container);
+    const root = rootOf(container);
+    enter(hit);
+    advance(T.dwellMs); // custom-ready（指针态，button tabindex=-1）
+    const btn = pop(container)!.querySelector<HTMLButtonElement>(".panel-resizer-reset")!;
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
+    act(() => btn.focus());
+    expect(document.activeElement).toBe(btn);
+
+    fireEvent.keyDown(btn, { key: "ArrowRight" });
+    expect(hit.getAttribute("aria-valuenow")).toBe("296");
+    expect(document.activeElement).toBe(hit);
+    expect(root.classList.contains("panel-resizer--keyboard")).toBe(true);
+    expect(pop(container)!.classList.contains("panel-resizer-pop--keyboard")).toBe(true);
   });
 
   it("键盘 Enter 复位：立即落盘，1.2s 回执后因仍聚焦回到键盘提示（默认宽度无复位按钮）", () => {

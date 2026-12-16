@@ -272,6 +272,118 @@ test.describe("#473 左右栏拖拽调宽", () => {
       "270",
     );
   });
+
+  test("R9 键盘打开菜单后点击外部：菜单/遮罩关闭、无键盘态与焦点环残留、焦点不落到编辑器，悬停可正常弹浮层", async ({ page }) => {
+    const hit = hitOf(page, "sidebar");
+    const root = page.locator('.panel-resizer[data-side="sidebar"]');
+    const menu = page.locator(".panel-resizer-menu");
+    const backdrop = page.locator(".panel-resizer-menu-backdrop");
+
+    await hit.focus();
+    await expect(root).toHaveClass(/panel-resizer--keyboard/);
+    await page.keyboard.press("ContextMenu");
+    await expect(menu).toBeVisible();
+    await expect(backdrop).toBeVisible();
+    await expect(menu.getByRole("menuitem").first()).toBeFocused();
+
+    await page.mouse.click(600, 400);
+    await expect(menu).toHaveCount(0);
+    await expect(backdrop).toHaveCount(0);
+    await expect(root).not.toHaveClass(/panel-resizer--keyboard/);
+    await expect
+      .poll(() => hit.evaluate((el) => getComputedStyle(el).boxShadow))
+      .toMatch(/^(none|)$/);
+    const active = await page.evaluate(() => ({
+      isEditor: !!document.activeElement?.closest?.(".ProseMirror"),
+      isSeparator: document.activeElement === document.querySelector('.panel-resizer[data-side="sidebar"] .panel-resizer-hit'),
+    }));
+    expect(active.isEditor).toBe(false);
+    expect(active.isSeparator).toBe(true);
+
+    // 键盘态不再卡死悬停准备：700ms 后首次提示正常弹出
+    const box = (await hit.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 300));
+    await expect(page.locator(".panel-resizer-pop--hint")).toBeVisible({ timeout: 2500 });
+
+    // 同轮覆盖：分隔条已处于键盘态 → 右键打开菜单 → 点击外部关闭
+    await page.mouse.move(900, 500);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await hit.focus();
+    await expect(root).toHaveClass(/panel-resizer--keyboard/);
+    await hit.click({ button: "right" });
+    await expect(menu).toBeVisible();
+    await page.mouse.click(600, 400);
+    await expect(menu).toHaveCount(0);
+    await expect(backdrop).toHaveCount(0);
+    await expect(root).not.toHaveClass(/panel-resizer--keyboard/);
+    await expect
+      .poll(() => hit.evaluate((el) => getComputedStyle(el).boxShadow))
+      .toMatch(/^(none|)$/);
+    await expect
+      .poll(() => page.evaluate(() => !!document.activeElement?.closest?.(".ProseMirror")))
+      .toBe(false);
+  });
+
+  test("R10 复位按钮聚焦时按 ArrowLeft 回到默认宽度：焦点回到分隔条、无键盘态/焦点环，方向键可继续调整", async ({ page }) => {
+    await dragSeparator(page, "sidebar", 8); // 260 → 268
+    await expect.poll(() => sidebarWidth(page)).toBe(268);
+    await page.mouse.move(900, 500);
+    const hit = hitOf(page, "sidebar");
+    const root = page.locator('.panel-resizer[data-side="sidebar"]');
+
+    await hit.focus();
+    await expect(page.locator(".panel-resizer-pop--keyboard")).toBeVisible();
+    await page.keyboard.press("Tab");
+    const resetBtn = page.locator(".panel-resizer-pop--keyboard .panel-resizer-reset");
+    await expect(resetBtn).toBeFocused();
+
+    await page.keyboard.press("ArrowLeft");
+    await expect(hit).toHaveAttribute("aria-valuenow", "260");
+    await expect(hit).toBeFocused();
+    await expect(root).not.toHaveClass(/panel-resizer--keyboard/);
+    await expect
+      .poll(() => hit.evaluate((el) => getComputedStyle(el).boxShadow))
+      .toMatch(/^(none|)$/);
+    await expect(page.locator(".panel-resizer-pop")).toHaveCount(0, { timeout: 1500 });
+    await expect.poll(() => sidebarWidth(page)).toBe(260);
+    await expect
+      .poll(async () => (await storedUI(page)).sidebarWidth, { timeout: 2000 })
+      .toBe(260);
+
+    // 方向键仍可继续调整宽度（重新进入键盘模态）
+    await page.keyboard.press("ArrowRight");
+    await expect(hit).toHaveAttribute("aria-valuenow", "268");
+    await expect(root).toHaveClass(/panel-resizer--keyboard/);
+    await expect(page.locator(".panel-resizer-pop--keyboard")).toBeVisible();
+    await expect
+      .poll(async () => (await storedUI(page)).sidebarWidth, { timeout: 2000 })
+      .toBe(268);
+    await expect.poll(() => sidebarWidth(page)).toBe(268);
+  });
+
+  test("R11 菜单打开时 Tab / Shift+Tab 关闭菜单与遮罩，焦点不落在遮罩后", async ({ page }) => {
+    const hit = hitOf(page, "sidebar");
+    const menu = page.locator(".panel-resizer-menu");
+    const backdrop = page.locator(".panel-resizer-menu-backdrop");
+
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await hit.click({ button: "right" });
+      await expect(menu).toBeVisible();
+      await expect(backdrop).toBeVisible();
+      await expect(menu.getByRole("menuitem").first()).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(menu).toHaveCount(0);
+      await expect(backdrop).toHaveCount(0);
+      await expect(hit).toBeFocused();
+      const notBehind = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        return !!el && !!el.closest(".panel-resizer") && !el.closest(".ProseMirror");
+      });
+      expect(notBehind).toBe(true);
+      // 回到指针可继续操作的状态：移开并重新悬停，避免影响下一轮右键
+      await page.mouse.move(900, 500);
+    }
+  });
 });
 
 test.describe("#473 代码块一键复制", () => {

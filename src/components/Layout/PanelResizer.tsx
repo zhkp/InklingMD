@@ -24,7 +24,7 @@ import { useUI } from "../../store/ui";
 import { PANEL_WIDTH_SPEC, computePanelLayout, type PanelSide } from "../../lib/panel-widths";
 import { useContextMenuClamping } from "../../hooks/useContextMenuClamping";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
-import { IconReset } from "../icons";
+import { IconRotateCcw } from "../icons";
 import "./PanelResizer.css";
 
 /** 浮层状态机计时（单测直接引用，避免两处魔法数字漂移） */
@@ -111,13 +111,15 @@ function panelElementIn(main: HTMLElement | null, side: PanelSide): HTMLElement 
   return null;
 }
 
+type MenuCloseReason = "escape" | "tab" | "outside" | "blur";
+
 interface PanelResizerMenuProps {
   x: number;
   y: number;
   label: string;
   onResetWidth: () => void;
   onResetBoth: () => void;
-  onClose: (refocus: boolean) => void;
+  onClose: (reason: MenuCloseReason) => void;
 }
 
 /** 复用现有右键菜单外观与键盘语义（useContextMenuClamping + useMenuA11y） */
@@ -127,12 +129,22 @@ function PanelResizerMenu({ x, y, label, onResetWidth, onResetBoth, onClose }: P
 
   useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose(false);
+      const target = e.target as Element | null;
+      if (target && ref.current?.contains(target)) return;
+      // 遮罩自己处理关闭（click 阶段 + 阻止默认聚焦），不让 mousedown 直接卸载遮罩造成 click 穿透
+      if (target?.closest?.(".panel-resizer-menu-backdrop")) return;
+      onClose("blur");
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
         e.stopPropagation();
-        onClose(true);
+        onClose("escape");
+      } else if (e.key === "Tab") {
+        // ARIA menu：Tab / Shift+Tab 关闭菜单并把焦点明确交还分隔条，不允许焦点落到遮罩后
+        e.preventDefault();
+        e.stopPropagation();
+        onClose("tab");
       }
     };
     document.addEventListener("mousedown", onDocMouseDown);
@@ -147,9 +159,33 @@ function PanelResizerMenu({ x, y, label, onResetWidth, onResetBoth, onClose }: P
     <>
       <div
         className="panel-resizer-menu-backdrop"
-        onContextMenu={(e) => e.preventDefault()}
+        onMouseDown={(e) => {
+          // 阻止默认聚焦/选中：关闭发生在 click 阶段，避免 mouseup/click 穿透到下层编辑器
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose("outside");
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose("outside");
+        }}
       />
-      <div className="panel-resizer-menu" role="menu" aria-label={`${label}宽度`} ref={ref}>
+      <div
+        className="panel-resizer-menu"
+        role="menu"
+        aria-label={`${label}宽度`}
+        ref={ref}
+        onBlur={(e) => {
+          const next = e.relatedTarget as Node | null;
+          if (next && ref.current?.contains(next)) return;
+          onClose("blur");
+        }}
+      >
         <button
           type="button"
           className="panel-resizer-menu-item"
@@ -588,18 +624,42 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
     }
   };
 
-  const closeMenu = (refocus: boolean) => {
+  const closeMenu = (reason: MenuCloseReason) => {
     const m = menuRef.current;
     if (!m) return;
     setMenuBoth(null);
-    if (refocus) focusSeparator(m.keyboard);
+    // 任何关闭路径都先收敛键盘态与键盘浮层，避免「无焦点却保留 keyboardFocused / 聚焦环」
+    if (keyboardFocusedRef.current) {
+      keyboardFocusedRef.current = false;
+      setKeyboardFocused(false);
+    }
+    flushKeyboardCommit();
+    if (overlayRef.current?.kind === "keyboard") beginLeave();
+    if (reason === "tab") {
+      // Tab / Shift+Tab 出界：焦点明确回到分隔条（键盘模态）
+      focusSeparator(true);
+    } else if (reason === "escape") {
+      focusSeparator(m.keyboard);
+    } else if (reason === "outside") {
+      // 外部点击关闭：焦点回到分隔条但不进入键盘常驻态（指针模态，无焦点环）
+      focusSeparator(false);
+    }
+    // reason === "blur"：焦点已被别处取得 / 程序化移出，不再抢回
   };
 
   const handleMenuReset = (which: "self" | "both") => {
     const m = menuRef.current;
     const viaKeyboard = m?.keyboard ?? false;
     setMenuBoth(null);
-    focusSeparator(viaKeyboard);
+    if (viaKeyboard) {
+      focusSeparator(true);
+    } else {
+      if (keyboardFocusedRef.current) {
+        keyboardFocusedRef.current = false;
+        setKeyboardFocused(false);
+      }
+      focusSeparator(false);
+    }
     performReset(which === "self" ? [side] : ["sidebar", "outline"]);
   };
 
@@ -992,6 +1052,11 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
 
     e.preventDefault();
     e.stopPropagation();
+    if (isResetButton && !keyboardFocusedRef.current) {
+      // 指针态瞬时浮层里的复位按钮（tabindex=-1）被鼠标聚焦后再按键：先切到分隔条再进入键盘模态，
+      // 否则键盘浮层以新 key 重挂载会销毁旧按钮，焦点落到 BODY
+      sepRef.current?.focus({ preventScroll: true });
+    }
     enterKeyboardMode();
     if (isResetKey) {
       performReset([side]);
@@ -1011,7 +1076,14 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
       const delta = side === "sidebar" ? dir * step : -dir * step;
       next = liveWidthRef.current + delta;
     }
-    applyKeyboardWidth(next);
+    const targetWidth = clampToRange(next);
+    applyKeyboardWidth(targetWidth);
+    if (isResetButton && targetWidth === spec.default) {
+      // 宽度回到默认 → 复位按钮即将卸载：先收起键盘浮层并把焦点明确交还分隔条（指针模态，
+      // 不残留 keyboardFocused / 聚焦环；随后再按方向键会重新进入键盘模态继续调整）
+      if (overlayRef.current?.kind === "keyboard") beginLeave();
+      focusSeparator(false);
+    }
   };
 
   // 卸载清理：计时器 / rAF / body 状态；未落盘的键盘调整立即提交
@@ -1063,7 +1135,7 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
       onClick={handleResetButtonClick}
       onPointerDown={handleResetButtonPointerDown}
     >
-      <IconReset size={12} />
+      <IconRotateCcw size={12} />
       <span>恢复默认</span>
     </button>
   );

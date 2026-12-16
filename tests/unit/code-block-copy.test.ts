@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
-import { renderToStaticMarkup } from "react-dom/server";
-import { createElement } from "react";
 
 vi.mock("../../src/store/settings", () => ({
   useSettings: {
@@ -20,7 +18,6 @@ import {
   CodeBlockNodeView,
 } from "../../src/components/Editor/code-block-view";
 import { ICON_GLYPHS } from "../../src/components/icon-data";
-import { IconCheck, IconCopy, IconReset } from "../../src/components/icons";
 import { createSvgIcon } from "../../src/components/icon-dom";
 import { copyPlainText } from "../../src/lib/clipboard";
 import { buildExportSnapshot } from "../../src/lib/exportSnapshot";
@@ -309,19 +306,21 @@ describe("#473 代码块复制：成功 / 失败状态机", () => {
 });
 
 describe("#473 图标与导出快照", () => {
-  it("icon-data 提供 copy / check / reset，React 与命令式 DOM 入口共用同一几何", () => {
-    for (const name of ["copy", "check", "reset"] as const) {
+  it("icon-data 提供 copy / check 几何，命令式 createSvgIcon 按真实几何渲染", () => {
+    for (const name of ["copy", "check"] as const) {
       expect(ICON_GLYPHS[name].length).toBeGreaterThan(0);
       const svg = createSvgIcon(name, 14);
       expect(svg.getAttribute("viewBox")).toBe("0 0 24 24");
       expect(svg.getAttribute("width")).toBe("14");
       expect(svg.children.length).toBe(ICON_GLYPHS[name].length);
+      expect(svg.querySelector("path, rect")).not.toBeNull();
     }
-    const copyHtml = renderToStaticMarkup(createElement(IconCopy, { size: 14 }));
-    expect(copyHtml).toContain('viewBox="0 0 24 24"');
-    expect(copyHtml).toContain('width="14"');
-    expect(renderToStaticMarkup(createElement(IconCheck, { size: 12 }))).toContain('width="12"');
-    expect(renderToStaticMarkup(createElement(IconReset, { size: 12 }))).toContain('width="12"');
+    // 生产路径实际使用 createSvgIcon 渲染按钮图标
+    const { nv, view } = mountNodeView({ text: "icon" });
+    expect(nv.dom.querySelector(".code-block-copy-icon--copy svg")).not.toBeNull();
+    expect(nv.dom.querySelector(".code-block-copy-icon--check svg")).not.toBeNull();
+    nv.destroy();
+    view.destroy();
   });
 
   it("导出快照剥离整个工具栏：产物中无复制按钮残留，代码内容完整", async () => {

@@ -23,9 +23,14 @@
   transition: background-color var(--duration) var(--ease);
 }
 
-/* 键盘聚焦：与 hover 同等强度的聚焦环 + 圆角胶囊，不只靠颜色变化 */
-.panel-resizer-hit:focus-visible,
-.panel-resizer--keyboard .panel-resizer-hit {
+/* 焦点环只由键盘模态 class 控制：指针点击 / 程序化回焦不显示，避免残留焦点环。
+   默认用更高特异性压掉全局 [tabindex]:focus-visible 的 ring，仅在 --keyboard 时点亮 */
+.panel-resizer .panel-resizer-hit:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.panel-resizer.panel-resizer--keyboard .panel-resizer-hit,
+.panel-resizer.panel-resizer--keyboard .panel-resizer-hit:focus-visible {
   outline: none;
   border-radius: 999px;
   box-shadow: var(--ring);

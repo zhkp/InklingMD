@@ -400,18 +400,3 @@ export function IconRotateCcw(props: IconProps) {
 export function IconDot(props: IconProps) {
   return <GlyphIcon glyph="dot" {...props} />;
 }
-
-/** 复制（#473 代码块一键复制） */
-export function IconCopy(props: IconProps) {
-  return <GlyphIcon glyph="copy" {...props} />;
-}
-
-/** 对勾（#473 复制成功态） */
-export function IconCheck(props: IconProps) {
-  return <GlyphIcon glyph="check" {...props} />;
-}
-
-/** 逆时针复位箭头（#473 面板宽度恢复默认） */
-export function IconReset(props: IconProps) {
-  return <GlyphIcon glyph="reset" {...props} />;
-}
