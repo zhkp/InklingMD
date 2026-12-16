@@ -77,9 +77,24 @@ describe("openInNewWindow", () => {
     }
   });
 
-  it("非 Windows 平台派生窗口保留系统原生窗口装饰", async () => {
+  it("Linux 上派生窗口同样使用无边框窗口（不复用 shadow）", async () => {
     const ua = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    );
+    try {
+      const request = openInNewWindow("/docs/a.md");
+      await expect(finishWindowCreation(request, "tauri://created")).resolves.toBe(true);
+      const [, options] = windowCreateMock.mock.calls[0] as [string, Record<string, unknown>];
+      expect(options).toMatchObject({ decorations: false });
+      expect(options).not.toHaveProperty("shadow");
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
+  it("macOS 等非 Windows / Linux 平台派生窗口保留系统原生窗口装饰", async () => {
+    const ua = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
     );
     try {
       const request = openInNewWindow("/docs/a.md");

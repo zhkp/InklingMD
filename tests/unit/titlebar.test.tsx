@@ -1,4 +1,4 @@
-// #476：Windows 沉浸式自绘标题栏的交互与平台门控。
+// #476：Windows / Linux 沉浸式自绘标题栏的交互与平台门控。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -30,6 +30,10 @@ const WINDOWS_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 const LINUX_UA =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAC_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+const ANDROID_UA =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
 const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
 
@@ -61,7 +65,7 @@ afterEach(() => {
   }
 });
 
-describe("#476 Windows 自绘标题栏", () => {
+describe("#476 Windows / Linux 自绘标题栏", () => {
   it("Windows 桌面端渲染整条拖拽区、墨羽品牌标识与三个窗口控制按钮", () => {
     render(<TitleBar />);
     const bar = document.querySelector(".app-titlebar");
@@ -78,16 +82,36 @@ describe("#476 Windows 自绘标题栏", () => {
     expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
   });
 
-  it("非 Windows 平台与浏览器预览不渲染自绘标题栏", () => {
+  it("Linux 桌面端复用同一套自绘标题栏", () => {
     setUserAgent(LINUX_UA);
-    const first = render(<TitleBar />);
-    expect(first.container).toBeEmptyDOMElement();
-    first.unmount();
+    render(<TitleBar />);
+    expect(document.querySelector(".app-titlebar")).not.toBeNull();
+    expect(screen.getByText("InklingMD")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最小化" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最大化" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+  });
 
-    setUserAgent(WINDOWS_UA);
-    h.isTauri = false;
-    const second = render(<TitleBar />);
-    expect(second.container).toBeEmptyDOMElement();
+  it("macOS、Android 与浏览器预览不渲染自绘标题栏", () => {
+    setUserAgent(MAC_UA);
+    const mac = render(<TitleBar />);
+    expect(mac.container).toBeEmptyDOMElement();
+    mac.unmount();
+
+    // Android UA 同时含 Linux，不能被误判为 Linux 桌面端
+    setUserAgent(ANDROID_UA);
+    const android = render(<TitleBar />);
+    expect(android.container).toBeEmptyDOMElement();
+    android.unmount();
+
+    // 浏览器预览：Windows / Linux UA 下 isTauri() 为 false 时均不渲染
+    for (const ua of [WINDOWS_UA, LINUX_UA]) {
+      setUserAgent(ua);
+      h.isTauri = false;
+      const browser = render(<TitleBar />);
+      expect(browser.container).toBeEmptyDOMElement();
+      browser.unmount();
+    }
     expect(h.onResized).not.toHaveBeenCalled();
   });
 

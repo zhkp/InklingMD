@@ -1,12 +1,12 @@
-// Windows 沉浸式自绘标题栏（issue #476）
+// Windows / Linux 沉浸式自绘标题栏（issue #476）
 //
-// 仅 Windows 桌面端（Tauri）启用：主窗口与派生窗口在 Windows 上以无边框窗口创建
-// （见 tauri.windows.conf.json / newWindow.ts），由本组件接管顶部拖拽区与
-// 最小化 / 最大化（还原）/ 关闭按钮。
+// 仅 Windows / Linux 桌面端（Tauri）启用：主窗口与派生窗口在这些平台以无边框窗口创建
+// （见 tauri.windows.conf.json / tauri.linux.conf.json / newWindow.ts），由本组件接管
+// 顶部拖拽区与最小化 / 最大化（还原）/ 关闭按钮。
 //
 // 视觉完全复用现有主题变量：底色与下方侧栏 / 标签栏同源（--sidebar-bg），
 // 羽毛图标取当前主题强调色（--accent），标题沿用文件名标题的衬线展示字。
-// 其他平台保留原生装饰，本组件不渲染。
+// 其他平台（如 macOS）保留原生装饰，本组件不渲染。
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { usesCustomTitlebar } from "../../lib/platform";

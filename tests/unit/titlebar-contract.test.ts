@@ -1,4 +1,4 @@
-// #476：Windows 无边框窗口配置、App 接线与标题栏主题契约（源码/配置锚定）。
+// #476：Windows / Linux 无边框窗口配置、App 接线与标题栏主题契约（源码/配置锚定）。
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -34,30 +34,37 @@ function assertContrast(label: string, tokens: TokenResolver): void {
   expect(closeRatio, `${label} 关闭按钮 hover 对比度 ${closeRatio.toFixed(2)}:1 低于 4.5:1`).toBeGreaterThanOrEqual(4.5);
 }
 
-describe("#476 Windows 沉浸式标题栏契约", () => {
-  it("Windows 平台配置将主窗口切为无边框 + 阴影，其余窗口字段与基线逐项一致", () => {
-    const windowsConfPath = resolve(process.cwd(), "src-tauri/tauri.windows.conf.json");
-    expect(existsSync(windowsConfPath), "缺少 Windows 平台配置").toBe(true);
+describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
+  it("Windows / Linux 平台配置把主窗口切为无边框（Windows 带阴影），其余窗口字段与基线逐项一致", () => {
     const base = JSON.parse(read("src-tauri/tauri.conf.json")) as {
       app: { windows: Array<Record<string, unknown>> };
     };
-    const win = JSON.parse(readFileSync(windowsConfPath, "utf8")) as {
-      app: { windows: Array<Record<string, unknown>> };
-    };
     expect(base.app.windows).toHaveLength(1);
-    expect(win.app.windows).toHaveLength(1);
+    // 基线（非 Windows / Linux）保留原生窗口装饰，由平台文件单独覆写
+    expect(base.app.windows[0].decorations).toBeUndefined();
 
-    const baseWindow = { ...base.app.windows[0] };
-    const winWindow = { ...win.app.windows[0] };
-    // 基线（非 Windows）保留原生窗口装饰，由平台文件单独覆写
-    expect(baseWindow.decorations).toBeUndefined();
-    expect(winWindow.decorations).toBe(false);
-    expect(winWindow.shadow).toBe(true);
-    for (const field of WINDOW_FIELDS_OWNED_BY_TITLEBAR) {
-      delete baseWindow[field];
-      delete winWindow[field];
+    const cases = [
+      { file: "src-tauri/tauri.windows.conf.json", shadow: true },
+      { file: "src-tauri/tauri.linux.conf.json", shadow: undefined },
+    ] as const;
+    for (const { file, shadow } of cases) {
+      const path = resolve(process.cwd(), file);
+      expect(existsSync(path), `缺少平台配置：${file}`).toBe(true);
+      const conf = JSON.parse(readFileSync(path, "utf8")) as {
+        app: { windows: Array<Record<string, unknown>> };
+      };
+      expect(conf.app.windows, `${file} 应只有一个主窗口`).toHaveLength(1);
+
+      const baseWindow = { ...base.app.windows[0] };
+      const platformWindow = { ...conf.app.windows[0] };
+      expect(platformWindow.decorations, `${file} 主窗口必须无边框`).toBe(false);
+      expect(platformWindow.shadow, `${file} shadow 配置`).toBe(shadow);
+      for (const field of WINDOW_FIELDS_OWNED_BY_TITLEBAR) {
+        delete baseWindow[field];
+        delete platformWindow[field];
+      }
+      expect(platformWindow, `${file} 其余窗口字段与基线不一致`).toEqual(baseWindow);
     }
-    expect(winWindow).toEqual(baseWindow);
   });
 
   it("App 的普通壳层与禅模式壳层都渲染 TitleBar（多窗口共用同一入口）", () => {
