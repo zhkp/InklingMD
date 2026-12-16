@@ -454,7 +454,8 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
     dwellTimerRef.current = window.setTimeout(() => {
       dwellTimerRef.current = null;
       if (pointerDownRef.current || draggingRef.current || keyboardFocusedRef.current) return;
-      if (overlayRef.current) return;
+      // 正在退场（160ms）的旧浮层不应吞掉本次准备态
+      if (overlayRef.current && !overlayRef.current.leaving) return;
       const p = propsRef.current;
       const visualWidth = liveWidthRef.current;
       if (p.storedWidth !== spec.default) {
@@ -708,7 +709,7 @@ export function PanelResizer({ side, width, storedWidth, max }: PanelResizerProp
       !pointerDownRef.current &&
       !draggingRef.current &&
       !keyboardFocusedRef.current &&
-      !overlayRef.current &&
+      (!overlayRef.current || overlayRef.current.leaving) &&
       !hoverSuppressedRef.current
     ) {
       startDwell();

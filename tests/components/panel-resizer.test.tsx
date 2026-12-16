@@ -630,12 +630,13 @@ describe("#473 拖动：rAF 合帧、实时读数、不写存储、pointerup 落
     expect(container.querySelector(".panel-resizer-menu-backdrop")).toBeNull();
     expect(root.classList.contains("panel-resizer--keyboard")).toBe(false);
     expect(document.activeElement).toBe(hit);
+
+    // 关键竞态：旧键盘浮层可能仍在 160ms 退场中，此时指针立刻移入热区也必须能进入 dwell，
+    // 否则 overlayRef 非空会吞掉 pointerenter，退场后也不会再触发（Linux 快速路径曾挂掉 R9）
+    enter(hit);
     advance(T.exitMs);
     expect(pop(container)).toBeNull();
-
-    // 键盘态残留曾卡死 handleHitPointerEnter 的 dwell 条件：现在悬停 700ms 能正常弹首次提示
-    enter(hit);
-    advance(T.dwellMs);
+    advance(T.dwellMs - T.exitMs);
     expect(pop(container)!.classList.contains("panel-resizer-pop--hint")).toBe(true);
   });
 
