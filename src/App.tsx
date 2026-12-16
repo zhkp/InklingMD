@@ -16,6 +16,7 @@ import { ConflictDialog } from "./components/FileConflict/ConflictDialog";
 import { ShortcutsCustomize } from "./components/Shortcuts/ShortcutsCustomize";
 import { LinkDialog } from "./components/Editor/LinkDialog";
 import { EditorTopbar } from "./components/Topbar/EditorTopbar";
+import { TitleBar } from "./components/TitleBar/TitleBar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
 import { computePanelLayout } from "./lib/panel-widths";
@@ -266,6 +267,7 @@ function App() {
   if (zenMode && currentFile) {
     return (
       <main className="app-shell zen-mode">
+        <TitleBar />
         <div className="editor-wrap">
           <EditorBody
             currentFile={currentFile}
@@ -292,6 +294,7 @@ function App() {
 
   return (
     <main className="app-shell">
+      <TitleBar />
       <div className="app-main" style={appMainStyle}>
       {sidebarVisible && <Sidebar />}
       {sidebarVisible && (

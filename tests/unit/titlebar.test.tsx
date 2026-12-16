@@ -1,0 +1,137 @@
+// #476：Windows 沉浸式自绘标题栏的交互与平台门控。
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+const h = vi.hoisted(() => ({
+  isTauri: true,
+  resizeHandler: null as null | (() => void),
+  isMaximized: vi.fn(async () => false),
+  minimize: vi.fn(async () => undefined),
+  toggleMaximize: vi.fn(async () => undefined),
+  close: vi.fn(async () => undefined),
+  unlisten: vi.fn(),
+  onResized: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => h.isTauri }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isMaximized: h.isMaximized,
+    minimize: h.minimize,
+    toggleMaximize: h.toggleMaximize,
+    close: h.close,
+    onResized: h.onResized,
+  }),
+}));
+
+import { TitleBar } from "../../src/components/TitleBar/TitleBar";
+
+const WINDOWS_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+const LINUX_UA =
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+
+function setUserAgent(ua: string) {
+  Object.defineProperty(window.navigator, "userAgent", { configurable: true, get: () => ua });
+}
+
+beforeEach(() => {
+  h.isTauri = true;
+  h.isMaximized.mockReset().mockResolvedValue(false);
+  h.minimize.mockReset();
+  h.toggleMaximize.mockReset();
+  h.close.mockReset();
+  h.unlisten.mockReset();
+  h.onResized.mockReset().mockImplementation(async (handler: () => void) => {
+    h.resizeHandler = handler;
+    return h.unlisten;
+  });
+  h.resizeHandler = null;
+  setUserAgent(WINDOWS_UA);
+});
+
+afterEach(() => {
+  cleanup();
+  if (originalUserAgent) {
+    Object.defineProperty(window.navigator, "userAgent", originalUserAgent);
+  } else {
+    delete (window.navigator as unknown as Record<string, unknown>).userAgent;
+  }
+});
+
+describe("#476 Windows 自绘标题栏", () => {
+  it("Windows 桌面端渲染整条拖拽区、墨羽品牌标识与三个窗口控制按钮", () => {
+    render(<TitleBar />);
+    const bar = document.querySelector(".app-titlebar");
+    expect(bar).not.toBeNull();
+    expect(bar).toHaveAttribute("data-tauri-drag-region", "deep");
+    expect(screen.getByText("InklingMD")).toBeInTheDocument();
+    // 品牌标识：墨羽羽毛图标（对辅助技术隐藏）
+    const mark = document.querySelector(".titlebar-mark");
+    expect(mark).not.toBeNull();
+    expect(mark).toHaveAttribute("aria-hidden", "true");
+    expect(mark?.querySelector("svg .titlebar-feather-spine")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "最小化" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "最大化" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "关闭" })).toBeInTheDocument();
+  });
+
+  it("非 Windows 平台与浏览器预览不渲染自绘标题栏", () => {
+    setUserAgent(LINUX_UA);
+    const first = render(<TitleBar />);
+    expect(first.container).toBeEmptyDOMElement();
+    first.unmount();
+
+    setUserAgent(WINDOWS_UA);
+    h.isTauri = false;
+    const second = render(<TitleBar />);
+    expect(second.container).toBeEmptyDOMElement();
+    expect(h.onResized).not.toHaveBeenCalled();
+  });
+
+  it("窗口按钮分别调用最小化 / 最大化切换 / close（走退出保存流程而非直接 destroy）", async () => {
+    render(<TitleBar />);
+    fireEvent.click(screen.getByRole("button", { name: "最小化" }));
+    fireEvent.click(screen.getByRole("button", { name: "最大化" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => {
+      expect(h.minimize).toHaveBeenCalledTimes(1);
+      expect(h.toggleMaximize).toHaveBeenCalledTimes(1);
+      expect(h.close).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("最大化状态由 isMaximized 初始化，随 resize 事件刷新为「还原 / 最大化」，卸载时注销监听", async () => {
+    h.isMaximized.mockResolvedValueOnce(true);
+    const { unmount } = render(<TitleBar />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "还原" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "最大化" })).not.toBeInTheDocument();
+
+    h.isMaximized.mockResolvedValue(false);
+    act(() => {
+      h.resizeHandler?.();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "最大化" })).toBeInTheDocument();
+    });
+    // 监听回调在首次解析后才绑定 unlisten；等它落地再卸载才能验证注销
+    await waitFor(() => expect(h.onResized).toHaveBeenCalledTimes(1));
+    unmount();
+    expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("窗口 API 失败不产生未处理的 rejection，也不打断标题栏渲染", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.isMaximized.mockRejectedValueOnce(new Error("ipc down"));
+    h.onResized.mockRejectedValueOnce(new Error("ipc down"));
+    h.minimize.mockRejectedValueOnce(new Error("minimize failed"));
+    render(<TitleBar />);
+    fireEvent.click(screen.getByRole("button", { name: "最小化" }));
+    await waitFor(() => expect(consoleError).toHaveBeenCalledWith("标题栏窗口操作失败:", expect.any(Error)));
+    expect(screen.getByRole("button", { name: "最大化" })).toBeInTheDocument();
+  });
+});

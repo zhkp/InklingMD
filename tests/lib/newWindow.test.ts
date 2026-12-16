@@ -63,6 +63,35 @@ describe("openInNewWindow", () => {
     });
   });
 
+  it("Windows 上派生窗口使用无边框窗口 + 前端自绘标题栏（shadow 保留边缘缩放）", async () => {
+    const ua = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0.0.0",
+    );
+    try {
+      const request = openInNewWindow("/docs/a.md");
+      await expect(finishWindowCreation(request, "tauri://created")).resolves.toBe(true);
+      const [, options] = windowCreateMock.mock.calls[0];
+      expect(options).toMatchObject({ decorations: false, shadow: true });
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
+  it("非 Windows 平台派生窗口保留系统原生窗口装饰", async () => {
+    const ua = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    );
+    try {
+      const request = openInNewWindow("/docs/a.md");
+      await expect(finishWindowCreation(request, "tauri://created")).resolves.toBe(true);
+      const [, options] = windowCreateMock.mock.calls[0] as [string, Record<string, unknown>];
+      expect(options).not.toHaveProperty("decorations");
+      expect(options).not.toHaveProperty("shadow");
+    } finally {
+      ua.mockRestore();
+    }
+  });
+
   it("uses a different label for successive windows", async () => {
     vi.spyOn(Date, "now").mockReturnValue(42);
     vi.spyOn(Math, "random").mockReturnValueOnce(0.1).mockReturnValueOnce(0.2);

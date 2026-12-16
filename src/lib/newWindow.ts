@@ -4,6 +4,7 @@
 // 浏览器端无多窗口概念，回退到在当前窗口新开一个 tab（openFile）。
 
 import { isTauri } from "@tauri-apps/api/core";
+import { isWindowsPlatform } from "./platform";
 
 /** URL 查询参数键名：新窗口要打开的文件路径 */
 export const NEW_WINDOW_FILE_KEY = "inklingFile";
@@ -48,6 +49,9 @@ export async function openInNewWindow(filePath: string): Promise<boolean> {
       height: 800,
       minWidth: 720,
       minHeight: 480,
+      // #476：Windows 派生窗口与主窗口一致走无边框窗口 + 前端自绘标题栏；
+      // shadow 保留系统阴影与不可见缩放边框（tao 依赖它做边缘缩放）
+      ...(isWindowsPlatform() ? { decorations: false, shadow: true } : {}),
     });
     // Tauri reports native creation asynchronously. The constructor itself
     // returns immediately, so awaiting `new WebviewWindow(...)` cannot detect

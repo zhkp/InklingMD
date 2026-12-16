@@ -104,6 +104,8 @@
     "--shell-switch-bg",
     "--shell-switch-knob-bg",
     "--shell-switch-knob-shadow",
+    "--shell-titlebar-close-hover-bg",
+    "--shell-titlebar-close-hover-fg",
     "--shell-warning-bg",
     "--shell-warning-border",
     "--shell-warning-fg",

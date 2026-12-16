@@ -1,0 +1,145 @@
+// #476：Windows 无边框窗口配置、App 接线与标题栏主题契约（源码/配置锚定）。
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  appThemeTokens,
+  builtinThemeTokens,
+  contrastRatio,
+  cssTokenDeclarations,
+  type TokenResolver,
+} from "../helpers/theme-color";
+import { BUILTIN_SELF_THEMES } from "../../src/theme/builtin-themes";
+
+function read(rel: string): string {
+  return readFileSync(resolve(process.cwd(), rel), "utf8");
+}
+
+const WINDOW_FIELDS_OWNED_BY_TITLEBAR = ["decorations", "shadow"] as const;
+const CLOSE_HOVER_TOKENS = [
+  "--shell-titlebar-close-hover-bg",
+  "--shell-titlebar-close-hover-fg",
+] as const;
+
+function assertContrast(label: string, tokens: TokenResolver): void {
+  const bg = tokens.layeredBg("--sidebar-bg", []);
+  for (const fgToken of ["--text", "--text-muted"] as const) {
+    const ratio = contrastRatio(tokens.get(fgToken), bg);
+    expect(ratio, `${label} 的 ${fgToken} 在 --sidebar-bg 上对比度 ${ratio.toFixed(2)}:1 低于 4.5:1`).toBeGreaterThanOrEqual(4.5);
+  }
+  const closeRatio = contrastRatio(
+    tokens.get("--shell-titlebar-close-hover-fg"),
+    tokens.get("--shell-titlebar-close-hover-bg"),
+  );
+  expect(closeRatio, `${label} 关闭按钮 hover 对比度 ${closeRatio.toFixed(2)}:1 低于 4.5:1`).toBeGreaterThanOrEqual(4.5);
+}
+
+describe("#476 Windows 沉浸式标题栏契约", () => {
+  it("Windows 平台配置将主窗口切为无边框 + 阴影，其余窗口字段与基线逐项一致", () => {
+    const windowsConfPath = resolve(process.cwd(), "src-tauri/tauri.windows.conf.json");
+    expect(existsSync(windowsConfPath), "缺少 Windows 平台配置").toBe(true);
+    const base = JSON.parse(read("src-tauri/tauri.conf.json")) as {
+      app: { windows: Array<Record<string, unknown>> };
+    };
+    const win = JSON.parse(readFileSync(windowsConfPath, "utf8")) as {
+      app: { windows: Array<Record<string, unknown>> };
+    };
+    expect(base.app.windows).toHaveLength(1);
+    expect(win.app.windows).toHaveLength(1);
+
+    const baseWindow = { ...base.app.windows[0] };
+    const winWindow = { ...win.app.windows[0] };
+    // 基线（非 Windows）保留原生窗口装饰，由平台文件单独覆写
+    expect(baseWindow.decorations).toBeUndefined();
+    expect(winWindow.decorations).toBe(false);
+    expect(winWindow.shadow).toBe(true);
+    for (const field of WINDOW_FIELDS_OWNED_BY_TITLEBAR) {
+      delete baseWindow[field];
+      delete winWindow[field];
+    }
+    expect(winWindow).toEqual(baseWindow);
+  });
+
+  it("App 的普通壳层与禅模式壳层都渲染 TitleBar（多窗口共用同一入口）", () => {
+    const app = read("src/App.tsx");
+    expect(app).toContain('import { TitleBar } from "./components/TitleBar/TitleBar"');
+    expect(app.match(/<TitleBar \/>/g) ?? []).toHaveLength(2);
+  });
+
+  it("标题栏样式入口已导入（缺 import 时组件会退化成无样式块）", () => {
+    expect(read("src/components/TitleBar/TitleBar.tsx")).toContain('import "./TitleBar.css"');
+  });
+
+  it("背景直接复用侧栏变量、无渐变、极淡中性分隔线；羽毛取强调色且无底托；标题与文件名标题同源", () => {
+    const css = read("src/components/TitleBar/TitleBar.css");
+    expect(css).toMatch(/\.app-titlebar\s*\{[^}]*height:\s*40px/s);
+    expect(css).toMatch(/\.app-titlebar\s*\{[^}]*background:\s*var\(--sidebar-bg\)/s);
+    expect(css).toMatch(/\.app-titlebar\s*\{[^}]*border-bottom:\s*1px solid var\(--border-subtle\)/s);
+    expect(css).toMatch(/\.app-titlebar\s*\{[^}]*color:\s*var\(--text\)/s);
+    // 去掉此前所有装饰性渐变 / 金色线
+    expect(css).not.toMatch(/gradient\(/i);
+    expect(css).not.toMatch(/--shell-titlebar-(?:bg|fg|line|rim|mark|feather)/);
+
+    // 羽毛 18px、强调色、无圆形底与金边
+    expect(css).toMatch(/\.titlebar-mark\s*\{[^}]*width:\s*18px[^}]*height:\s*18px[^}]*color:\s*var\(--accent\)/s);
+    expect(css).not.toMatch(/\.titlebar-mark\s*\{[^}]*(?:background|border-radius|border:|box-shadow)/s);
+    expect(css).toMatch(/\.titlebar-feather-spine\s*\{[^}]*stroke:\s*var\(--sidebar-bg\)/s);
+    expect(css).toMatch(/\.titlebar-feather-barb\s*\{[^}]*stroke:\s*var\(--sidebar-bg\)/s);
+
+    // 标题与 .topbar-file 同源衬线展示字，14px，取消宽字距
+    const appCss = read("src/App.css");
+    expect(appCss).toMatch(/\.topbar-file\s*\{[^}]*font-family:\s*var\(--display-font\)/s);
+    expect(css).toMatch(/\.titlebar-title\s*\{[^}]*font-family:\s*var\(--display-font\)/s);
+    expect(css).toMatch(/\.titlebar-title\s*\{[^}]*font-size:\s*14px/s);
+    expect(css).toMatch(/\.titlebar-title\s*\{[^}]*letter-spacing:\s*0/s);
+    expect(css).toMatch(/\.titlebar-title\s*\{[^}]*line-height:\s*1\.2/s);
+    expect(css).toMatch(/\.titlebar-title\s*\{[^}]*color:\s*var\(--text\)/s);
+    // 不得用 line-height:1 + overflow:hidden 裁掉小写 g 的下伸部
+    const titleRule = /\.titlebar-title\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(titleRule, "标题行盒过窄且裁剪溢出，会切掉小写 g 的下伸部").not.toMatch(
+      /line-height:\s*1\s*;|overflow:\s*hidden/,
+    );
+
+    // 按钮 120ms 淡入；正常态用次级文字色，关闭悬停为红色；不做失焦变暗
+    expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*transition:[^}]*background-color 120ms/s);
+    expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*color:\s*var\(--text-muted\)/s);
+    expect(css).toMatch(/\.titlebar-btn:hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s);
+    expect(css).toMatch(
+      /\.titlebar-btn-close:hover,\s*\.titlebar-btn-close:active\s*\{[^}]*background:\s*var\(--shell-titlebar-close-hover-bg\)[^}]*color:\s*var\(--shell-titlebar-close-hover-fg\)/s,
+    );
+    expect(css).not.toMatch(/app-titlebar-inactive/);
+    expect(read("src/components/TitleBar/TitleBar.tsx")).not.toContain("onFocusChanged");
+  });
+
+  it("标题栏不新增背景/前景 token，且内置主题不写标题栏专属覆写（由现有主题变量自动适配）", () => {
+    for (const mode of ["light", "dark"] as const) {
+      const tokens = appThemeTokens(mode);
+      for (const token of CLOSE_HOVER_TOKENS) {
+        expect(tokens.raw.has(token), `${mode} 基线缺少 ${token}`).toBe(true);
+      }
+      for (const removed of [
+        "--shell-titlebar-bg",
+        "--shell-titlebar-bg-end",
+        "--shell-titlebar-fg",
+        "--shell-titlebar-line",
+        "--shell-titlebar-mark-bg",
+      ]) {
+        expect(tokens.raw.has(removed), `不应再定义 ${removed}`).toBe(false);
+      }
+    }
+    for (const theme of BUILTIN_SELF_THEMES) {
+      const css = theme.css?.kind === "text" ? theme.css.text : "";
+      const decls = cssTokenDeclarations(css);
+      const titlebarKeys = Object.keys(decls).filter((key) => key.startsWith("--shell-titlebar-"));
+      expect(titlebarKeys, `${theme.id} 不应单独覆写标题栏 token`).toEqual([]);
+    }
+  });
+
+  it("浅色 / 深色基线与全部自研内置主题的标题栏文字、图标与关闭态均达 AA", () => {
+    assertContrast("light 基线", appThemeTokens("light"));
+    assertContrast("dark 基线", appThemeTokens("dark"));
+    for (const theme of BUILTIN_SELF_THEMES) {
+      assertContrast(theme.id, builtinThemeTokens(theme.id));
+    }
+  });
+});
