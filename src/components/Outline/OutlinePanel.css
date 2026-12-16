@@ -2,7 +2,8 @@
    存量色值已收敛为语义 token，S9 断言禁止新增散落硬编码色。 */
 @layer base {
 .outline-panel {
-  width: 230px;
+  /* #473：宽度由 App 按偏好与视口收缩计算后写入 CSS 变量；独立渲染时回退默认 230 */
+  width: var(--outline-width, 230px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;

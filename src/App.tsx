@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, useEffect } from "react";
+import { useCallback, useRef, useState, useEffect, type CSSProperties } from "react";
 import type { Editor } from "@milkdown/kit/core";
 import { editorViewCtx } from "@milkdown/kit/core";
 import { EditorBody } from "./components/Editor/EditorBody";
@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar/Sidebar";
 import { StatusBar } from "./components/StatusBar/StatusBar";
 import { RecoveryNotice } from "./components/Notice/RecoveryNotice";
 import { OutlinePanel } from "./components/Outline/OutlinePanel";
+import { PanelResizer } from "./components/Layout/PanelResizer";
 import { TabsBar } from "./components/Tabs/TabsBar";
 import { SettingsPanel } from "./components/Settings/SettingsPanel";
 import { ShortcutsHelp } from "./components/Shortcuts/ShortcutsHelp";
@@ -17,6 +18,8 @@ import { LinkDialog } from "./components/Editor/LinkDialog";
 import { EditorTopbar } from "./components/Topbar/EditorTopbar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
+import { computePanelLayout } from "./lib/panel-widths";
+import { useViewportWidth } from "./hooks/useViewportWidth";
 import { initPrivacyMode, useSettings } from "./store/settings";
 import { useAutoSave } from "./lib/useAutoSave";
 import { useFileWatcher } from "./lib/useFileWatcher";
@@ -122,6 +125,21 @@ function App() {
   const toggleSidebar = useUI((s) => s.toggleSidebar);
   const zenMode = useUI((s) => s.zenMode);
   const toggleZenMode = useUI((s) => s.toggleZenMode);
+  // #473：栏宽偏好（存储值）与当前视口的可视宽度（窄窗口只收缩可视宽度，不改写偏好）
+  const sidebarWidth = useUI((s) => s.sidebarWidth);
+  const outlineWidth = useUI((s) => s.outlineWidth);
+  const viewportWidth = useViewportWidth();
+  const panelLayout = computePanelLayout({
+    viewportWidth,
+    sidebarVisible,
+    outlineVisible: outlineVisible && currentFile !== null,
+    sidebarWidth,
+    outlineWidth,
+  });
+  const appMainStyle = {
+    "--sidebar-width": `${panelLayout.sidebarWidth}px`,
+    "--outline-width": `${panelLayout.outlineWidth}px`,
+  } as CSSProperties;
 
   // 编辑器缩放倍率（Ctrl/Cmd + 滚轮调整，Ctrl/Cmd+0 重置）
   const editorZoom = useSettings((s) => s.editorZoom);
@@ -274,8 +292,16 @@ function App() {
 
   return (
     <main className="app-shell">
-      <div className="app-main">
+      <div className="app-main" style={appMainStyle}>
       {sidebarVisible && <Sidebar />}
+      {sidebarVisible && (
+        <PanelResizer
+          side="sidebar"
+          width={panelLayout.sidebarWidth}
+          storedWidth={sidebarWidth}
+          max={panelLayout.sidebarMax}
+        />
+      )}
       <div className="editor-wrap">
         {currentFile ? (
           <>
@@ -326,6 +352,14 @@ function App() {
           </div>
         )}
       </div>
+      {currentFile && panelLayout.outlineRendered && (
+        <PanelResizer
+          side="outline"
+          width={panelLayout.outlineWidth}
+          storedWidth={outlineWidth}
+          max={panelLayout.outlineMax}
+        />
+      )}
       {currentFile && outlineVisible && <OutlinePanel getEditor={getEditor} />}
       </div>
       {currentFile && <StatusBar />}

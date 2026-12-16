@@ -14,6 +14,15 @@ import type { Node } from "@milkdown/kit/prose/model";
 import type { EditorView as PMView } from "@milkdown/kit/prose/view";
 import { createMermaidView } from "./mermaid-view";
 import { useSettings, type CodeBlockTheme } from "../../store/settings";
+import { createSvgIcon } from "../icon-dom";
+import { copyPlainText } from "../../lib/clipboard";
+import { useUI } from "../../store/ui";
+
+/** #473 代码块复制按钮状态机计时（单测直接引用） */
+export const CODE_BLOCK_COPY_TIMINGS = {
+  copiedMs: 1200,
+  failedMs: 2000,
+} as const;
 
 /**
  * 代码块支持的语言列表。
@@ -104,6 +113,14 @@ export class CodeBlockNodeView implements NodeView {
   private io: IntersectionObserver | null = null;
   private cmHost: HTMLElement;
   private select: HTMLSelectElement;
+  /** #473 一键复制按钮（内容源始终是 ProseMirror 节点，不依赖 CodeMirror 是否已挂载） */
+  private copyButton: HTMLButtonElement;
+  private copyLive: HTMLSpanElement;
+  private copyState: "idle" | "copied" | "failed" = "idle";
+  private copyTimer: number | null = null;
+  /** 复制请求序号：连点时只认最后一次结果，卸载后忽略在途结果 */
+  private copySeq = 0;
+  private destroyed = false;
   // 懒挂载占位（v2.3.4）：CodeMirror 创建前用纯文本 <pre> 占位，
   // 与 CM 同字体/行高/最大高度（见 App.css .code-block-placeholder），
   // 挂载前后高度差接近 0——此前挂载前 cmHost 为空（高度≈0），
@@ -205,6 +222,13 @@ export class CodeBlockNodeView implements NodeView {
       view.dispatch(view.state.tr.setNodeAttribute(pos, "language", this.select.value));
     });
     toolbar.appendChild(this.select);
+    this.copyButton = this.buildCopyButton();
+    this.copyLive = document.createElement("span");
+    this.copyLive.className = "code-block-copy-live";
+    this.copyLive.setAttribute("role", "status");
+    this.copyLive.setAttribute("aria-live", "polite");
+    toolbar.appendChild(this.copyButton);
+    toolbar.appendChild(this.copyLive);
     this.dom.appendChild(toolbar);
 
     // CodeMirror 宿主
@@ -278,6 +302,83 @@ export class CodeBlockNodeView implements NodeView {
     // 高度已由 CM 精确接管，移除占位
     this.placeholder.remove();
     this.updateLanguage(this.node.attrs.language ?? "");
+  }
+
+  /** 构建工具栏复制按钮（图标 + 无障碍 live 区在外部；24×24 ghost 按钮） */
+  private buildCopyButton(): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "code-block-copy";
+    btn.dataset.copyState = "idle";
+    btn.title = "复制代码";
+    btn.setAttribute("aria-label", "复制代码");
+    const icons = document.createElement("span");
+    icons.className = "code-block-copy-icons";
+    icons.setAttribute("aria-hidden", "true");
+    const copyIcon = document.createElement("span");
+    copyIcon.className = "code-block-copy-icon code-block-copy-icon--copy";
+    copyIcon.appendChild(createSvgIcon("copy", 14));
+    const checkIcon = document.createElement("span");
+    checkIcon.className = "code-block-copy-icon code-block-copy-icon--check";
+    checkIcon.appendChild(createSvgIcon("check", 14));
+    icons.appendChild(copyIcon);
+    icons.appendChild(checkIcon);
+    btn.appendChild(icons);
+    btn.addEventListener("click", this.handleCopyClick);
+    this.syncCopyDisabled(btn);
+    return btn;
+  }
+
+  /** 空代码块：aria-disabled="true"（不写空串、不出现「已复制」） */
+  private syncCopyDisabled(btn: HTMLButtonElement = this.copyButton): void {
+    if (!this.node.textContent) btn.setAttribute("aria-disabled", "true");
+    else btn.removeAttribute("aria-disabled");
+  }
+
+  /** 点击复制：内容永远取自 ProseMirror 节点（含 CM 未挂载 / 只读 / 分屏第二实例） */
+  private handleCopyClick = () => {
+    const text = this.node.textContent;
+    if (!text) return;
+    const seq = ++this.copySeq;
+    void copyPlainText(text).then((ok) => {
+      if (this.destroyed || seq !== this.copySeq) return;
+      if (ok) {
+        this.setCopyState("copied");
+        return;
+      }
+      this.setCopyState("failed");
+      useUI.getState().showNotice("复制失败，请手动选择代码复制");
+    });
+  };
+
+  private setCopyState(state: "idle" | "copied" | "failed"): void {
+    if (this.copyTimer != null) {
+      window.clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+    this.copyState = state;
+    this.copyButton.dataset.copyState = state;
+    if (state === "idle") {
+      this.copyButton.title = "复制代码";
+      this.copyLive.textContent = "";
+      return;
+    }
+    if (state === "copied") {
+      this.copyButton.title = "已复制";
+      this.copyLive.textContent = "已复制";
+      this.copyTimer = window.setTimeout(() => {
+        this.copyTimer = null;
+        if (!this.destroyed && this.copyState === "copied") this.setCopyState("idle");
+      }, CODE_BLOCK_COPY_TIMINGS.copiedMs);
+      return;
+    }
+    this.copyButton.title = "复制失败";
+    // 失败反馈由 showNotice（role="status"）播报；live 区留空避免读屏连续播报两条
+    this.copyLive.textContent = "";
+    this.copyTimer = window.setTimeout(() => {
+      this.copyTimer = null;
+      if (!this.destroyed && this.copyState === "failed") this.setCopyState("idle");
+    }, CODE_BLOCK_COPY_TIMINGS.failedMs);
   }
 
   /** 构建语言下拉框 */
@@ -383,6 +484,8 @@ export class CodeBlockNodeView implements NodeView {
   update(node: Node): boolean {
     if (node.type !== this.node.type) return false;
     this.node = node;
+    this.syncCopyDisabled();
+    if (!node.textContent && this.copyState !== "idle") this.setCopyState("idle");
     // CodeMirror 未创建（视口外）：同步占位文本保证高度正确，待进入
     // 视口创建时从 node 取最新内容
     if (!this.cm) {
@@ -447,6 +550,13 @@ export class CodeBlockNodeView implements NodeView {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.copySeq += 1;
+    if (this.copyTimer != null) {
+      window.clearTimeout(this.copyTimer);
+      this.copyTimer = null;
+    }
+    this.copyButton.removeEventListener("click", this.handleCopyClick);
     // #212：从挂载队列移除（视口已进入但尚未被 drainer 消费就被销毁）
     const queue = CodeBlockNodeView.mountQueue;
     const idx = queue.indexOf(this);

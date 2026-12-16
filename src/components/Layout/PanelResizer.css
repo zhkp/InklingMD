@@ -1,0 +1,307 @@
+/* #473 左右栏分隔条与宽度浮层（墨纸·青瓷 token；静息零常驻 UI）。
+   本样式表统一入 @layer base（非缩进包裹，原因见 src/App.css 头注）。 */
+@layer base {
+.panel-resizer {
+  position: relative;
+  flex: 0 0 0;
+  width: 0;
+  align-self: stretch;
+}
+
+/* 6px 热区绝对定位叠在列边界上，不占额外布局宽度 */
+.panel-resizer-hit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 30;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  transition: background-color var(--duration) var(--ease);
+}
+
+/* 焦点环只由键盘模态 class 控制：指针点击 / 程序化回焦不显示，避免残留焦点环。
+   默认用更高特异性压掉全局 [tabindex]:focus-visible 的 ring，仅在 --keyboard 时点亮 */
+.panel-resizer .panel-resizer-hit:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.panel-resizer.panel-resizer--keyboard .panel-resizer-hit,
+.panel-resizer.panel-resizer--keyboard .panel-resizer-hit:focus-visible {
+  outline: none;
+  border-radius: 999px;
+  box-shadow: var(--ring);
+}
+
+.panel-resizer-glow,
+.panel-resizer-line,
+.panel-resizer-grip {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+
+/* hover 柔光：两侧各 8px --accent-subtle（背景渐变，不用大扩散阴影） */
+.panel-resizer-glow {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 18px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    to right,
+    transparent 0%,
+    var(--accent-subtle) 28%,
+    var(--accent-subtle) 72%,
+    transparent 100%
+  );
+}
+
+/* 中线：静息由栏自身 1px 边界承担；hover / 拖动时叠出 2px 青瓷胶囊 */
+.panel-resizer-line {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* 抓握竖条：2.5×18px 圆角竖条，hover 40% → 拖动 100% */
+.panel-resizer-grip {
+  left: 50%;
+  top: 50%;
+  width: 2.5px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.panel-resizer--active .panel-resizer-glow {
+  opacity: 1;
+}
+.panel-resizer--active .panel-resizer-line {
+  opacity: 1;
+}
+.panel-resizer--active .panel-resizer-grip {
+  opacity: 0.4;
+}
+
+/* 拖动中：中线 --accent 100%，热区整列 --accent-subtle 填充 */
+.panel-resizer--dragging .panel-resizer-hit {
+  background: var(--accent-subtle);
+}
+.panel-resizer--dragging .panel-resizer-line {
+  opacity: 1;
+}
+.panel-resizer--dragging .panel-resizer-grip {
+  opacity: 1;
+}
+
+/* 拖动期间全局进入 resizing 态：避免选中正文或把焦点交给编辑器 */
+body.panel-resizing,
+body.panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* 宽度浮层：26px 高胶囊，垂直居中、向编辑区偏移 12px；不跟随光标 */
+.panel-resizer-pop {
+  position: absolute;
+  top: 50%;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: auto;
+  transform: translateY(-50%);
+  animation: panel-resizer-pop-in 120ms var(--ease);
+}
+.panel-resizer--sidebar .panel-resizer-pop {
+  left: 12px;
+}
+.panel-resizer--outline .panel-resizer-pop {
+  right: 12px;
+}
+/* 不可见 hover 桥：填平热区右缘到浮层左缘的 12px 间隙，
+   指针从分隔条移向浮层时不会先触发 root pointerleave 而开始 400ms 倒计时 */
+.panel-resizer-pop::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  /* 只填热区右缘(+3px)到浮层边框(+12px)之间的 9px 间隙，绝不盖住 6px 热区本身 */
+  width: 10px;
+  pointer-events: inherit;
+}
+.panel-resizer--sidebar .panel-resizer-pop::before {
+  left: -10px;
+}
+.panel-resizer--outline .panel-resizer-pop::before {
+  right: -10px;
+}
+/* 纯提示 / 拖动中 / 已恢复默认：绝不拦截指针（拖动中更是禁止干扰拖拽） */
+.panel-resizer-pop--hint,
+.panel-resizer-pop--drag,
+.panel-resizer-pop--released-default,
+.panel-resizer-pop--confirm {
+  pointer-events: none;
+}
+.panel-resizer-pop.is-leaving {
+  opacity: 0;
+  transform: translateY(calc(-50% + 2px));
+  transition:
+    opacity 160ms var(--ease),
+    transform 160ms var(--ease);
+  animation: none;
+}
+@keyframes panel-resizer-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-50% + 2px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-50%);
+  }
+}
+
+.panel-resizer-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+}
+.panel-resizer-label,
+.panel-resizer-unit,
+.panel-resizer-hint {
+  color: var(--text-muted);
+}
+.panel-resizer-pop:hover .panel-resizer-label,
+.panel-resizer-pop:hover .panel-resizer-unit,
+.panel-resizer-pop:hover .panel-resizer-hint {
+  color: var(--text);
+}
+.panel-resizer-value {
+  font-family: var(--mono-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.panel-resizer-confirm {
+  color: var(--accent);
+}
+
+/* 读数与复位按钮之间：8px + 1px --border-subtle 竖线 */
+.panel-resizer-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 12px;
+  margin: 0 8px;
+  background: var(--border-subtle);
+}
+
+.panel-resizer-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 22px;
+  margin: 0;
+  padding: 0 2px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.panel-resizer-reset:hover {
+  color: var(--accent-hover);
+}
+.panel-resizer-reset:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.panel-resizer-reset svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* 右键菜单：复用现有右键菜单（TabContextMenu）外观与层级 */
+.panel-resizer-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+}
+.panel-resizer-menu {
+  position: fixed;
+  min-width: 184px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  z-index: 201;
+  animation: menu-in 0.16s var(--ease);
+}
+.panel-resizer-menu-item {
+  display: block;
+  width: 100%;
+  padding: 0.46rem 0.65rem;
+  border: none;
+  border-radius: calc(var(--radius-md) - 1px);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.81rem;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
+}
+.panel-resizer-menu-item:hover,
+.panel-resizer-menu-item:focus-visible {
+  outline: none;
+  background: var(--accent-subtle);
+  /* accent-hover 而非 accent：内置主题（tech / sepia）下 accent on accent-subtle over bg-elevated 仅 ~4.46 */
+  color: var(--accent-hover);
+}
+
+/* 宽度复位是唯一允许 width 过渡的场景（180ms --ease） */
+.sidebar.panel-width-animating,
+.outline-panel.panel-width-animating {
+  transition: width 180ms var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-resizer-hit,
+  .panel-resizer-glow,
+  .panel-resizer-line,
+  .panel-resizer-grip,
+  .panel-resizer-pop,
+  .panel-resizer-menu-item {
+    transition: none !important;
+    animation: none !important;
+  }
+  .sidebar.panel-width-animating,
+  .outline-panel.panel-width-animating {
+    transition: none !important;
+  }
+}
+}

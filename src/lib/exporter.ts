@@ -23,6 +23,7 @@ import { flushActiveHydration } from "../components/Editor/tab-editor-cache";
 import { useWorkspace } from "../store/workspace";
 import { createDir, resolvePathFromDocument, writeBinaryFile } from "./fs";
 import { showMessage } from "./dialogs";
+import { copyPlainText } from "./clipboard";
 import { parseOutline } from "./outline";
 import {
   buildThemedStandaloneHTML,
@@ -339,12 +340,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 export async function copyMarkdown(): Promise<boolean> {
   flushExportSourcePublisher();
   const content = useWorkspace.getState().currentContent;
-  try {
-    await navigator.clipboard.writeText(content);
-    return true;
-  } catch {
-    return false;
-  }
+  return copyPlainText(content);
 }
 
 /** 检查系统是否安装 pandoc（仅桌面端有效） */
