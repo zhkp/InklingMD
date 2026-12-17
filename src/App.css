@@ -939,8 +939,10 @@ button.save-indicator:focus-visible {
 
 /* 代码块（CodeMirror，外观跟随独立的代码高亮主题）
    #477：代码块是编辑纸面上的独立「代码卡片」层 —— 外层圆角 --radius-md、清晰但不刺眼的
-   暖调描边 + 柔和投影、工具栏与代码区用更轻的内部分隔线分层；外壳由应用设计体系统一所有
+   暖调描边 + 工具栏内高光 + 更轻的内部分隔线分层；外壳由应用设计体系统一所有
    （Typora 主题的 .md-fences 结构声明在兼容层被隔离，配色只许走 --code-block-* token）。
+   注意：不在代码卡片上使用大模糊 box-shadow —— M-rich 文档每节都有代码块，滚动时
+   模糊阴影会带来软件光栅化开销（perf 门禁 scroll-M-rich frameMs.p95 曾因此回归）。
    默认「纸页」（light，暖纸底）；「墨夜」（oneDark，暖炭底）为可选。
    语法色板用 --syntax-* 局部变量（与暖米色 + 青绿主调协调，去掉纯饱和蓝）。
    基块 token 为墨夜结构值兜底，实际外观由 data-code-theme 作用域决定。 */
@@ -952,7 +954,6 @@ button.save-indicator:focus-visible {
   --code-block-border: #444c43;
   --code-block-divider: #2c322b;
   --code-block-gutter-border: #353b33;
-  --code-block-shadow: 0 1px 2px rgba(0, 0, 0, 0.32), 0 12px 28px -16px rgba(0, 0, 0, 0.6);
   --code-block-toolbar-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --code-block-text: #ded8cc;
   --code-block-muted: #97a19a;
@@ -962,7 +963,6 @@ button.save-indicator:focus-visible {
   overflow: hidden;
   border: 1px solid var(--code-block-border);
   background: var(--code-block-bg);
-  box-shadow: var(--code-block-shadow);
   color: var(--code-block-text);
 }
 /* 墨夜代码块（oneDark）：语法色板 + CodeMirror 选区/搜索面板色板。
@@ -995,8 +995,8 @@ button.save-indicator:focus-visible {
 }
 /* 浅色代码配色（默认「纸页」）：暖白纸卡 + 墨/青瓷/赭石/橄榄语法色；局部变量同时覆盖应用深色主题，
    保证「浅色代码主题」在暗色界面里仍是纸底深字、可读。
-   #477：表面比编辑纸面（--editor-bg #fbf8f2）更亮的暖白卡片，描边 #bfb096 对纸面 2.01:1、
-   配柔和暖调投影；工具栏为亚麻色带 + 顶部内高光，gutter / 分隔线维持轻量暖调。 */
+   #477：表面比编辑纸面（--editor-bg #fbf8f2）更亮的暖白卡片，描边 #bfb096 对纸面 2.01:1；
+   工具栏为亚麻色带 + 顶部内高光，gutter / 分隔线维持轻量暖调（不依赖高开销模糊投影）。 */
 .editor-scroll .milkdown .code-block[data-code-theme="light"] {
   color-scheme: light;
   /* #473：纸页代码块内失败态图标（复制失败 --danger）需要纸底可达 ≥3:1：
@@ -1009,7 +1009,6 @@ button.save-indicator:focus-visible {
   --code-block-border: #bfb096;
   --code-block-divider: #e6dccb;
   --code-block-gutter-border: #e6dccb;
-  --code-block-shadow: 0 1px 2px rgba(45, 36, 20, 0.06), 0 10px 26px -16px rgba(45, 36, 20, 0.28);
   --code-block-toolbar-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.75);
   --code-block-text: #232822;
   --code-block-muted: #5b6760;
@@ -1042,8 +1041,8 @@ button.save-indicator:focus-visible {
   --code-block-border: var(--border-strong);
   --code-block-divider: var(--border-subtle);
   --code-block-gutter-border: var(--border);
-  --code-block-shadow: var(--shadow-sm);
-  --code-block-toolbar-shadow: none;
+  /* 随应用主题的 none 同样保留无 blur 内高光（与 bg-subtle 工具栏协调，不引入投影开销） */
+  --code-block-toolbar-shadow: inset 0 1px 0 var(--bg-elevated);
   --code-block-text: var(--text);
   --code-block-muted: var(--text-muted);
   --code-block-focus: var(--accent);

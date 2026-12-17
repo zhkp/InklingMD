@@ -3,7 +3,7 @@
  *
  * 断言：
  * - notion / notion-dark / lapis / drake / drake-dark / 用户导入主题下 `.code-block` 计算样式：
- *   圆角 11px（--radius-md）、1px 边框、边框/底色来自 --code-block-* token、带柔和投影；
+ *   圆角 11px（--radius-md）、1px 边框、边框/底色来自 --code-block-* token、工具栏带内高光；
  * - 无 ::before / ::after 装饰（lapis 的 `.md-fences:before` 曾在卡片内顶部撑出空行）；
  * - 代码区第一行相对卡片顶部（.code-block）的纵向位置与内置基线一致（无额外顶部空白/内边距泄漏）；
  * - 主题切换（内置基线 ↔ 预装主题 ↔ 自定义主题）无需刷新、外壳样式一致；
@@ -61,7 +61,7 @@ interface CardProbe {
   expectedBorderColor: string;
   bg: string;
   expectedBg: string;
-  shadow: string;
+  toolbarShadow: string;
   beforeContent: string;
   afterContent: string;
   lineTop: number | null;
@@ -82,6 +82,7 @@ async function readCard(page: Page): Promise<CardProbe | null> {
     probe.remove();
 
     const cs = getComputedStyle(block);
+    const toolbar = block.querySelector(".code-block-toolbar") as HTMLElement | null;
     const firstLine = block.querySelector(".cm-line") as HTMLElement | null;
     return {
       radius: cs.borderTopLeftRadius,
@@ -90,7 +91,7 @@ async function readCard(page: Page): Promise<CardProbe | null> {
       expectedBorderColor,
       bg: cs.backgroundColor,
       expectedBg,
-      shadow: cs.boxShadow,
+      toolbarShadow: toolbar ? getComputedStyle(toolbar).boxShadow : "none",
       beforeContent: getComputedStyle(block, "::before").content,
       afterContent: getComputedStyle(block, "::after").content,
       // #477 复核：基准取卡片顶部（.code-block）而非 .code-block-cm —— 顶部 padding /
@@ -142,7 +143,7 @@ function assertShell(card: CardProbe | null, label: string): CardProbe {
     card!.expectedBorderColor,
   );
   expect(card!.bg, `${label} 底色应来自 --code-block-bg`).toBe(card!.expectedBg);
-  expect(card!.shadow, `${label} 代码卡片应带柔和投影`).not.toBe("none");
+  expect(card!.toolbarShadow, `${label} 工具栏应带内高光`).not.toBe("none");
   expect(card!.beforeContent, `${label} 不应出现 ::before 装饰/空白行`).toBe("none");
   expect(card!.afterContent, `${label} 不应出现 ::after 装饰`).toBe("none");
   // #477：默认代码块主题为暖纸「纸页」
@@ -151,7 +152,7 @@ function assertShell(card: CardProbe | null, label: string): CardProbe {
 }
 
 test.describe("#477 代码块外壳在 Typora 主题切换下保持一致", () => {
-  test("预装主题/自定义主题下外壳圆角、边框、底色、投影与行高一致，lapis 无顶部空白", async ({
+  test("预装主题/自定义主题下外壳圆角、边框、底色、内高光与行高一致，lapis 无顶部空白", async ({
     page,
   }) => {
     await seedThemes(page);

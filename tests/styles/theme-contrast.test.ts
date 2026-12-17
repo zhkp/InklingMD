@@ -354,7 +354,8 @@ describe("#473 新增 UI 对比度矩阵（分隔条 / 宽度浮层 / 代码块�
 
 describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不靠极淡描边）", () => {
   // 约定阈值：外边框对编辑纸面 ≥1.8:1（旧值 light 1.39:1 / oneDark 1.42:1；不刺眼但可辨），
-  // 且必须带非 none 的柔和投影；自有配色（纸页/墨夜）的表面相对纸面需有可见层次（≥1.03:1）。
+  // 自有配色（纸页/墨夜）表面相对纸面需有可见层次（≥1.03:1）+ 工具栏内高光；
+  // 不使用大模糊 box-shadow（M-rich 文档每节都有代码块，软件光栅化会拖慢 scroll 帧）。
   const CODE_CARD_BORDER_MIN_CONTRAST = 1.8;
   const CODE_CARD_SURFACE_MIN_CONTRAST = 1.03;
   const cardScopes: {
@@ -370,7 +371,7 @@ describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不�
     { name: "跟随主题代码块（暗色）", theme: codeBlockTokens("none", "dark"), distinctSurface: false },
   ];
 
-  it.each(cardScopes)("$name：卡片描边对 --editor-bg ≥1.8:1、带投影，表面层次符合约定", ({
+  it.each(cardScopes)("$name：卡片描边对 --editor-bg ≥1.8:1、工具栏内高光，表面层次符合约定", ({
     theme,
     name,
     distinctSurface,
@@ -384,10 +385,6 @@ describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不�
       `${name} 描边 ${theme.get("--code-block-border")} 对纸面 ${theme.get("--editor-bg")} 对比度 ${borderRatio.toFixed(2)}:1 < ${CODE_CARD_BORDER_MIN_CONTRAST}:1`,
     ).toBeGreaterThanOrEqual(CODE_CARD_BORDER_MIN_CONTRAST);
 
-    expect(theme.get("--code-block-shadow").trim().toLowerCase(), `${name} 缺少柔和投影`).not.toBe(
-      "none",
-    );
-
     if (distinctSurface) {
       const surfaceRatio = contrastRatio(
         theme.get("--code-block-bg"),
@@ -398,13 +395,19 @@ describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不�
         `${name} 表面 ${theme.get("--code-block-bg")} 对纸面 ${theme.get("--editor-bg")} 区分度 ${surfaceRatio.toFixed(2)}:1 < ${CODE_CARD_SURFACE_MIN_CONTRAST}:1`,
       ).toBeGreaterThanOrEqual(CODE_CARD_SURFACE_MIN_CONTRAST);
     }
+    // 三种代码配色都以无 blur 的工具栏内高光实现层次；卡片不使用 box-shadow 投影（scroll-M-rich perf 门禁）
+    expect(
+      theme.get("--code-block-toolbar-shadow").trim().toLowerCase(),
+      `${name} 缺少工具栏内高光`,
+    ).not.toBe("none");
   });
 
-  it("代码卡片外壳样式消费约定 token：圆角体系 / 外边框 / 投影 / 工具栏分隔线", () => {
+  it("代码卡片外壳样式消费约定 token：圆角体系 / 外边框 / 工具栏分隔线与内高光，且不加大模糊投影", () => {
     const card = ".editor-scroll .milkdown .code-block";
     expect(declOf("src/App.css", card, "border-radius")).toBe("var(--radius-md)");
     expect(declOf("src/App.css", card, "border")).toBe("1px solid var(--code-block-border)");
-    expect(declOf("src/App.css", card, "box-shadow")).toBe("var(--code-block-shadow)");
+    // perf 守卫：代码卡片不得加高开销外投影（scroll-M-rich 帧间隔门禁）
+    expect(declOf("src/App.css", card, "box-shadow")).toBeUndefined();
     expect(declOf("src/App.css", `${card}-toolbar`, "border-bottom")).toBe(
       "1px solid var(--code-block-divider)",
     );
