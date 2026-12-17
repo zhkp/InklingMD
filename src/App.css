@@ -108,6 +108,9 @@
   --shell-backdrop-strong: rgba(24, 21, 15, 0.5);
   --shell-danger-subtle: rgba(184, 64, 47, 0.09);
   --shell-danger-subtle-hover: rgba(184, 64, 47, 0.13);
+  /* #476：Windows / Linux 自绘标题栏关闭按钮 hover（朱砂红底 + 白叉） */
+  --shell-titlebar-close-hover-bg: #b3382a;
+  --shell-titlebar-close-hover-fg: #ffffff;
   --shell-warning-highlight: rgba(214, 160, 50, 0.4);
   --shell-warning-bg: #fdf6dd;
   --shell-warning-border: #e2bd6a;
@@ -1753,6 +1756,9 @@ button.save-indicator:focus-visible {
   --shell-backdrop-strong: rgba(2, 4, 3, 0.7);
   --shell-danger-subtle: rgba(240, 139, 123, 0.1);
   --shell-danger-subtle-hover: rgba(240, 139, 123, 0.16);
+  /* #476：Windows / Linux 自绘标题栏关闭按钮 hover（暗底略提亮朱砂红，保持白叉对比度） */
+  --shell-titlebar-close-hover-bg: #c94b3b;
+  --shell-titlebar-close-hover-fg: #fffdf8;
   --shell-warning-highlight: rgba(219, 170, 76, 0.35);
   --shell-warning-bg: #3a2e10;
   --shell-warning-border: #8a6a25;
@@ -2016,11 +2022,14 @@ button.save-indicator:focus-visible {
 .app-shell.zen-mode {
   padding: 0;
 }
+/* #476：Windows / Linux 自绘标题栏占顶部一行，禅模式主体改由 flex 填充剩余高度；
+   原先写死 100vh 会在标题栏下方溢出并把底部内容裁掉 */
 .app-shell.zen-mode .editor-wrap {
-  height: 100vh;
+  height: auto;
+  min-height: 0;
 }
 .app-shell.zen-mode .editor-scroll {
-  height: calc(100vh - 0px);
+  height: auto;
   padding: 48px 0;
 }
 .app-shell.zen-mode .md-editor-root {

@@ -1,0 +1,115 @@
+/* #476：Windows / Linux 沉浸式自绘标题栏（无边框窗口的拖拽区 + 窗口控制。）
+   设计原则：不改现有背景色，标题栏直接复用主题既有变量——
+   底色 = --sidebar-bg（与侧栏 / 标签栏同源），羽毛 = --accent，
+   标题 = 与文件名标题一致的衬线展示字，底边 = --border-subtle。
+   本文件统一入 @layer base。 */
+@layer base {
+.app-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 6px 0 14px;
+  background: var(--sidebar-bg);
+  color: var(--text);
+  /* 极淡的中性分隔线，取代原先的装饰色线 */
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  /* 点击 / 双击穿透到标题栏根节点，保证品牌区整体可拖拽、可双击最大化 */
+  pointer-events: none;
+}
+
+/* 「墨羽」羽毛图标：取当前主题强调色，无底托、无描边 */
+.titlebar-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  color: var(--accent);
+}
+.titlebar-mark svg {
+  display: block;
+}
+/* 羽毛内部刻线用标题栏底色镂空，随主题底色自动适配 */
+.titlebar-feather-spine {
+  stroke: var(--sidebar-bg);
+  stroke-width: 1.15;
+}
+.titlebar-feather-barb {
+  stroke: var(--sidebar-bg);
+  stroke-width: 0.85;
+}
+
+/* 标题：与文件名标题（.topbar-file）同源的衬线展示字，取消装饰性宽字距。
+   line-height 与 .topbar-file 一致取 1.2，且不设 overflow: hidden —— 否则小写 g 的
+   下伸部会被 14px 行盒裁掉，字形看起来像残缺的 "g" */
+.titlebar-title {
+  font-family: var(--display-font);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.2;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.titlebar-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* 窗口控制：圆角胶囊；hover / 按下 120ms 淡入，关闭悬停为红色 */
+.titlebar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+  transition:
+    background-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+.titlebar-btn:hover {
+  background: var(--row-hover-bg);
+  color: var(--text);
+}
+.titlebar-btn:active {
+  background: var(--row-active-bg);
+  color: var(--text);
+}
+.titlebar-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.titlebar-btn-close:hover,
+.titlebar-btn-close:active {
+  background: var(--shell-titlebar-close-hover-bg);
+  color: var(--shell-titlebar-close-hover-fg);
+}
+
+.titlebar-btn svg {
+  display: block;
+}
+}

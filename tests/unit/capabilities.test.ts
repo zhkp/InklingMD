@@ -78,6 +78,12 @@ describe("capabilities/default.json ACL 权限配置（v1.2.10 防回归）", ()
     expect(permissions).toContain("core:window:allow-close");
   });
 
+  it("包含自绘标题栏所需 window 权限（最小化 / 最大化切换 / 拖拽，issue #476）", () => {
+    expect(permissions).toContain("core:window:allow-minimize");
+    expect(permissions).toContain("core:window:allow-toggle-maximize");
+    expect(permissions).toContain("core:window:allow-start-dragging");
+  });
+
   it("invoke_handler 里每个 command 都有 ACL 权限（否则运行时被拦截）", () => {
     const registered = registeredCommands();
     // 兜底：解析失败（正则被改动）时不能静默通过
