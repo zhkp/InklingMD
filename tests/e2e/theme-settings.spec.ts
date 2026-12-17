@@ -73,32 +73,38 @@ test.describe("设置面板", () => {
     expect(stored).toContain("focusMode");
   });
 
-  test("SE3 代码高亮主题同步原生控件配色", async ({ page }) => {
+  test("SE3 默认纸页代码块且原生控件 color-scheme 独立于应用明暗", async ({ page }) => {
     await insertCodeBlock(page);
     const codeBlock = page.locator(".code-block");
     const languageSelect = codeBlock.locator(".code-block-lang");
+    // #477：默认代码块主题 = light（纸页），语言下拉 light color-scheme
     await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
-    await expect(codeBlock).toHaveAttribute("data-code-theme", "oneDark");
-    await expect(languageSelect).toHaveCSS("color-scheme", "dark");
-
-    await page.locator('.topbar-btn[title="主题"]').click();
-    await page.locator(".export-item", { hasText: "深色" }).click();
-    await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
-    await expect(languageSelect).toHaveCSS("color-scheme", "dark");
-
-    await openSettings(page);
-    const select = page.locator(".settings-select");
-    await expect(select).toHaveCSS("color-scheme", "dark");
-    await select.selectOption("light");
     await expect(codeBlock).toHaveAttribute("data-code-theme", "light");
     await expect(languageSelect).toHaveCSS("color-scheme", "light");
 
+    // 应用切深色：默认代码块仍是纸页（独立于应用明暗），下拉保持 light
+    await page.locator('.topbar-btn[title="主题"]').click();
+    await page.locator(".export-item", { hasText: "深色" }).click();
+    await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+    await expect(codeBlock).toHaveAttribute("data-code-theme", "light");
+    await expect(languageSelect).toHaveCSS("color-scheme", "light");
+
+    // 显式切换墨夜：下拉跟随 dark
+    await openSettings(page);
+    const select = page.locator(".settings-select");
+    await expect(select).toHaveCSS("color-scheme", "dark");
+    await select.selectOption("oneDark");
+    await expect(codeBlock).toHaveAttribute("data-code-theme", "oneDark");
+    await expect(languageSelect).toHaveCSS("color-scheme", "dark");
+
+    // 应用切回浅色：墨夜代码块仍为 dark color-scheme
     await page.locator(".settings-backdrop").click({ position: { x: 5, y: 5 } });
     await page.locator('.topbar-btn[title="主题"]').click();
     await page.locator(".export-item", { hasText: "浅色" }).click();
     await expect(page.locator("html")).toHaveCSS("color-scheme", "light");
-    await expect(languageSelect).toHaveCSS("color-scheme", "light");
+    await expect(languageSelect).toHaveCSS("color-scheme", "dark");
 
+    // 切无高亮：颜色跟随应用主题
     await openSettings(page);
     await select.selectOption("none");
     await expect(select).toHaveValue("none");

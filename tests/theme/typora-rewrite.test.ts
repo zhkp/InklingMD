@@ -314,3 +314,163 @@ describe("#306 G1 + 作用域隔离：CM5 类与 Typora 窗口级 UI 规则被�
     expect(out).toContain(`${EDITOR_PREFIX} img`);
   });
 });
+
+describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留 token", () => {
+  it("主体规则的结构声明全部丢弃并登记 isolated-shell，仅保留自定义属性 token", () => {
+    const { css: out, diagnostics } = run(`.md-fences {
+  border: none;
+  border-radius: 4px;
+  padding: 2px 4px 0;
+  margin: 15px 0;
+  background: #f7f6f3;
+  color: #ec5757;
+  font-family: monospace;
+  font-size: 0.975em;
+  font-weight: 500;
+  --code-block-bg: #fffdf9;
+  --code-block-border: #bfb096;
+}`);
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    expect(out).toContain("--code-block-bg: #fffdf9");
+    expect(out).toContain("--code-block-border: #bfb096");
+    for (const prop of [
+      "border",
+      "border-radius",
+      "padding",
+      "margin",
+      "background",
+      "color",
+      "font-family",
+      "font-size",
+      "font-weight",
+    ]) {
+      expect(out, `结构声明 ${prop} 不应出现在外壳规则里`).not.toMatch(
+        new RegExp(`^\\s*${prop}\\s*:`, "m"),
+      );
+    }
+    const isolated = diagnostics.filter((d) => d.kind === "isolated-shell");
+    expect(isolated).toHaveLength(9);
+    expect(isolated.every((d) => d.reason.includes("#477"))).toBe(true);
+  });
+
+  it("混合列表 .md-fences, code, tt 只丢弃外壳分支，inline code 样式完整保留", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences, code, tt {
+  border: none;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background-color: #f7f6f3;
+  color: #ec5757;
+}`,
+    );
+    expect(out).not.toContain(".code-block");
+    expect(out).toContain(`${EDITOR_PREFIX} code`);
+    expect(out).toContain("border-radius: 4px");
+    expect(out).toContain("background-color: #f7f6f3");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(5);
+  });
+
+  it("外壳伪元素规则整条丢弃（lapis .md-fences:before 不再撑出空行）", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences:before {
+  content: ' ';
+  display: block;
+  width: 100%;
+  margin-bottom: -7px;
+}`,
+    );
+    expect(out.trim()).toBe("");
+    expect(
+      diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+    ).toBe(true);
+  });
+
+  it("外壳规则里的越权 token 赋值仍按 G8 拒绝；剩余无可用声明时整条规则移除", () => {
+    const { css: out, diagnostics } = run(".md-fences { --text: #fff; border: none; }");
+    expect(out.trim()).toBe("");
+    expect(
+      diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--text"),
+    ).toBe(true);
+  });
+
+  it("外壳伪类规则（:hover）同样只保留 token，结构声明丢弃", () => {
+    const { css: out } = run(
+      ".md-fences:hover { box-shadow: 0 0 10px red; border-color: red; --code-block-focus: #0d6e63; }",
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block:hover`);
+    expect(out).toContain("--code-block-focus: #0d6e63");
+    expect(out).not.toContain("box-shadow");
+    expect(out).not.toContain("border-color");
+  });
+
+  it("第三方主题直写 .code-block / :is(.md-fences:before) 同样被隔离", () => {
+    const { css: out, diagnostics } = run(
+      `.code-block { border: none; background: red; --code-block-bg: #fefcf7; }
+:is(.md-fences:before, code) { content: " "; display: block; }`,
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).not.toMatch(/^\s*(border|background|content|display)\s*:/m);
+    expect(out).not.toContain(":before");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+  });
+
+  it("混合列表含自定义属性 token：外壳分支单前缀且同一源声明不重复处置/诊断", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences, code { --code-block-bg: #fffdf9 !important; --text: #fff; border: none; }`,
+    );
+    expect(out).not.toContain(".editor-scroll .milkdown .editor-scroll .milkdown");
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    // 同一源声明只诊断一次（G12 / G8 / #477）
+    expect(diagnostics.filter((d) => d.kind === "stripped-important")).toHaveLength(1);
+    expect(diagnostics.filter((d) => d.kind === "rejected-token")).toHaveLength(1);
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(1);
+
+    const shellStart = out.indexOf(`${EDITOR_PREFIX} .code-block`);
+    expect(shellStart).toBeGreaterThan(0);
+    const normalBlock = out.slice(0, shellStart);
+    const shellBlock = out.slice(shellStart);
+    // 正常分支（inline code）保留结构声明与合法 token，越权 token 已删
+    expect(normalBlock).toContain("--code-block-bg: #fffdf9");
+    expect(normalBlock).toMatch(/\bborder:\s*none;/);
+    expect(normalBlock).not.toContain("--text");
+    expect(normalBlock).not.toContain("!important");
+    // 外壳分支只保留合法自定义属性 token，不残留结构声明 / 越权 token
+    expect(shellBlock).toContain("--code-block-bg: #fffdf9");
+    expect(shellBlock).not.toMatch(/\bborder\s*:/);
+    expect(shellBlock).not.toContain("--text");
+  });
+
+  it("9 层嵌套 :is(.md-fences) 仍被隔离（不得漏出结构声明）", () => {
+    let nested = ".md-fences";
+    for (let i = 0; i < 9; i++) nested = `:is(${nested})`;
+    const { css: out, diagnostics } = run(
+      `${nested} { border: 2px solid red; background: #fff; --code-block-bg: #fefcf7; }`,
+    );
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).not.toMatch(/\bborder:\s*2px/);
+    expect(out).not.toMatch(/\bbackground:\s*#fff/);
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+  });
+
+  it(":nth-child(... of S) 命中 .md-fences 外壳时同样隔离；参数内 CM/UI 类整条丢弃", () => {
+    const { css: out, diagnostics } = run(
+      `:nth-child(2n+1 of .md-fences) { border: none; background: red; --code-block-bg: #fefcf7; }
+li:nth-child(1 of :is(.cm-s-inner, h1)) { color: red; }
+li:nth-child(1 of #typora-sidebar) { color: red; }`,
+    );
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).toContain(":nth-child(2n+1 of .code-block)");
+    expect(out).not.toMatch(/\bborder:\s*none/);
+    expect(out).not.toMatch(/\bbackground:\s*red/);
+    expect(out).not.toContain(".cm-s-inner");
+    expect(out).not.toContain("#typora-sidebar");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+    expect(diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes(".cm-"))).toBe(
+      true,
+    );
+    expect(diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("#typora-sidebar"))).toBe(
+      true,
+    );
+  });
+});

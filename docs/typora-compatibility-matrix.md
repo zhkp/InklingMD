@@ -16,7 +16,7 @@
 
 ## 2. 选择器映射表（逐条状态）
 
-状态口径：**原生** = 原样可用；**映射** = 兼容层改写后落到本应用等价节点；**降级** = 部分生效/需登记差异；**不支持** = 明确丢弃并登记。
+状态口径：**原生** = 原样可用；**映射** = 兼容层改写后落到本应用等价节点；**降级** = 部分生效/需登记差异；**不支持** = 明确丢弃并登记；**隔离** = 外壳归应用设计体系，仅保留约定自定义属性 token（结构声明与伪元素丢弃并登记，见 D30）。
 
 | # | Typora 侧 | InklingMD 落点 | 状态 | 说明 |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@
 | 3 | 裸标签（`table` / `code` / `img` / `a` / `input` …） | 前缀化 | 映射 | **隔离关键**：不加前缀会命中外壳同名元素 |
 | 4 | `tt` | `code` | 映射 | Typora 时代的行内代码标签 |
 | 5 | `#write table` / `th,td` / 斑马纹 | 前缀化 | 映射 | 表头底色 / 单元格 padding 生效 |
-| 6 | `.md-fences`（代码块容器） | `.code-block` | 映射 | **容器归主题**（G1） |
+| 6 | `.md-fences`（代码块容器） | 主体规则：`.code-block`（仅保留自定义属性 token）；伪元素规则：— | **隔离** | **#477：外壳归应用**。主体命中外壳的选择器（`.md-fences` / `#write .md-fences` / `pre.md-fences[…]` / `.code-block` 直写 / `:nth-child(An+B of .md-fences)` 等）另走 `shell` 分流：结构声明（`border` / `border-radius` / `padding` / `margin` / `background` / `color` / `font-*` 等）一律丢弃并记 `isolated-shell`，仅保留自定义属性（如 `--code-block-*`）；`.md-fences:before` / `::after` 等伪元素装饰规则（含 `:is()/:where()/:matches()`、`:nth-child(... of S)` 内嵌形态）整条丢弃（lapis 顶部空行根因）。外壳圆角 `--radius-md` / 边框 / 阴影 / 工具栏 / 行号栏由应用 `--code-block-*` + `data-code-theme` 体系统一拥有 |
 | 7 | `.md-lang`（代码块语言标签） | `.code-block-lang` | 映射 | 本应用是 `<select>`，字体/padding 生效，下拉箭头外观**降级** |
 | 8 | `.md-fences .CodeMirror` / `.cm-s-inner` / `.CodeMirror-*` / `.cm-*` | — | **不支持** | **一律丢弃**：语法高亮归 `codeBlockTheme`（G1，A2 修正） |
 | 9 | `.md-inline-math` | `.math-inline` | 映射 | 配色 / 字号 |
@@ -48,7 +48,7 @@
 | 26 | `body` / `html` / `:root` / 裸 `*` | `.editor-scroll .milkdown` | 映射 | 根级收敛：背景/字体作用于编辑区容器，**不外溢**到外壳 |
 | 27 | `.typora-export` / `.enable-diagrams` / `.html-for-mac` / `.mac-seamless-mode` / `.typora-node` | 剥离后前缀化 | 映射 | 文档根别名：剥掉条件，保留文档元素规则（`.enable-diagrams` 语义上恒真：本应用总启用图表） |
 | 28 | 窗口级 UI：`#typora-sidebar` / `#top-titlebar` / `#megamenu-*` / `.outline-*` / `.file-node-*` / `.btn*` / `.dropdown*` / `.modal*` / `.code-tooltip` / `.ty-table-edit` / `#md-searchpanel` … | — | 不支持 | **Epic 非目标**；实测 6 款基线主题合计 **约 520 条**此类规则被丢弃（见 §4） |
-| 29 | `:is()` / `:not()` / `:where()` 内层参数 | 递归加前缀 | 映射 | 每个内层参数单独前缀化；`:where()` 特异性仍为 0（与 Typora 行为一致）。**`:has()` 例外见 49** |
+| 29 | `:is()` / `:not()` / `:where()` 内层参数 | 递归加前缀 | 映射 | 每个内层参数单独前缀化；`:where()` 特异性仍为 0（与 Typora 行为一致）。**`:has()` 例外见 49**。**#477 补充**：非标准函数式伪类（`:nth-child(An+B of S)` / `:nth-last-child(An+B of S)` / `:host()` / `::slotted()` 等）的参数不逐项加前缀，但 `findForbidden` 深扫其参数——命中 `.cm-*` / `.CodeMirror*` / UI 标识即整条丢弃（G1）；`of S` 命中 `.md-fences` / `.code-block` 或伪元素时走外壳分流（见 row 6 / D30） |
 | 30 | `@media` / `@supports` / `@container` | 递归改写内部规则 | 映射 | 含 `@media print`（PDF 跟随主题，#226 验收溢出容器） |
 | 31 | `@include-when-export`（**Typora 专有**） | `@media print` | 映射 | 该块语义即「仅导出时生效」；本层翻译为 `@media print` 并递归改写 |
 | 32 | 原生嵌套 / `&` | — | 降级 | 本层不展开 → 整条丢弃并登记（6 款基线主题实测**未使用**） |
@@ -95,6 +95,8 @@
 | vue-dark.css | `user:vue-dark` | 155 → 79 | 6.57 ms | 37 | 172 | 0 | 0 | 0 | 0 | 1 / 12 | 0 |
 | vue.css | `user:vue` | 85 → 67 | 3.99 ms | 38 | 45 | 0 | 0 | 0 | 0 | 1 / 15 | 0 |
 
+> #477 起 `theme-compat-report.ts` 输出新增「外壳隔离」列与产物不变量（命中 `.code-block` 外壳的规则不得含非自定义属性声明或伪元素）并统计 `isolated-shell` 诊断；上表为 2026-10-07 的历史复算记录，未含该列。
+
 **§D1 体积与耗时（实测，非估算）**：
 
 | 项 | 数值 |
@@ -114,7 +116,7 @@
 
 **丢弃构成**（矩阵行来源）：窗口级 UI 规则 ≈ 520 条、CodeMirror 专有规则 ≈ 45 条、专注模式装饰（`.md-focus`）38 条、其余为混合列表里不可映射项。
 
-**产物不变量（脚本强校验，6 款主题全部通过）**：无 `@import` 残留 · 无指向 asset 的样式表 · 无 `.cm-*`/`.CodeMirror*` 选择器（注释文本除外）· 前缀恒为 2 段 `.editor-scroll .milkdown`。
+**产物不变量（脚本强校验，6 款主题全部通过）**：无 `@import` 残留 · 无指向 asset 的样式表 · 无 `.cm-*`/`.CodeMirror*` 选择器（注释文本除外）· 前缀恒为 2 段 `.editor-scroll .milkdown` · 命中 `.code-block` 外壳的规则无结构声明与伪元素（#477，报告表格新增「外壳隔离」列与 `isolated-shell` 诊断计数）。
 
 > 说明：主题 CSS 只到**编辑区容器**级（`.editor-scroll .milkdown`），外壳（顶栏/标签栏/侧边栏/状态栏/弹层）无主题规则命中 —— 这是「作用域不外溢」的机器可查证据（E2E 亦断言三层一致，见 §6）。
 
@@ -171,14 +173,16 @@
 | **D27** | **私有变量值里的主题字体族 / 动画名（N1）** | 设计集 N9 的重写范围只列 `font-family` / `font` / `animation` 属性，而 P0-5 要求私有变量原样保留 → `--my-font: "DemoFont", sans-serif` 里的族名不改 → `font-family: var(--my-font)` **静默回退** | **已实现**：私有变量**名**原样保留（P0-5），其**值**中 ∈「主题自身名称集合」的 font-family / keyframes 名同步改名（通用族/系统族不动）。单测覆盖 |
 | **D28** | **UNC 路径（N2）** | 归一化 `\\srv\share\a\b` 时丢掉一个前导斜杠 → 该形态就不再是合法 UNC，`toAssetUrl` 入参与越界判据同时失真 | **已实现**：UNC 双前导斜杠保留（含 `..` 折叠与 `isWithinRoot` 判定）；单测覆盖归一化 / 折叠 / 根内判定 |
 | **D29** | **§C9 越界判据的实现口径（评审阻塞 2）** | 原实现用**字符串前缀比较**（`abs.startsWith(root)`）→ `C:\themes\dark-extra\evil.png` 被误判为「在根内」而重写（且 `toLowerCase()` 让比较在 Linux 上变成大小写不敏感，同属偏差） | **已实现**：改为**路径边界比较**（`abs === root` 或 `abs.startsWith(root + 分隔符)`，先规范化并统一分隔符）；大小写口径**由路径形态决定**（Windows 语义不敏感 / POSIX 敏感），与运行平台无关。负例：同前缀兄弟目录必须降级 |
+| **D30** | **代码块外壳被 `.md-fences` 主题规则覆盖（#477）** | `@layer theme` 恒胜 `@layer base`，主题普通属性直写 `.md-fences` → `.code-block` 会抹掉外边框 / 圆角 / 内边距 / 背景；`lapis` 的 `.md-fences:before` 还会在卡片顶部撑出空行；第三方主题直写 `.code-block` 或 `:nth-child(... of .md-fences)` 同样可绕过映射改外壳；非标准函数式伪类参数内的 `.cm-*` / UI 标识可绕过 G1 | **已实现**：兼容层按主体是否命中 `.md-fences` / `.code-block` 外壳分流（`rewriteSelectorListSplit`，含 `:is()/:where()/:matches()` 与 `:nth-child/:nth-last-child(... of S)` 的 `of S` 判定，`:host()` / `::slotted()` 保守按内层主体判定）——外壳主体规则只保留自定义属性 token（结构声明丢弃并记 `isolated-shell`），伪元素规则（含嵌套形态）整条丢弃；`findForbidden` 对非 `PSEUDO_FUNCS` 伪类参数深扫 CM/UI 违规类（命中整条丢弃）；`notion / notion-dark / lapis / lapis-dark / drake / drake-dark` 产物零外壳结构覆盖（`tests/theme/typora-shell-isolation.test.ts`），`scripts/theme-compat-report.ts` 产物不变量与「外壳隔离」列同步校验。视觉层同时重构代码卡片 token（暖白表面 / 2:1 描边 / 柔和投影 / 内部分隔线），默认代码主题改为暖纸 `light` |
 
 ## 6. 自动化边界（哪些能自动、哪些必须真机）
 
 | 层 | 覆盖 |
 |---|---|
-| 单测（`tests/theme/*`） | 选择器三分类 / I1 前缀深度不变量 / `:is()`·`@media`·嵌套 / 变量白名单四种输入 / `!important` 剥离 / `@import` 内联（含循环、深度、缺失、**条件包回**）/ URL 重写五类输入 × 全部覆盖位置 × **越界边界**（含同前缀兄弟目录负例）/ I3 全局名称三类 + 三条负例 + **私有变量值内的名称** / BOM·`@charset` 规范化 / `@property` 丢弃 / **UNC 路径** / 元数据（G11 五条 + **归一化名冲突去重**）/ 解析失败整包拒绝 / **§4.3 直系子翻译**（含 `:has()` 与 `+`·`~` 不受影响） |
-| 产物级（`scripts/theme-compat-report.ts`） | 6 款真实主题逐条不变量（上文 §4） |
+| 单测（`tests/theme/*`） | 选择器三分类 / I1 前缀深度不变量 / `:is()`·`@media`·嵌套 / 变量白名单四种输入 / `!important` 剥离 / `@import` 内联（含循环、深度、缺失、**条件包回**）/ URL 重写五类输入 × 全部覆盖位置 × **越界边界**（含同前缀兄弟目录负例）/ I3 全局名称三类 + 三条负例 + **私有变量值内的名称** / BOM·`@charset` 规范化 / `@property` 丢弃 / **UNC 路径** / 元数据（G11 五条 + **归一化名冲突去重**）/ 解析失败整包拒绝 / **§4.3 直系子翻译**（含 `:has()`/`:HAS` 与 `+`·`~` 不受影响）/ **#477 预装主题 `.md-fences` 外壳隔离产物断言**（`typora-shell-isolation.test.ts`）/ 深层嵌套与 `:nth-child(... of S)` 等函数式伪类参数的外壳隔离 + G1 深扫回归 |
+| 产物级（`scripts/theme-compat-report.ts`） | 6 款真实主题逐条不变量（上文 §4）+ #477 外壳结构覆盖不变量 / `isolated-shell` 列 |
 | E2E（`tests/e2e/typora-shim.spec.ts`，**7 条**） | 真实注入：主题生效（标题/表格/行内代码/引用计算样式变化）+ **外壳三层不变**（token 级 / 全局名称级 / 选择器命中级）+ 远程资源被拦**不报错、不白屏** + 主题在 dark 与 `@layer` 下仍覆盖基线 + **§4.3 直系子命中率**（含「前提事实」断言：`.milkdown > div` 确实会打到内容根）+ **`:has()` 翻译范围**（原形命中 / 翻译形不命中） |
+| E2E（`tests/e2e/theme-code-block-shell.spec.ts`，#477） | 预装/自定义主题切换下代码块外壳圆角 11px / 1px 边框 / `--code-block-*` 底色与描边 / 柔和投影 / 无 `::before`·`::after` / lapis 首行无偏移；自定义主题仅经 `--code-block-*` token 生效 |
 | 发版前真机（**本机/CI 测不到**） | ① `@layer` / `@scope` 三平台矩阵（下表）；② release 包实际响应头（`style-src` 不含 nonce）与本地字体/背景图端到端加载；③ `convertFileSrc` 真机返回值形态；④ 多窗口/重启后主题一致性 |
 
 ### 增强层平台矩阵（`@layer` 为 G5 必需，`@scope` 仅增强）
@@ -197,6 +201,6 @@
 - **窗口级 UI 命名空间**（非目标）：`#typora-sidebar` `#typora-quick-open` `#top-titlebar` `#md-notification` `#md-searchpanel` `#spell-check-panel` `#toc-dropmenu` `#recent-file-panel` `#file-info-*` `.megamenu-*` `.outline-*` `.file-node-*` `.file-list-item*` `.btn*` `.dropdown*` `.modal*` `.context-menu` `.code-tooltip` `.ty-*` `.typora-*` `.mac-*` `.html-for-mac` `.auto-suggest*` `.nav-group*`
 - **代码编辑器命名空间**（G1 丢弃）：`.CodeMirror*`（含 `-gutters` / `-lines` / `-wrap` / `-code` / `-cursor`）、`.cm-s-inner` / `.cm-s-typora-default` / `.cm-header` / `.cm-link` / `.cm-string` / `.cm-atom` / `.cm-error` / `.cm-positive|negative|constant|defined|strong|invalidchar`
 - **常用标签**：`table`(56) `a`(55) `h1..h6` `ol/ul/li` `code`(30) `p` `tt`(27) `pre` `blockquote` `th/td/thead` `div` `hr` `strong` `input`(32，多为复选框)
-- **常用伪类**：`:hover` `:before` `:first-child` `:not` `:nth-child` `:focus` `:checked` `::selection` `::-webkit-scrollbar*`
+- **常用伪类**：`:hover` `:before` `:first-child` `:not` `:nth-child` `:focus` `:checked` `::selection` `::-webkit-scrollbar*`（#477：`:nth-child(An+B of S)` / `:nth-last-child(An+B of S)` 的 `of S` 参与外壳主体判定；`:host()` / `::slotted()` 等非标准函数式伪类参数由 `findForbidden` 深扫）
 - **at-rule**：`@font-face`(16) `@media`(16) `@import`(5) **`@include-when-export`(4，Typora 专有，本层翻译为 `@media print`）**
 - **声明高频属性**：`color` `font-size` `background-color` `background` `margin*` `padding*` `line-height` `border*` `font-weight` `font-family` `border-radius` `content` `box-shadow` `-webkit-font-smoothing`

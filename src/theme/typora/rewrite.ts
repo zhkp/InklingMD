@@ -6,13 +6,14 @@
  *   1. 解析（失败 → **整包拒绝**：返回空串 + `parse-error` 诊断，绝不注入半解析产物）
  *   2. **`@import` 内联**（本地读取内联；远程/绝对/超深度/循环 → 丢弃并登记，P1-6）
  *   3. **全局名称**（I3/N9）：先建集合、再加前缀；`@property` 丢弃（N10）
- *   4. **选择器三分类前缀收敛**（§C1/§C2，结构化改写）
+ *   4. **选择器三分类前缀收敛**（§C1/§C2，结构化改写）+ **#477 代码块外壳分流**
+ *      （主体命中 `.md-fences` / `.code-block` → shell：仅保留自定义属性；外壳伪元素整条丢弃）
  *   5. **声明处置**：G8 变量白名单拒绝 + G12 剥 `!important` + §C9 `url()` 重写
  *   6. 序列化（**不含** `@layer theme { }` 包裹 —— 那是 #225 的注入职责，见 00 §5.2）
  */
-import { parse, type Declaration, type Root } from "postcss";
+import { parse, type Declaration, type Root, type Rule } from "postcss";
 import { hashThemeCss, normalizeThemeCss } from "./normalize";
-import { EDITOR_PREFIX, rewriteSelectorList } from "./selector";
+import { EDITOR_PREFIX, rewriteSelectorListSplit } from "./selector";
 import {
   classifyToken,
   isRejectedToken,
@@ -141,20 +142,70 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
     }
   };
 
+  // 先快照规则再处理：混合选择器（normal + shell）需要把克隆的 shell 规则插到 rule 之后；
+  // 若在 root.walkRules 回调内即时插入，PostCSS 会继续遍历新节点 → 选择器被二次加前缀
+  // （双 `.editor-scroll .milkdown`）且声明被重复处置/重复诊断（#477 复核阻塞）。
+  const rules: Rule[] = [];
   root.walkRules((rule) => {
     // `@keyframes` 内的「规则」是 `0%` / `from` 这类步进选择器，必须跳过
     const parent = rule.parent;
     if (parent && parent.type === "atrule" && parent.name === "keyframes") return;
-
-    const rewritten = rewriteSelectorList(rule.selector, report);
-    if (rewritten === null) {
-      rule.remove();
-      return;
-    }
-    const wasRootScoped = rewritten === EDITOR_PREFIX;
-    rule.selector = rewritten;
-    rule.walkDecls((decl) => processDeclarations(decl, wasRootScoped));
+    rules.push(rule);
   });
+
+  const isolatedShellDiagnostic = (decl: Declaration) => ({
+    kind: "isolated-shell" as const,
+    target: `${decl.prop}: ${decl.value}`,
+    reason:
+      "#477：命中代码块外壳 `.code-block` 的结构声明被丢弃（外壳归应用设计体系所有；配色请通过 --code-block-* 等自定义属性 token 表达）",
+  });
+
+  for (const rule of rules) {
+    const { normal, shell } = rewriteSelectorListSplit(rule.selector, report);
+    if (normal === null && shell === null) {
+      rule.remove();
+      continue;
+    }
+
+    if (shell === null) {
+      const wasRootScoped = normal === EDITOR_PREFIX;
+      rule.selector = normal!;
+      rule.walkDecls((decl) => processDeclarations(decl, wasRootScoped));
+      continue;
+    }
+
+    // #477：主体命中 .md-fences → .code-block 外壳的规则只保留自定义属性 token；
+    // 结构声明（border / radius / padding / margin / background / color / font-* …）
+    // 一律丢弃并登记 —— 外壳（圆角、边框、阴影、工具栏、行号栏）归应用设计体系所有。
+    // 外壳选择器必然包含 `.code-block`，不可能是 root 级收敛，故 wasRootScoped 恒为 false。
+    if (normal === null) {
+      rule.selector = shell;
+      rule.walkDecls((decl) => {
+        if (decl.prop.startsWith("--")) return;
+        report(isolatedShellDiagnostic(decl));
+        decl.remove();
+      });
+      rule.walkDecls((decl) => processDeclarations(decl, false));
+      if (!rule.nodes?.some((n) => n.type === "decl")) rule.remove();
+      continue;
+    }
+
+    // 混合选择器（如 `.md-fences, code, tt`）：原规则归一为 normal 分支并只处置一次声明
+    // （G12/G8/url 诊断不重复）；结构声明额外登记 isolated-shell（shell 分支不保留它们），
+    // 再克隆已处置的规则承载外壳允许的自定义属性 token。
+    rule.selector = normal;
+    const wasRootScoped = normal === EDITOR_PREFIX;
+    rule.walkDecls((decl) => {
+      if (!decl.prop.startsWith("--")) report(isolatedShellDiagnostic(decl));
+      processDeclarations(decl, wasRootScoped);
+    });
+    const shellRule = rule.clone();
+    shellRule.selector = shell;
+    shellRule.walkDecls((decl) => {
+      if (!decl.prop.startsWith("--")) decl.remove();
+    });
+    if (shellRule.nodes?.some((n) => n.type === "decl")) rule.after(shellRule);
+  }
 
   // `@font-face` 这类 at-rule 的声明**直接**挂在 at-rule 下（不在 rule 里），必须单独处理
   root.walkAtRules((atRule) => {
