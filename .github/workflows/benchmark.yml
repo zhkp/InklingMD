@@ -69,10 +69,8 @@ concurrency:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    # PR 运行保持「不阻断合并」（issue #216 硬要求：只提示、不门禁）；
-    # tag 运行是**发版验证**，必须显式失败——否则"回归复现"与"根本没比出结论"都会被绿勾掩盖。
-    # tag 运行不会影响 build.yml 的 release job（两者是独立工作流），这里只控制本工作流的结论。
-    continue-on-error: ${{ github.ref_type != 'tag' }}
+    # PR advisory 不再用 job 级 continue-on-error（它会把 check 留成红叉）；
+    # 测量步骤记录原始退出码，tag 按原码失败，PR 由 workflow-exit.mjs 转为成功并在 Summary 披露。
     outputs:
       # 有疑似回归时把复测交给下面独立的 retest job（新 runner），见 jobs.retest 的说明
       suspects: ${{ steps.verdict.outputs.suspects }}
@@ -116,12 +114,13 @@ jobs:
           fi
 
       - name: Run benchmark
+        id: measure
         env:
           PERF_PROFILE: ${{ steps.profile.outputs.value }}
           CI: "true"
           # 不硬编码 0：留空表示"不覆盖默认策略"。CI 是 headless，默认策略本就不产出绝对判定
           # （vsync 锁 60Hz，绝对结论衡量 runner 而非代码；实测同代码两轮 jankRate 21.7% vs <10%）。
-          # 相对回归判定（median / p95 / jank 对 baseline）在 CI 全量保留。
+          # 相对回归判定保留主指标；headless CI 的 scroll frameMs.p95 / jankRatePct 只披露（#483）。
           # 需要绝对结论时勾选 absolute 输入，或本地用 PERF_HEADED=1 / PERF_UNCAPPED=1 跑。
           PERF_ABSOLUTE: ${{ github.event.inputs.absolute == 'true' && '1' || '' }}
           # tag 运行（发版验证）必须真的和基线比出结论：覆盖不足时 report 退出 2（不构成性能验证）
@@ -133,11 +132,16 @@ jobs:
           # 调试钩子：让「移交 + 独立复测 job」两段路径可被确定性演练（默认空=不强制）
           PERF_FORCE_SUSPECTS: ${{ github.event.inputs.force_suspects }}
         run: |
+          set +e
           if [ "${{ github.event.inputs.update_baseline }}" = "true" ]; then
             pnpm run benchmark -- --update-baseline=1
           else
             pnpm run benchmark
           fi
+          REPORT_STATUS=$?
+          set -e
+          echo "exit_code=$REPORT_STATUS" >> "$GITHUB_OUTPUT"
+          node tests/perf/workflow-exit.mjs "$REPORT_STATUS" "${{ github.ref_type }}"
 
       # 判定是否需要独立复测 job：retest.json 有内容即为"有嫌疑"
       - name: 判定是否需要独立复测
@@ -172,6 +176,19 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
+
+      - name: 记录非 tag advisory 结论
+        if: ${{ !cancelled() && github.ref_type != 'tag' }}
+        shell: bash
+        run: |
+          {
+            echo "## 性能 Benchmark · Advisory（不阻断）"
+            echo ""
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
+            echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
         if: ${{ !cancelled() }}
@@ -230,8 +247,7 @@ jobs:
     needs: benchmark
     if: needs.benchmark.outputs.suspects == 'true'
     runs-on: ubuntu-latest
-    # 与 benchmark job 同规则：PR 运行不阻断合并；tag 运行必须显式失败（否则红信号被绿勾掩盖）
-    continue-on-error: ${{ github.ref_type != 'tag' }}
+    # 与 benchmark job 同规则：原始退出码留痕，PR 不留红叉，tag 显式失败。
     outputs:
       # 有确认轮候选时把确认轮交给 retest2 job（第三个 runner），见 jobs.retest2 的说明
       suspects2: ${{ steps.confirm.outputs.suspects2 }}
@@ -270,6 +286,7 @@ jobs:
         run: sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium
 
       - name: 复测 + 判定是否需要确认轮（有确认候选时移交 retest2 job）
+        id: measure
         env:
           PERF_PROFILE: ${{ needs.benchmark.outputs.profile }}
           CI: "true"
@@ -288,11 +305,16 @@ jobs:
           # 确定性演练三段路径用（#294）：不填则候选由 confirm 相位真实算出
           PERF_FORCE_SUSPECTS2: ${{ github.event.inputs.force_suspects2 }}
         run: |
+          set +e
           if [ "${{ github.event.inputs.update_baseline }}" = "true" ]; then
             pnpm run benchmark -- --update-baseline=1
           else
             pnpm run benchmark
           fi
+          REPORT_STATUS=$?
+          set -e
+          echo "exit_code=$REPORT_STATUS" >> "$GITHUB_OUTPUT"
+          node tests/perf/workflow-exit.mjs "$REPORT_STATUS" "${{ github.ref_type }}"
 
       # 判定是否需要第三个 job（#294）：retest2.json 有内容即为"有确认候选"。
       # 写法与上面读 retest.json 的步骤同款（显式判数组，非数组时长度是 undefined，
@@ -321,6 +343,19 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
+
+      - name: 记录非 tag advisory 结论
+        if: ${{ !cancelled() && github.ref_type != 'tag' }}
+        shell: bash
+        run: |
+          {
+            echo "## 性能 Benchmark · Advisory（不阻断）"
+            echo ""
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
+            echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
         if: ${{ !cancelled() }}
@@ -372,8 +407,7 @@ jobs:
     needs: retest
     if: needs.retest.outputs.suspects2 == 'true'
     runs-on: ubuntu-latest
-    # 与前两个 job 同规则：PR 运行不阻断合并；tag 运行必须显式失败
-    continue-on-error: ${{ github.ref_type != 'tag' }}
+    # 与前两个 job 同规则：final 原始退出码写入 Summary，tag 必须显式失败。
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -407,6 +441,7 @@ jobs:
         run: sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium
 
       - name: 确认轮 + final 判定（本 job 的 runner 与前两轮都不同）
+        id: measure
         env:
           PERF_PROFILE: ${{ needs.retest.outputs.profile }}
           CI: "true"
@@ -414,11 +449,16 @@ jobs:
           PERF_REQUIRE_COMPARISON: ${{ github.ref_type == 'tag' && '1' || '' }}
           PERF_RETEST2_ONLY: "1"
         run: |
+          set +e
           if [ "${{ github.event.inputs.update_baseline }}" = "true" ]; then
             pnpm run benchmark -- --update-baseline=1
           else
             pnpm run benchmark
           fi
+          REPORT_STATUS=$?
+          set -e
+          echo "exit_code=$REPORT_STATUS" >> "$GITHUB_OUTPUT"
+          node tests/perf/workflow-exit.mjs "$REPORT_STATUS" "${{ github.ref_type }}"
 
       - name: Upload benchmark artifact（含确认轮与三轮 final 报告）
         if: ${{ !cancelled() }}
@@ -431,6 +471,19 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: error
+
+      - name: 记录非 tag advisory 结论
+        if: ${{ !cancelled() && github.ref_type != 'tag' }}
+        shell: bash
+        run: |
+          {
+            echo "## 性能 Benchmark · Advisory（不阻断）"
+            echo ""
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
+            echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
         if: ${{ !cancelled() }}

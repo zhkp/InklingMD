@@ -233,10 +233,14 @@ describe("工作流契约：三个 job 的编排变量（#294 P0 的守卫）", 
     expect(envOfBenchmarkStep("retest").PERF_FORCE_SUSPECTS2).toBeTruthy();
   });
 
-  it("三个 job 的 continue-on-error 一致：PR 不阻断、tag 必须显式失败", () => {
+  it("三个 job 统一记录原始退出码：PR 不留红叉、tag 按原码失败（#483）", () => {
     const text = workflowText();
-    const count = (text.match(/continue-on-error: \$\{\{ github\.ref_type != 'tag' \}\}/g) ?? []).length;
-    expect(count).toBe(3);
+    // job 级 continue-on-error 会把 PR check 留成红色 failure，不能再用它表达 advisory。
+    expect(text).not.toContain("continue-on-error:");
+    expect((text.match(/id: measure/g) ?? []).length).toBe(3);
+    expect((text.match(/node tests\/perf\/workflow-exit\.mjs/g) ?? []).length).toBe(3);
+    expect((text.match(/steps\.measure\.outputs\.exit_code/g) ?? []).length).toBe(3);
+    expect(text).toContain('node tests/perf/workflow-exit.mjs "$REPORT_STATUS" "${{ github.ref_type }}"');
   });
 
   it("不加 job 级 concurrency（workflow 级 queue: max 已串行，加了语义打架）", () => {

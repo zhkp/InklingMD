@@ -40,6 +40,7 @@ import { baselinePath as baselinePathFor } from "./baseline-path.mjs";
 import { runtimeDescription } from "./report-header.mjs";
 import {
   ATTRIBUTION_METRICS,
+  baseMetric,
   COMPARED_SCALARS,
   confirmVerdict,
   COUNT_FLOOR_FACTOR,
@@ -188,7 +189,7 @@ const P95_BUDGET_FACTOR = 2;
  * 它是「环境能力」而非「代码质量」目标。回归仍由相对 frameMs / frameMs.p95 兜底。
  */
 const FRAME_BUDGET_DISCLOSE_NOTE =
-  "帧预算属环境能力非代码质量目标（headless 无 GPU，跑不满 60fps 帧预算）；只披露达标情况不判定，回归仍由相对 frameMs/frameMs.p95 兜底";
+  "帧预算属环境能力非代码质量目标（headless 无 GPU，跑不满 60fps 帧预算）；只披露达标情况不判定，回归由相对 frameMs 主指标兜底";
 
 /**
  * 帧预算 / 掉帧率绝对行是否「只披露」（PR #471 评审 item 3）。
@@ -487,7 +488,16 @@ function relativeDisclosedFor(raw) {
  * 调用方传**基础指标名**（不带 .p95）——`.p95` 行与中位行是同一现象，取同一文案。
  */
 function relativeDisclosureFor(raw, metric) {
-  const note = relativeDisclosedFor(raw)[metric];
+  const env = typeof raw?.env === "string" ? raw.env : "";
+  const headlessCi =
+    (env.startsWith("ci-") || env.startsWith("prod-ci-")) && raw?.mode === "headless";
+  if (headlessCi && String(raw?.id ?? "").startsWith("scroll-")) {
+    if (metric === "frameMs.p95" || metric === "jankRatePct") {
+      return "headless CI 披露：共享 runner 的滚动尾部帧间隔 / 掉帧率只记趋势，回归由 frameMs 主指标经三轮判定";
+    }
+  }
+  const configured = relativeDisclosedFor(raw);
+  const note = configured[metric] ?? configured[baseMetric(metric)];
   return typeof note === "string" ? note : null;
 }
 
@@ -558,8 +568,8 @@ function compareRun(raw, baseline) {
     const entry = baseline.metrics?.[metric];
     const base = baselineValue(baseline, metric);
     if (base === undefined || base === null) continue;
-    // 场景级披露（相对判定豁免）：命中 RELATIVE_DISCLOSED_BY_SCENARIO 的指标照常进基线记趋势，
-    // 但绝不产出 FAIL。.p95 行与中位行是同一现象，取同一披露文案（传基础指标名）。
+    // 场景级披露（相对判定豁免）：命中披露规则的指标照常进基线记趋势，但绝不产出 FAIL。
+    // headless CI 只豁免 frameMs.p95；frameMs 中位主指标仍必须独立参与三轮判定。
     const disclosureNote = relativeDisclosureFor(raw, metric);
     pushRow(
       {
@@ -579,10 +589,10 @@ function compareRun(raw, baseline) {
       "median",
     );
 
-    // p95 单独成行参与判定（评审 P1-3）：
-    // 「每 10 帧一次 40ms 尖刺」这种回归在 median 上完全看不出来，只有尾部指标能捕获
+    // p95 默认单独参与判定；headless CI 的滚动 p95 只披露，避免共享 runner 假 FAIL。
     const baseP95 = baselineP95(baseline, metric);
     if (baseP95 !== undefined && baseP95 !== null) {
+      const p95DisclosureNote = relativeDisclosureFor(raw, `${metric}.p95`);
       pushRow(
         {
           metric: `${metric}.p95`,
@@ -592,7 +602,7 @@ function compareRun(raw, baseline) {
           max: cur.max,
           n: cur.n,
           over:
-            disclosureNote !== null
+            p95DisclosureNote !== null
               ? false
               : isOver(
                   `${metric}.p95`,
@@ -601,7 +611,9 @@ function compareRun(raw, baseline) {
                   noiseFor(entry, "p95"),
                   effectiveAbsMin(entry, `${metric}.p95`, "p95"),
                 ),
-          ...(disclosureNote !== null ? { disclosure: true, disclosureNote } : {}),
+          ...(p95DisclosureNote !== null
+            ? { disclosure: true, disclosureNote: p95DisclosureNote }
+            : {}),
         },
         entry,
         "p95",
