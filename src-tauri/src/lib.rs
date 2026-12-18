@@ -2,6 +2,7 @@
 mod app_paths;
 mod commands;
 mod navigation_guard;
+mod titlebar;
 
 use commands::{
     allow_asset_dir, copy_path, create_dir, create_file, delete_path, download_remote_image,
@@ -197,7 +198,9 @@ pub fn run() {
             resource_themes_dir,
             take_pending_file,
             app_paths::app_data_root,
-            app_paths::take_portable_migration
+            app_paths::take_portable_migration,
+            titlebar::set_titlebar_maximize_rect,
+            titlebar::show_titlebar_system_menu
         ])
         .run(context)
         .expect("error while running tauri application");

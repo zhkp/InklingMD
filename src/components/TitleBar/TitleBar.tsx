@@ -7,9 +7,10 @@
 // 视觉完全复用现有主题变量：底色与下方侧栏 / 标签栏同源（--sidebar-bg），
 // 羽毛图标取当前主题强调色（--accent），标题沿用文件名标题的衬线展示字。
 // 其他平台（如 macOS）保留原生装饰，本组件不渲染。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { usesCustomTitlebar } from "../../lib/platform";
+import { isWindowsPlatform, usesCustomTitlebar } from "../../lib/platform";
 import "./TitleBar.css";
 
 type AppWindow = ReturnType<typeof getCurrentWindow>;
@@ -92,7 +93,10 @@ function CloseGlyph() {
 
 export function TitleBar() {
   const enabled = usesCustomTitlebar();
+  const nativeWindows = enabled && isWindowsPlatform();
   const [maximized, setMaximized] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+  const maximizeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!enabled) return;
@@ -131,6 +135,60 @@ export function TitleBar() {
     };
   }, [enabled]);
 
+  // #481：把自绘最大化按钮的物理像素矩形交给 Windows subclass。
+  // 非 Windows 不发 IPC；ResizeObserver 同时观察按钮与标题栏，覆盖位置变化和窗口缩放。
+  useEffect(() => {
+    if (!nativeWindows) return;
+    const win = getCurrentWindow();
+    let disposed = false;
+    let frame: number | undefined;
+
+    const syncRect = () => {
+      if (disposed) return;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        const button = maximizeButtonRef.current;
+        if (!button || disposed) return;
+        const rect = button.getBoundingClientRect();
+        void win
+          .scaleFactor()
+          .then((scale) => {
+            if (disposed) return;
+            return invoke("set_titlebar_maximize_rect", {
+              rect: {
+                left: rect.left * scale,
+                top: rect.top * scale,
+                right: rect.right * scale,
+                bottom: rect.bottom * scale,
+              },
+            });
+          })
+          .catch((error) => {
+            if (!disposed) console.error("Windows 标题栏命中区域同步失败:", error);
+          });
+      });
+    };
+
+    syncRect();
+    window.addEventListener("resize", syncRect);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => syncRect());
+    if (headerRef.current) observer?.observe(headerRef.current);
+    if (maximizeButtonRef.current) observer?.observe(maximizeButtonRef.current);
+
+    return () => {
+      disposed = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      window.removeEventListener("resize", syncRect);
+      observer?.disconnect();
+      // 窗口销毁前的清理失败不影响退出；subclass 自身也会在 WM_NCDESTROY 释放状态。
+      void invoke("set_titlebar_maximize_rect", { rect: null }).catch(() => {});
+    };
+  }, [nativeWindows]);
+
   if (!enabled) return null;
 
   const run = (action: (win: AppWindow) => Promise<void>) => {
@@ -139,9 +197,21 @@ export function TitleBar() {
     });
   };
   const maximizeLabel = maximized ? "还原" : "最大化";
+  const showSystemMenu = (event: MouseEvent<HTMLElement>) => {
+    if (!nativeWindows || (event.target as Element).closest("button")) return;
+    event.preventDefault();
+    void invoke("show_titlebar_system_menu").catch((error) => {
+      console.error("Windows 系统窗口菜单打开失败:", error);
+    });
+  };
 
   return (
-    <header className="app-titlebar" data-tauri-drag-region="deep">
+    <header
+      ref={headerRef}
+      className="app-titlebar"
+      data-tauri-drag-region="deep"
+      onContextMenu={showSystemMenu}
+    >
       <div className="titlebar-brand">
         <FeatherMark />
         <span className="titlebar-title">InklingMD</span>
@@ -157,6 +227,7 @@ export function TitleBar() {
           <MinimizeGlyph />
         </button>
         <button
+          ref={maximizeButtonRef}
           type="button"
           className="titlebar-btn"
           aria-label={maximizeLabel}

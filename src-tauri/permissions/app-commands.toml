@@ -178,3 +178,14 @@ commands.allow = ["write_recovery_file"]
 identifier = "allow-read-recovery-file"
 description = "Allow read_recovery_file command"
 commands.allow = ["read_recovery_file"]
+
+# #481：Windows 自绘标题栏的 Snap Layout 命中区域与原生系统菜单
+[[permission]]
+identifier = "allow-set-titlebar-maximize-rect"
+description = "Allow set_titlebar_maximize_rect command"
+commands.allow = ["set_titlebar_maximize_rect"]
+
+[[permission]]
+identifier = "allow-show-titlebar-system-menu"
+description = "Allow show_titlebar_system_menu command"
+commands.allow = ["show_titlebar_system_menu"]

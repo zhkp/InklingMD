@@ -45,6 +45,8 @@
     "allow-list-dir-files",
     "allow-file-stat",
     "allow-read-document",
+    "allow-set-titlebar-maximize-rect",
+    "allow-show-titlebar-system-menu",
     "allow-save-document",
     "allow-write-recovery-file",
     "allow-read-recovery-file"
