@@ -164,7 +164,7 @@ PERF_REPEAT=3 pnpm run benchmark         # 覆盖采样轮数（quick 默认 2�
 | `switchMs` | tab-switch | 点击标签（pointerdown 打点）到 `scrollHeight` 稳定 6 帧（`waitRenderStable`，~800ms） | 「切换标签后，内容多久出来」——⚠️ 它在 mermaid 空闲预渲染风暴**之前**就返回，「切回后多久变顺滑」见 `fpsRecoveryMs` |
 | `saveMs` | save | 点击保存至完成（`doneAt - startAt`） | 「保存这一下，我要等多久」 |
 
-主指标的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）。
+主指标的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）。唯一环境例外：headless CI 的 `scroll:frameMs.p95` 只披露趋势，`frameMs` median 主指标仍完整参与三轮判定（#483）。
 
 **派生 / 计数指标（`COMPARED_SCALARS`，参与比较，但需同场景主指标佐证，否则只 WARN）**
 
@@ -226,6 +226,8 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
 
 - 相对判定：耗时/帧间隔的 **median 与 p95 都参与比较**（周期性尖刺在 median 上看不出来）；
   掉帧率、long task 数等标量同时比较；默认劣化阈值 15%，p95 放宽 10 个百分点。
+  **headless CI 环境例外（#483）**：`scroll` 的 `frameMs.p95` 与 `jankRatePct` 受共享 runner 调度影响，
+  只进基线披露趋势、不进复测 / FAIL；`frameMs` median 主指标仍按三轮判定，真回归不会被豁免。
   小量级指标另有**绝对地板**（如 `inputSyncMs` 需 Δ≥1ms、`saveMs` 需 Δ≥8ms）——
   阈值必须高于该指标的实测噪声地板，否则就是在判定抖动；各地板的实测依据写在
   `tests/perf/judgment.js` 的 `METRIC_RULES` 注释里。
@@ -250,7 +252,7 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
     回归仍由相对基线（`longTaskCount` / `longTaskMs`）兜底；一次性操作的首屏可交互体验由主指标
     （`ttiMs` / `searchMs` / `switchMs` / `saveMs`）负责，不以单次长任务作硬目标。
   - `PERF_LONG_TASK_LIMIT_MS` 保留为**全局覆盖口**：设置时优先于档位阈值（空串或非法值回退按档位阈值）。
-  - **滚动场景（`scroll`）的帧预算行按环境判定（PR #471 评审 item 3）**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）——**CI（`ci-*` / `prod-ci-*`）或无真实渲染（headless）只披露**（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）；**真机 `local` + headed/uncapped 仍按既有门槛判定**。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；而真机 headed/uncapped（解除帧率上限、帧间隔反映单帧真实工作耗时）下它是有意义的硬目标。回归始终由相对 `frameMs` / `frameMs.p95` 兜底。
+  - **滚动场景（`scroll`）的帧预算行按环境判定（PR #471 评审 item 3）**：帧间隔 p95（`frameMs.p95(绝对)`，门槛 `2 × 帧预算`）与掉帧率（`jankRatePct(绝对)`，门槛 10%，`PERF_JANK_RATE_LIMIT` 可调整）——**CI（`ci-*` / `prod-ci-*`）或无真实渲染（headless）只披露**（`over` 恒 false → 不进复测/确认轮、绝不 FAIL）；**真机 `local` + headed/uncapped 仍按既有门槛判定**。依据：帧预算是**环境能力**目标而非代码质量目标——headless CI 无 GPU、vsync 锁 60Hz，帧间隔结构上跑不满 60fps，判定它只会产出永久假 FAIL；而真机 headed/uncapped（解除帧率上限、帧间隔反映单帧真实工作耗时）下它是有意义的硬目标。回归由相对 `frameMs` 主指标兜底；非 headless-CI 环境的 `frameMs.p95` 也保留相对判定。
   **默认只在定向模式下启用**：`PERF_HEADED=1`（vsync 跟随显示器）或 `PERF_UNCAPPED=1`
   （解除帧率上限，帧间隔反映单帧真实工作耗时）。
   headless（本地默认，与 CI 一致）**不产出绝对判定**——此时 vsync 锁 60Hz，帧间隔反映的是
@@ -447,7 +449,8 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
 > 任何情况下都先看报告里的 `判定覆盖：N/M`：M 个场景里只有 N 个真正参与了判定，
 > 以及 `判定轮次：首轮 ✓ 复测 ✓ 确认 ✓`——**两轮判出来的结论与三轮判出来的证据强度不同**。
 
-CI 上 Benchmark **不阻断合并**，只上传 `.perf-output/` 产物并写入 Job Summary。
+非 tag 的 Benchmark 是 **advisory**：上传 `.perf-output/` 产物，并在 Job Summary 披露测量步骤原始退出码与报告；
+workflow 不再用 `continue-on-error` 留下红色失败 check。tag 仍按原始退出码失败，真回归（1）与结论不完整（2）不会被放行（#483）。
 
 ### 基线维护
 
@@ -667,8 +670,8 @@ gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
 基线缺失时所有场景都是 NEW，报告照样会打印「FAIL：0」——那看起来像"没有回归"，
 实际是"什么都没比"。因此 tag 运行注入 `PERF_REQUIRE_COMPARISON=1`：
 覆盖不足时 report 直接 `exit 2`（infra 故障）并在 stderr 写明
-「本次结论**不构成性能验证**」；本工作流对 tag 关闭 `continue-on-error`，所以会红着报出来。
-（PR 运行仍是"只提示、不阻断合并"，不做门禁——issue #216 的既定要求。）
+「本次结论**不构成性能验证**」；tag 由 `workflow-exit.mjs` 原样返回该失败码，所以会红着报出来。
+（非 tag 运行仍是"只提示、不阻断合并"，原始退出码写入 Summary，但 check 不再以红叉呈现——issue #216 / #483。）
 
 **同样要看「判定轮次」这一行**（#294）：`首轮 ✓　复测 ✓　确认 ✓` 才是完整的三轮证据。
 tag 运行若因故只走到两轮（例如确认轮候选为空、或 retest2 job 未跑），

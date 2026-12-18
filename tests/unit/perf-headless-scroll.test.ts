@@ -1,0 +1,160 @@
+// #483：headless CI 的滚动 p95 / 掉帧率只披露，frameMs 主指标仍保留三轮 FAIL。
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createPerfReportWorkspace, type PerfReportWorkspace } from "./perf-report-env";
+
+const REPORT = "tests/perf/report.mjs";
+const ID = "scroll-M-rich";
+const FIXTURE = { version: 2, hash: "scroll483demo", lines: 5000, source: "generated:rich" };
+const roots: string[] = [];
+let perf: PerfReportWorkspace;
+
+beforeEach(() => {
+  perf = createPerfReportWorkspace("perf-scroll483-");
+  roots.push(perf.root);
+});
+afterEach(() => perf.assertRepoBaselineUntouched());
+afterAll(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+function writeBaseline(env: "ci-ubuntu" | "local"): void {
+  const prefix = env === "local" ? "local/" : "";
+  const dir = join(perf.baselineDir, `${prefix}quick`, "headless", "r2");
+  mkdirSync(dir, { recursive: true });
+  const history = [23.8, 24.1, 24.3, 24.5, 24, 24.4, 24.2, 24.3];
+  writeFileSync(
+    join(dir, `${ID}.json`),
+    JSON.stringify({
+      schemaVersion: 2,
+      env,
+      profile: "quick",
+      mode: "headless",
+      rounds: 2,
+      scenario: "scroll",
+      tier: "M",
+      kind: "rich",
+      fixture: FIXTURE,
+      metrics: {
+        frameMs: { median: 24.3, p95: 24.3, max: 25, n: 30, history, historyP95: history },
+        jankRatePct: { median: 8, p95: null, max: null, n: null, scalar: true, history: [7, 8, 7.5, 8.2, 7.8, 8.1, 7.9, 8] },
+        probeMs: { median: 40, p95: null, max: null, n: null, scalar: true, history: [35, 40, 38, 42, 39, 41, 36, 40] },
+      },
+      updatedAt: new Date().toISOString(),
+    }),
+    "utf8",
+  );
+}
+
+function writeRound(
+  dir: "raw" | "raw-retest" | "raw-retest2",
+  env: "ci-ubuntu" | "local",
+  median: number,
+  p95: number,
+  jankRatePct = 8,
+): void {
+  const target = dir === "raw" ? perf.rawDir : dir === "raw-retest" ? perf.retestDir : perf.retest2Dir;
+  writeFileSync(
+    join(target, `${ID}.json`),
+    JSON.stringify({
+      id: ID,
+      scenario: "scroll",
+      tier: "M",
+      kind: "rich",
+      env,
+      profile: "quick",
+      rounds: 2,
+      warmups: 1,
+      mode: "headless",
+      absoluteEligible: false,
+      fixture: FIXTURE,
+      samples: { frameMs: [...Array<number>(28).fill(median), ...Array<number>(2).fill(p95)] },
+      scalars: { frameBudgetMs: 16.7, jankRatePct, probeMs: 40 },
+    }),
+    "utf8",
+  );
+}
+
+function runReport(phase: "check" | "confirm" | "final") {
+  const result = spawnSync(process.execPath, [REPORT, `--phase=${phase}`], {
+    env: perf.env(),
+    encoding: "utf8",
+  });
+  return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function report(): string {
+  const file = join(perf.outDir, "report.md");
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+}
+function row(metric: string): string {
+  return report().split("\n").find((line) => line.startsWith(`| ${ID} | ${metric} |`)) ?? "";
+}
+function ids(file: string): string[] {
+  const path = join(perf.outDir, file);
+  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as string[]) : [];
+}
+
+describe("#483 headless CI 滚动辅助指标披露", () => {
+  it("Issue 三轮 p95 / 掉帧率噪声不再触发复测或 FAIL，frameMs 稳定时正常通过", () => {
+    writeBaseline("ci-ubuntu");
+    const rounds = [
+      { dir: "raw" as const, median: 24.3, p95: 33.6, jank: 22 },
+      { dir: "raw-retest" as const, median: 24.4, p95: 34.5, jank: 24 },
+      { dir: "raw-retest2" as const, median: 24.3, p95: 37.3, jank: 26 },
+    ];
+    for (const round of rounds) writeRound(round.dir, "ci-ubuntu", round.median, round.p95, round.jank);
+
+    expect(runReport("check").status).toBe(0);
+    expect(ids("retest.json")).toEqual([]);
+    expect(runReport("confirm").status).toBe(0);
+    expect(ids("retest2.json")).toEqual([]);
+    const final = runReport("final");
+
+    expect(final.status).toBe(0);
+    expect(report()).not.toContain("| FAIL");
+    expect(row("frameMs")).not.toContain("披露");
+    expect(row("frameMs.p95")).toContain("披露（headless CI 披露");
+    expect(row("jankRatePct")).toContain("披露（headless CI 披露");
+    expect(row("frameMs.p95")).toContain("33.6");
+  });
+
+  it("frameMs 主指标三轮真实恶化仍确认 FAIL，辅助行披露不掩盖主回归", () => {
+    writeBaseline("ci-ubuntu");
+    writeRound("raw", "ci-ubuntu", 33.6, 35.1, 22);
+    writeRound("raw-retest", "ci-ubuntu", 34.5, 36.2, 24);
+    writeRound("raw-retest2", "ci-ubuntu", 37.3, 40, 26);
+
+    expect(runReport("check").status).toBe(0);
+    expect(ids("retest.json")).toEqual([ID]);
+    expect(runReport("confirm").status).toBe(0);
+    expect(ids("retest2.json")).toEqual([ID]);
+    const final = runReport("final");
+
+    expect(final.status).toBe(1);
+    expect(row("frameMs")).toContain("FAIL（复测仍超阈值 + 末轮仍超）");
+    expect(row("frameMs.p95")).toContain("披露（headless CI 披露");
+    expect(row("jankRatePct")).toContain("披露（headless CI 披露");
+  });
+
+  it("非 CI 的 headless 对照仍保留 p95 三轮判定，披露不会全局误关", () => {
+    writeBaseline("local");
+    writeRound("raw", "local", 24.3, 33.6);
+    writeRound("raw-retest", "local", 24.4, 34.5);
+    writeRound("raw-retest2", "local", 24.3, 37.3);
+
+    expect(runReport("check").status).toBe(0);
+    expect(ids("retest.json")).toEqual([ID]);
+    expect(runReport("confirm").status).toBe(0);
+    expect(ids("retest2.json")).toEqual([ID]);
+    const final = runReport("final");
+
+    expect(final.status).toBe(1);
+    expect(row("frameMs")).not.toContain("FAIL");
+    expect(row("frameMs.p95")).toContain("FAIL（复测仍超阈值 + 末轮仍超）");
+    expect(row("frameMs.p95")).not.toContain("headless CI 披露");
+  });
+});
