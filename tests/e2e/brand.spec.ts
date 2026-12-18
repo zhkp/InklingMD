@@ -89,8 +89,23 @@ for (const mode of ["light", "dark"] as const) {
     const description = emptyState.locator("p");
     await expect(title).toBeVisible();
     await expect(description).toHaveText(
-      "从左侧侧边栏「打开」文件夹，或「打开文件」直接打开一个 .md 开始编辑",
+      "打开一个文件夹，或直接打开 Markdown 文件，在安静的纸面上开始书写",
     );
+    await expect(emptyState).toHaveCSS("background-image", "none");
+    const aura = await emptyState.evaluate((element) => {
+      const style = getComputedStyle(element, "::before");
+      return {
+        backgroundImage: style.backgroundImage,
+        pointerEvents: style.pointerEvents,
+        animationName: style.animationName,
+      };
+    });
+    expect(aura.backgroundImage).toContain("radial-gradient");
+    expect(aura.backgroundImage).toMatch(/(?:transparent|rgba\(0, 0, 0, 0\)) 70%\)$/);
+    expect(aura.pointerEvents).toBe("none");
+    expect(aura.animationName).toBe("empty-aura-breathe");
+    await expect(emptyState.getByRole("button", { name: "打开文件夹", exact: true })).toBeVisible();
+    await expect(emptyState.getByRole("button", { name: "打开文件", exact: true })).toBeVisible();
     const titleBox = await title.boundingBox();
     expect(logoBox && titleBox && logoBox.y + logoBox.height <= titleBox.y).toBe(true);
 
@@ -101,3 +116,33 @@ for (const mode of ["light", "dark"] as const) {
     await expect(openSidebar).toHaveCount(0);
   });
 }
+
+test("空状态主动作复用浏览器 mock 的文件夹与单文件打开流程", async ({ page }) => {
+  await page.goto("/");
+  const emptyState = page.locator(".empty-state");
+
+  await emptyState.getByRole("button", { name: "打开文件夹", exact: true }).click();
+  await expect(page.locator(".sidebar-title")).toHaveText("mock-workspace");
+  await expect(emptyState).toBeVisible();
+
+  await emptyState.getByRole("button", { name: "打开文件", exact: true }).click();
+  await expect(page.locator(".topbar-file")).toHaveText("intro.md");
+  await expect(emptyState).toHaveCount(0);
+});
+
+test("减少动态时空状态光晕静止且没有容器背景", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const emptyState = page.locator(".empty-state");
+  const aura = await emptyState.evaluate((element) => {
+    const style = getComputedStyle(element, "::before");
+    return {
+      animationDuration: style.animationDuration,
+      animationIterationCount: style.animationIterationCount,
+    };
+  });
+
+  await expect(emptyState).toHaveCSS("background-image", "none");
+  expect(Number.parseFloat(aura.animationDuration)).toBeLessThanOrEqual(0.001);
+  expect(aura.animationIterationCount).toBe("1");
+});
