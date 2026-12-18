@@ -28,18 +28,22 @@ describe("#226 导出：主题描述符", () => {
   beforeEach(() => {
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("data-theme-id");
+    document.documentElement.removeAttribute("data-content-spacing");
   });
 
   it("从文档根读 data-theme / data-theme-id（缺失时回落默认主题）", () => {
     expect(currentThemeDescriptor()).toEqual({
       themeId: "builtin:light",
       mode: "light",
+      contentSpacing: "balanced",
     });
     document.documentElement.setAttribute("data-theme", "dark");
     document.documentElement.setAttribute("data-theme-id", "bundled:drake-dark");
+    document.documentElement.setAttribute("data-content-spacing", "compact");
     expect(currentThemeDescriptor()).toEqual({
       themeId: "bundled:drake-dark",
       mode: "dark",
+      contentSpacing: "compact",
     });
   });
 });
@@ -48,7 +52,7 @@ describe("#226 导出：独立文档的样式与结构", () => {
   it("层序声明与 index.html 同句，且在样式最前", () => {
     const css = buildExportCss(['@layer base { .editor-scroll .milkdown { color: #111 } }']);
     expect(css.startsWith(LAYER_STATEMENT)).toBe(true);
-    expect(css.split("\n")[0]).toBe("@layer base, theme, user;");
+    expect(css.split("\n")[0]).toBe("@layer base, theme, preferences, user;");
   });
 
   it("内联当前文档的样式表（保持顺序）→ 主题/自定义 CSS 一并跟随", async () => {
@@ -61,7 +65,7 @@ describe("#226 导出：独立文档的样式与结构", () => {
     expect(skipped).toEqual([]);
     expect(sheets).toHaveLength(3);
     const css = buildExportCss(sheets);
-    // 三个层的内容都在，且顺序 = 文档顺序（层内后者胜 + 层序 base < theme < user）
+    // 三个层的内容都在，且顺序 = 文档顺序（层内后者胜；完整层序另含 preferences）
     expect(css.indexOf("#111")).toBeLessThan(css.indexOf("#eee"));
     expect(css.indexOf("#eee")).toBeLessThan(css.indexOf("#f00"));
   });
@@ -111,7 +115,7 @@ describe("#226 导出：独立文档的样式与结构", () => {
   });
 
   it("正文包回 `.editor-scroll > .milkdown` 两层（否则后代选择器一行都不命中）", () => {
-    const html = buildThemedStandaloneHTML(BODY, "t", [], { themeId: "builtin:light", mode: "light" });
+    const html = buildThemedStandaloneHTML(BODY, "t", [], { themeId: "builtin:light", mode: "light", contentSpacing: "balanced" });
     expect(html).toContain('<div class="editor-scroll"><div class="milkdown"><h1>标题</h1>');
     expect(html).toContain("</div></div>");
   });
@@ -120,15 +124,17 @@ describe("#226 导出：独立文档的样式与结构", () => {
     const html = buildThemedStandaloneHTML(BODY, "t", [], {
       themeId: "bundled:notion-dark",
       mode: "dark",
+      contentSpacing: "compact",
     });
     expect(html).toContain('data-theme="dark"');
     expect(html).toContain('data-theme-id="bundled:notion-dark"');
+    expect(html).toContain('data-content-spacing="compact"');
     expect(html).toContain(LAYER_STATEMENT);
   });
 
   it("标题转义（不引入 XSS/破结构）", () => {
     const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const html = buildThemedStandaloneHTML(BODY, '<script>x</script>', [], { themeId: "builtin:light", mode: "light" }, escape);
+    const html = buildThemedStandaloneHTML(BODY, '<script>x</script>', [], { themeId: "builtin:light", mode: "light", contentSpacing: "balanced" }, escape);
     expect(html).not.toContain("<script>x</script>");
     expect(html).toContain("&lt;script&gt;x&lt;/script&gt;");
   });

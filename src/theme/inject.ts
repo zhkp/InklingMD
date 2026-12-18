@@ -6,7 +6,7 @@
  *   自定义 CSS 注入 `<style id="inkling-custom-theme">`，内容包 `@layer user { … }`（最高层，**不剥 `!important`**）；
  * - **N8**：主题 `<style>` 推迟到**一个微任务**注入 —— 静态 import 的模块图求值同步，微任务时
  *   `base` 层块（App.css / 组件 / vendor）已就绪 → 即使 `@layer` statement 被 CSP 拦 / 被误删 /
- *   被 Vite 重排，层序自然仍是 `base → theme → user`；`data-theme` 仍在模块顶层**同步写**（反 FOUC 不受影响）；
+ *   被 Vite 重排，层序自然仍是 `base → theme → preferences → user`；`data-theme` 仍在模块顶层**同步写**（反 FOUC 不受影响）；
  * - **N5**：不引入 `#inkling-style-host` 与 `MutationObserver`；插入协议 = 注入到 `<head>` 末尾；
  * - **N11-2（安全）**：主题 CSS 是不可信输入 → **必须 `textContent`**（禁止 `innerHTML` / 字符串拼接进 HTML）。
  */

@@ -99,7 +99,7 @@ async function bootAppModules() {
   document.head.innerHTML = "";
   const stmt = document.createElement("style");
   stmt.id = "inkling-layer-statement";
-  stmt.textContent = "@layer base, theme, user;";
+  stmt.textContent = "@layer base, theme, preferences, user;";
   document.head.appendChild(stmt);
   document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-theme-id");
@@ -281,7 +281,7 @@ describe("#404 便携目录搬家与升级迁移后的主题快照重校验", ()
     document.head.innerHTML = "";
     const stmt = document.createElement("style");
     stmt.id = "inkling-layer-statement";
-    stmt.textContent = "@layer base, theme, user;";
+    stmt.textContent = "@layer base, theme, preferences, user;";
     document.head.appendChild(stmt);
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("data-theme-id");

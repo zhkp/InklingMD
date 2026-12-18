@@ -52,7 +52,7 @@ beforeEach(() => {
   // 层序 statement 之外的注入元素应由被测代码创建（不预置），仅保留 statement 以贴近真实首帧
   const stmt = document.createElement("style");
   stmt.id = LAYER_STATEMENT_ID;
-  stmt.textContent = "@layer base, theme, user;";
+  stmt.textContent = "@layer base, theme, preferences, user;";
   document.head.appendChild(stmt);
 });
 

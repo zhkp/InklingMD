@@ -155,13 +155,13 @@ test.describe("CSS 层级模型（#224 S12/S13，dev）", () => {
     await openMockWorkspace(page);
   });
 
-  test("S12 层序 statement 为 base → theme → user（首个出现决定层序）", async ({ page }) => {
+  test("S12 层序 statement 为 base → theme → preferences → user（首个出现决定层序）", async ({ page }) => {
     await openFile(page, "math-demo.md");
     await expect
       .poll(async () => (await scanLayers(page)).statementNames, {
         timeout: 15_000,
       })
-      .toEqual(["base", "theme", "user"]);
+      .toEqual(["base", "theme", "preferences", "user"]);
   });
 
   test("S13/N17 渲染公式触发懒加载 katex 后，全部样式仍在层内（未分层规则=0，vendor_katex 含 @font-face）", async ({

@@ -2177,3 +2177,173 @@ button.save-indicator:focus-visible {
   }
 }
 }
+
+/* #479：应用偏好拥有垂直节奏；theme 保留字体、颜色与装饰，user 仍可最终覆盖。 */
+@layer preferences {
+:root,
+html[data-content-spacing="balanced"] {
+  --content-spacing-relaxed-line-height: 1.86;
+  --content-spacing-relaxed-paragraph-gap: 0.95rem;
+  --content-spacing-balanced-line-height: 1.72;
+  --content-spacing-balanced-paragraph-gap: 0.72rem;
+  --content-spacing-compact-line-height: 1.6;
+  --content-spacing-compact-paragraph-gap: 0.5rem;
+  --content-line-height: var(--content-spacing-balanced-line-height);
+  --content-paragraph-gap: var(--content-spacing-balanced-paragraph-gap);
+  --content-list-gap: 0.72rem;
+  --content-list-item-gap: 0.22rem;
+  --content-nested-list-gap: 0.16rem;
+  --content-block-gap: 0.85rem;
+  --content-quote-gap: 1.15rem;
+  --content-quote-padding-y: 0.65rem;
+  --content-quote-paragraph-gap: 0.28rem;
+  --content-rule-gap: 1.75rem;
+  --content-table-gap: 0.85rem;
+  --content-table-cell-padding-y: 0.48rem;
+  --content-heading-h1-padding-bottom: 0.7rem;
+  --content-heading-h1-top: 0.35rem;
+  --content-heading-h1-bottom: 1.35rem;
+  --content-heading-h2-top: 1.85rem;
+  --content-heading-h2-bottom: 0.7rem;
+  --content-heading-h3-top: 1.5rem;
+  --content-heading-h3-bottom: 0.45rem;
+  --content-heading-h4-top: 1.2rem;
+  --content-heading-h4-bottom: 0.3rem;
+  --content-heading-h5-top: 1.05rem;
+  --content-heading-h5-bottom: 0.28rem;
+  --content-heading-h6-top: 0.95rem;
+  --content-heading-h6-bottom: 0.22rem;
+}
+
+html[data-content-spacing="relaxed"] {
+  --content-line-height: var(--content-spacing-relaxed-line-height);
+  --content-paragraph-gap: var(--content-spacing-relaxed-paragraph-gap);
+  --content-list-gap: 0.95rem;
+  --content-list-item-gap: 0.32rem;
+  --content-nested-list-gap: 0.24rem;
+  --content-block-gap: 1.05rem;
+  --content-quote-gap: 1.45rem;
+  --content-quote-padding-y: 0.75rem;
+  --content-quote-paragraph-gap: 0.35rem;
+  --content-rule-gap: 2.2rem;
+  --content-table-gap: 1.05rem;
+  --content-table-cell-padding-y: 0.58rem;
+  --content-heading-h1-padding-bottom: 0.8rem;
+  --content-heading-h1-top: 0.5rem;
+  --content-heading-h1-bottom: 1.7rem;
+  --content-heading-h2-top: 2.3rem;
+  --content-heading-h2-bottom: 0.9rem;
+  --content-heading-h3-top: 1.85rem;
+  --content-heading-h3-bottom: 0.55rem;
+  --content-heading-h4-top: 1.5rem;
+  --content-heading-h4-bottom: 0.4rem;
+  --content-heading-h5-top: 1.3rem;
+  --content-heading-h5-bottom: 0.35rem;
+  --content-heading-h6-top: 1.2rem;
+  --content-heading-h6-bottom: 0.3rem;
+}
+
+html[data-content-spacing="compact"] {
+  --content-line-height: var(--content-spacing-compact-line-height);
+  --content-paragraph-gap: var(--content-spacing-compact-paragraph-gap);
+  --content-list-gap: 0.5rem;
+  --content-list-item-gap: 0.14rem;
+  --content-nested-list-gap: 0.1rem;
+  --content-block-gap: 0.6rem;
+  --content-quote-gap: 0.82rem;
+  --content-quote-padding-y: 0.5rem;
+  --content-quote-paragraph-gap: 0.2rem;
+  --content-rule-gap: 1.3rem;
+  --content-table-gap: 0.6rem;
+  --content-table-cell-padding-y: 0.38rem;
+  --content-heading-h1-padding-bottom: 0.58rem;
+  --content-heading-h1-top: 0.25rem;
+  --content-heading-h1-bottom: 1.05rem;
+  --content-heading-h2-top: 1.45rem;
+  --content-heading-h2-bottom: 0.5rem;
+  --content-heading-h3-top: 1.15rem;
+  --content-heading-h3-bottom: 0.35rem;
+  --content-heading-h4-top: 0.95rem;
+  --content-heading-h4-bottom: 0.22rem;
+  --content-heading-h5-top: 0.82rem;
+  --content-heading-h5-bottom: 0.2rem;
+  --content-heading-h6-top: 0.72rem;
+  --content-heading-h6-bottom: 0.18rem;
+}
+
+.editor-scroll .milkdown p {
+  margin-block: var(--content-paragraph-gap);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown ul,
+.editor-scroll .milkdown ol {
+  margin-block: var(--content-list-gap);
+}
+.editor-scroll .milkdown li {
+  margin-block: var(--content-list-item-gap);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown li > ul,
+.editor-scroll .milkdown li > ol {
+  margin-block: var(--content-nested-list-gap);
+}
+.editor-scroll .milkdown blockquote {
+  margin-block: var(--content-quote-gap);
+  padding-block: var(--content-quote-padding-y);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown blockquote p {
+  margin-block: var(--content-quote-paragraph-gap);
+}
+.editor-scroll .milkdown hr {
+  margin-block: var(--content-rule-gap);
+}
+.editor-scroll .milkdown table {
+  margin-block: var(--content-table-gap);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown th,
+.editor-scroll .milkdown td {
+  padding-block: var(--content-table-cell-padding-y);
+}
+.editor-scroll .milkdown h1 {
+  margin-block: var(--content-heading-h1-top) var(--content-heading-h1-bottom);
+  padding-bottom: var(--content-heading-h1-padding-bottom);
+  line-height: 1.32;
+}
+.editor-scroll .milkdown h2 {
+  margin-block: var(--content-heading-h2-top) var(--content-heading-h2-bottom);
+  line-height: 1.4;
+}
+.editor-scroll .milkdown h3 {
+  margin-block: var(--content-heading-h3-top) var(--content-heading-h3-bottom);
+  line-height: 1.5;
+}
+.editor-scroll .milkdown h4 {
+  margin-block: var(--content-heading-h4-top) var(--content-heading-h4-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown h5 {
+  margin-block: var(--content-heading-h5-top) var(--content-heading-h5-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown h6 {
+  margin-block: var(--content-heading-h6-top) var(--content-heading-h6-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown .code-block,
+.editor-scroll .milkdown .math-display,
+.editor-scroll .milkdown .mermaid-block,
+.editor-scroll .milkdown .callout-block,
+.editor-scroll .milkdown .toc-block,
+.editor-scroll .milkdown .frontmatter-block,
+.editor-scroll .milkdown dl {
+  margin-block: var(--content-block-gap);
+}
+.editor-scroll .milkdown .ProseMirror > :first-child {
+  margin-top: 0;
+}
+.editor-scroll .milkdown .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+}

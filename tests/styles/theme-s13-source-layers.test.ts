@@ -45,12 +45,12 @@ describe("S13 源级：21 个 base 入口全部入层 + statement 落点（N1/N2
     }
   });
 
-  it("index.html 内联层序 statement 内容为 @layer base, theme, user（且仅此一个内联样式块）", () => {
+  it("index.html 内联层序 statement 内容为 @layer base, theme, preferences, user（且仅此一个内联样式块）", () => {
     // 先剥 HTML 注释（注释文本里也写了 <style> 字样，不能让它干扰匹配）
     const html = readSrc("index.html").replace(/<!--[\s\S]*?-->/g, "");
     const styles = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)];
     expect(styles).toHaveLength(1);
-    expect(styles[0][1].replace(/\s+/g, " ").trim()).toBe("@layer base, theme, user;");
+    expect(styles[0][1].replace(/\s+/g, " ").trim()).toBe("@layer base, theme, preferences, user;");
     expect(styles[0][0]).toContain(`id="${layers.layerStatement.elementId}"`);
   });
 

@@ -1,9 +1,9 @@
 // 偏好设置面板（模态）
 // 集中展示可由用户开关的编辑器行为，直接读写 settings store，实时生效。
-// 包含：专注模式、打字机模式、公式自动编号、代码块语法高亮主题。
 
 import { useEffect, useState } from "react";
 import { useSettings, type CodeBlockTheme } from "../../store/settings";
+import type { ContentSpacing } from "../../theme/content-spacing";
 import { IconX } from "../icons";
 import "./SettingsPanel.css";
 import { RecoveryPanel } from "../Recovery/RecoveryPanel";
@@ -21,9 +21,20 @@ const CODE_THEME_OPTIONS: { value: CodeBlockTheme; label: string }[] = [
   { value: "none", label: "无高亮" },
 ];
 
+const CONTENT_SPACING_OPTIONS: {
+  value: ContentSpacing;
+  label: string;
+  description: string;
+}[] = [
+  { value: "relaxed", label: "宽松", description: "舒展从容，适合精读与演示" },
+  { value: "balanced", label: "适中", description: "均衡耐读 · 推荐" },
+  { value: "compact", label: "紧凑", description: "一屏更多内容，适合资料密集的长文" },
+];
+
 export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const formulaAutoNumber = useSettings((s) => s.formulaAutoNumber);
   const codeBlockTheme = useSettings((s) => s.codeBlockTheme);
+  const contentSpacing = useSettings((s) => s.contentSpacing);
   const focusMode = useSettings((s) => s.focusMode);
   const typewriterMode = useSettings((s) => s.typewriterMode);
   const autoPair = useSettings((s) => s.autoPair);
@@ -31,6 +42,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const privacyNoDraftOnDisk = useSettings((s) => s.privacyNoDraftOnDisk);
   const setFormulaAutoNumber = useSettings((s) => s.setFormulaAutoNumber);
   const setCodeBlockTheme = useSettings((s) => s.setCodeBlockTheme);
+  const setContentSpacing = useSettings((s) => s.setContentSpacing);
   const setFocusMode = useSettings((s) => s.setFocusMode);
   const setTypewriterMode = useSettings((s) => s.setTypewriterMode);
   const setAutoPair = useSettings((s) => s.setAutoPair);
@@ -61,120 +73,172 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="settings-body">
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">专注模式</span>
-              <span className="settings-desc">弱化非当前段落，聚焦当前内容</span>
-            </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={focusMode}
-              onChange={(e) => setFocusMode(e.target.checked)}
-            />
-          </label>
+          <section className="settings-group" aria-labelledby="settings-writing-title">
+            <h3 className="settings-group-title" id="settings-writing-title">写作</h3>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">专注模式</span>
+                <span className="settings-desc">弱化非当前段落，聚焦当前内容</span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={focusMode}
+                onChange={(e) => setFocusMode(e.target.checked)}
+              />
+            </label>
 
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">打字机模式</span>
-              <span className="settings-desc">当前编辑行始终保持在视窗垂直居中</span>
-            </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={typewriterMode}
-              onChange={(e) => setTypewriterMode(e.target.checked)}
-            />
-          </label>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">打字机模式</span>
+                <span className="settings-desc">当前编辑行始终保持在视窗垂直居中</span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={typewriterMode}
+                onChange={(e) => setTypewriterMode(e.target.checked)}
+              />
+            </label>
 
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">公式自动编号</span>
-              <span className="settings-desc">块级公式按文档顺序自动编号 (1)(2)…</span>
-            </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={formulaAutoNumber}
-              onChange={(e) => setFormulaAutoNumber(e.target.checked)}
-            />
-          </label>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">自动配对补全</span>
+                <span className="settings-desc">输入括号/引号自动配对，光标置中；选中文字输入符号则包裹</span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={autoPair}
+                onChange={(e) => setAutoPair(e.target.checked)}
+              />
+            </label>
 
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">自动配对补全</span>
-              <span className="settings-desc">输入括号/引号自动配对，光标置中；选中文字输入符号则包裹</span>
-            </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={autoPair}
-              onChange={(e) => setAutoPair(e.target.checked)}
-            />
-          </label>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">拼写检查</span>
+                <span className="settings-desc">浏览器原生拼写检查（红波浪线）</span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={spellcheck}
+                onChange={(e) => setSpellcheck(e.target.checked)}
+              />
+            </label>
+          </section>
 
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">拼写检查</span>
-              <span className="settings-desc">浏览器原生拼写检查（红波浪线）</span>
+          <section className="settings-group" aria-labelledby="settings-typography-title">
+            <h3 className="settings-group-title" id="settings-typography-title">排版</h3>
+            <div className="settings-spacing">
+              <div className="settings-label">
+                <span className="settings-name">行段间距</span>
+                <span className="settings-desc" id="content-spacing-description">
+                  调节正文行高与段落、标题、列表之间的留白节奏，实时生效
+                </span>
+              </div>
+              <div
+                className="spacing-options"
+                role="radiogroup"
+                aria-label="行段间距"
+                aria-describedby="content-spacing-description"
+              >
+                {CONTENT_SPACING_OPTIONS.map((option) => (
+                  <label
+                    className="spacing-option"
+                    data-spacing={option.value}
+                    key={option.value}
+                  >
+                    <input
+                      type="radio"
+                      name="content-spacing"
+                      className="spacing-option-input"
+                      value={option.value}
+                      checked={contentSpacing === option.value}
+                      aria-label={`${option.label}：${option.description}`}
+                      onChange={() => setContentSpacing(option.value)}
+                    />
+                    <span className="spacing-preview" aria-hidden="true">
+                      <span className="spacing-preview-paragraph">
+                        墨落纸面，字句成行。<br />让思绪自然舒展。
+                      </span>
+                      <span className="spacing-preview-paragraph">
+                        留白有序，段落分明。<br />阅读回到内容本身。
+                      </span>
+                    </span>
+                    <span className="spacing-option-label">{option.label}</span>
+                    <span className="spacing-option-description">{option.description}</span>
+                  </label>
+                ))}
+              </div>
             </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={spellcheck}
-              onChange={(e) => setSpellcheck(e.target.checked)}
-            />
-          </label>
 
-          <label className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">隐私模式：不把正文写到磁盘</span>
-              <span className="settings-desc">
-                关闭崩溃恢复副本；开启时会清掉本窗口已保留的副本，崩溃后未保存内容无法找回
-              </span>
+            <div className="settings-row settings-row-select">
+              <div className="settings-label">
+                <span className="settings-name">代码块语法高亮主题</span>
+                <span className="settings-desc">独立于应用明暗模式的代码配色</span>
+              </div>
+              <select
+                className="settings-select"
+                value={codeBlockTheme}
+                onChange={(e) => setCodeBlockTheme(e.target.value as CodeBlockTheme)}
+              >
+                {CODE_THEME_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
             </div>
-            <input
-              type="checkbox"
-              className="settings-toggle"
-              checked={privacyNoDraftOnDisk}
-              onChange={(e) => setPrivacyNoDraftOnDisk(e.target.checked)}
-            />
-          </label>
 
-          <div className="settings-row settings-row-select">
-            <div className="settings-label">
-              <span className="settings-name">代码块语法高亮主题</span>
-              <span className="settings-desc">独立于应用明暗模式的代码配色</span>
-            </div>
-            <select
-              className="settings-select"
-              value={codeBlockTheme}
-              onChange={(e) => setCodeBlockTheme(e.target.value as CodeBlockTheme)}
-            >
-              {CODE_THEME_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">公式自动编号</span>
+                <span className="settings-desc">块级公式按文档顺序自动编号 (1)(2)…</span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={formulaAutoNumber}
+                onChange={(e) => setFormulaAutoNumber(e.target.checked)}
+              />
+            </label>
+          </section>
 
-          <div className="settings-row">
-            <div className="settings-label">
-              <span className="settings-name">恢复未保存内容</span>
-              <span className="settings-desc">
-                查看崩溃 / 强制结束后留下的草稿副本，可选择性恢复或丢弃（只有标记为已处理、且超过 7 天的才会被清理）。
-              </span>
+          <section className="settings-group" aria-labelledby="settings-privacy-title">
+            <h3 className="settings-group-title" id="settings-privacy-title">数据与隐私</h3>
+            <label className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">隐私模式：不把正文写到磁盘</span>
+                <span className="settings-desc">
+                  关闭崩溃恢复副本；开启时会清掉本窗口已保留的副本，崩溃后未保存内容无法找回
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                className="settings-toggle"
+                checked={privacyNoDraftOnDisk}
+                onChange={(e) => setPrivacyNoDraftOnDisk(e.target.checked)}
+              />
+            </label>
+
+            <div className="settings-row">
+              <div className="settings-label">
+                <span className="settings-name">恢复未保存内容</span>
+                <span className="settings-desc">
+                  查看崩溃 / 强制结束后留下的草稿副本，可选择性恢复或丢弃（只有标记为已处理、且超过 7 天的才会被清理）。
+                </span>
+              </div>
+              <button
+                onClick={async () => {
+                  setRecoveryDrafts(await listDraftsForUi());
+                  setRecoveryOpen(true);
+                }}
+              >
+                查看副本
+              </button>
             </div>
-            <button
-              onClick={async () => {
-                setRecoveryDrafts(await listDraftsForUi());
-                setRecoveryOpen(true);
-              }}
-            >
-              查看副本
-            </button>
-          </div>
+          </section>
         </div>
         {recoveryOpen && (
           <RecoveryPanel
