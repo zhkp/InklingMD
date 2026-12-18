@@ -9,17 +9,20 @@ const h = vi.hoisted(() => ({
   minimize: vi.fn(async () => undefined),
   toggleMaximize: vi.fn(async () => undefined),
   close: vi.fn(async () => undefined),
+  scaleFactor: vi.fn(async () => 1),
+  invoke: vi.fn(async (_command: string, _args?: unknown) => undefined),
   unlisten: vi.fn(),
   onResized: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => h.isTauri }));
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => h.isTauri, invoke: h.invoke }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     isMaximized: h.isMaximized,
     minimize: h.minimize,
     toggleMaximize: h.toggleMaximize,
     close: h.close,
+    scaleFactor: h.scaleFactor,
     onResized: h.onResized,
   }),
 }));
@@ -47,6 +50,8 @@ beforeEach(() => {
   h.minimize.mockReset();
   h.toggleMaximize.mockReset();
   h.close.mockReset();
+  h.scaleFactor.mockReset().mockResolvedValue(1);
+  h.invoke.mockReset().mockResolvedValue(undefined);
   h.unlisten.mockReset();
   h.onResized.mockReset().mockImplementation(async (handler: () => void) => {
     h.resizeHandler = handler;
@@ -146,6 +151,53 @@ describe("#476 Windows / Linux 自绘标题栏", () => {
     await waitFor(() => expect(h.onResized).toHaveBeenCalledTimes(1));
     unmount();
     expect(h.unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("#481 Windows 上报 DPI 物理矩形，卸载时清空原生命中区域", async () => {
+    h.scaleFactor.mockResolvedValue(1.5);
+    const { unmount } = render(<TitleBar />);
+    const maximize = screen.getByRole("button", { name: "最大化" });
+    maximize.getBoundingClientRect = () => ({
+      x: 100,
+      y: 8,
+      left: 100,
+      top: 8,
+      right: 132,
+      bottom: 36,
+      width: 32,
+      height: 28,
+      toJSON: () => ({}),
+    }) as DOMRect;
+    window.dispatchEvent(new Event("resize"));
+
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("set_titlebar_maximize_rect", {
+        rect: { left: 150, top: 12, right: 198, bottom: 54 },
+      });
+    });
+    unmount();
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("set_titlebar_maximize_rect", { rect: null });
+    });
+  });
+
+  it("#481 标题栏空白右键打开系统菜单，按钮右键不拦截", async () => {
+    render(<TitleBar />);
+    const bar = document.querySelector(".app-titlebar")!;
+    fireEvent.contextMenu(bar);
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("show_titlebar_system_menu");
+    });
+    const menuCalls = h.invoke.mock.calls.filter(([command]) => command === "show_titlebar_system_menu").length;
+    fireEvent.contextMenu(screen.getByRole("button", { name: "最大化" }));
+    expect(h.invoke.mock.calls.filter(([command]) => command === "show_titlebar_system_menu")).toHaveLength(menuCalls);
+  });
+
+  it("#481 Linux 不触发 Windows 原生 IPC", async () => {
+    setUserAgent(LINUX_UA);
+    render(<TitleBar />);
+    await waitFor(() => expect(h.isMaximized).toHaveBeenCalled());
+    expect(h.invoke).not.toHaveBeenCalled();
   });
 
   it("窗口 API 失败不产生未处理的 rejection，也不打断标题栏渲染", async () => {

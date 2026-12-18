@@ -77,6 +77,30 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     expect(read("src/components/TitleBar/TitleBar.tsx")).toContain('import "./TitleBar.css"');
   });
 
+  it("#481 Windows Snap Layout / 系统菜单使用原生消息路径且仅对 Windows 启用", () => {
+    const rust = read("src-tauri/src/titlebar.rs");
+    expect(rust).toContain("WM_NCHITTEST");
+    expect(rust).toContain("HTMAXBUTTON");
+    expect(rust).toContain("WM_NCLBUTTONUP");
+    expect(rust).toContain("GetSystemMenu");
+    expect(rust).toContain("TrackPopupMenuEx");
+    expect(rust).toContain("WM_NCDESTROY");
+    expect(rust).toContain('#[cfg(target_os = "windows")]');
+
+    const frontend = read("src/components/TitleBar/TitleBar.tsx");
+    expect(frontend).toContain("set_titlebar_maximize_rect");
+    expect(frontend).toContain("show_titlebar_system_menu");
+    expect(frontend).toContain("scaleFactor()");
+    expect(frontend).toContain('closest("button")');
+
+    const lib = read("src-tauri/src/lib.rs");
+    expect(lib).toContain("titlebar::set_titlebar_maximize_rect");
+    expect(lib).toContain("titlebar::show_titlebar_system_menu");
+    const capabilities = read("src-tauri/capabilities/default.json");
+    expect(capabilities).toContain("allow-set-titlebar-maximize-rect");
+    expect(capabilities).toContain("allow-show-titlebar-system-menu");
+  });
+
   it("背景直接复用侧栏变量、无渐变、极淡中性分隔线；羽毛取强调色且无底托；标题与文件名标题同源", () => {
     const css = read("src/components/TitleBar/TitleBar.css");
     expect(css).toMatch(/\.app-titlebar\s*\{[^}]*height:\s*40px/s);
