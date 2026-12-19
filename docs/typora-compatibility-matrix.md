@@ -16,7 +16,7 @@
 
 ## 2. 选择器映射表（逐条状态）
 
-状态口径：**原生** = 原样可用；**映射** = 兼容层改写后落到本应用等价节点；**降级** = 部分生效/需登记差异；**不支持** = 明确丢弃并登记；**隔离** = 外壳归应用设计体系，仅保留约定自定义属性 token（结构声明与伪元素丢弃并登记，见 D30）。
+状态口径：**原生** = 原样可用；**映射** = 兼容层改写后落到本应用等价节点；**降级** = 部分生效/需登记差异；**不支持** = 明确丢弃并登记；**隔离** = 外壳归应用设计体系，仅保留白名单 `--code-block-*` 自定义属性 token（结构声明与伪元素丢弃并登记，见 D30）。
 
 | # | Typora 侧 | InklingMD 落点 | 状态 | 说明 |
 |---|---|---|---|---|
@@ -25,7 +25,7 @@
 | 3 | 裸标签（`table` / `code` / `img` / `a` / `input` …） | 前缀化 | 映射 | **隔离关键**：不加前缀会命中外壳同名元素 |
 | 4 | `tt` | `code` | 映射 | Typora 时代的行内代码标签 |
 | 5 | `#write table` / `th,td` / 斑马纹 | 前缀化 | 映射 | 表头底色 / 单元格 padding 生效 |
-| 6 | `.md-fences`（代码块容器） | 主体规则：`.code-block`（仅保留自定义属性 token）；伪元素规则：— | **隔离** | **#477：外壳归应用**。主体命中外壳的选择器（`.md-fences` / `#write .md-fences` / `pre.md-fences[…]` / `.code-block` 直写 / `:nth-child(An+B of .md-fences)` 等）另走 `shell` 分流：结构声明（`border` / `border-radius` / `padding` / `margin` / `background` / `color` / `font-*` 等）一律丢弃并记 `isolated-shell`，仅保留自定义属性（如 `--code-block-*`）；`.md-fences:before` / `::after` 等伪元素装饰规则（含 `:is()/:where()/:matches()`、`:nth-child(... of S)` 内嵌形态）整条丢弃（lapis 顶部空行根因）。外壳圆角 `--radius-md` / 边框 / 内高光 / 工具栏 / 行号栏由应用 `--code-block-*` + `data-code-theme` 体系统一拥有 |
+| 6 | `.md-fences`（代码块容器） | 主体规则：`.code-block`（仅保留白名单 `--code-block-*` token）；伪元素规则：— | **隔离** | **#477：外壳归应用**。主体命中外壳的选择器（`.md-fences` / `#write .md-fences` / `pre.md-fences[…]` / `.code-block` 直写 / `:nth-child(An+B of .md-fences)` 等）另走 `shell` 分流：结构声明（`border` / `border-radius` / `padding` / `margin` / `background` / `color` / `font-*` 等）一律丢弃并记 `isolated-shell`，仅保留白名单中的 `--code-block-*` 自定义属性 token（其它自定义属性：base/shell 层如 `--radius-md` 走 G8 `rejected-token`；content 非 code-block 如 `--editor-bg` 与主题私有变量走 `isolated-shell` 丢弃）；`.md-fences:before` / `::after` 等伪元素装饰规则（含 `:is()/:where()/:matches()`、`:nth-child(... of S)` 内嵌形态）整条丢弃（lapis 顶部空行根因）。外壳圆角 `--radius-md` / 边框 / 内高光 / 工具栏 / 行号栏由应用 `--code-block-*` + `data-code-theme` 体系统一拥有 |
 | 7 | `.md-lang`（代码块语言标签） | `.code-block-lang` | 映射 | 本应用是 `<select>`，字体/padding 生效，下拉箭头外观**降级** |
 | 8 | `.md-fences .CodeMirror` / `.cm-s-inner` / `.CodeMirror-*` / `.cm-*` | — | **不支持** | **一律丢弃**：语法高亮归 `codeBlockTheme`（G1，A2 修正） |
 | 9 | `.md-inline-math` | `.math-inline` | 映射 | 配色 / 字号 |
@@ -95,7 +95,7 @@
 | vue-dark.css | `user:vue-dark` | 155 → 79 | 6.57 ms | 37 | 172 | 0 | 0 | 0 | 0 | 1 / 12 | 0 |
 | vue.css | `user:vue` | 85 → 67 | 3.99 ms | 38 | 45 | 0 | 0 | 0 | 0 | 1 / 15 | 0 |
 
-> #477 起 `theme-compat-report.ts` 输出新增「外壳隔离」列与产物不变量（命中 `.code-block` 外壳的规则不得含非自定义属性声明或伪元素）并统计 `isolated-shell` 诊断；上表为 2026-10-07 的历史复算记录，未含该列。
+> #477 起 `theme-compat-report.ts` 输出新增「外壳隔离」列与产物不变量（命中 `.code-block` 外壳的规则不得含白名单 `--code-block-*` content token 之外的声明（结构声明 / 其它自定义属性）或伪元素）并统计 `isolated-shell` 诊断；上表为 2026-10-07 的历史复算记录，未含该列。
 
 **§D1 体积与耗时（实测，非估算）**：
 
@@ -116,7 +116,7 @@
 
 **丢弃构成**（矩阵行来源）：窗口级 UI 规则 ≈ 520 条、CodeMirror 专有规则 ≈ 45 条、专注模式装饰（`.md-focus`）38 条、其余为混合列表里不可映射项。
 
-**产物不变量（脚本强校验，6 款主题全部通过）**：无 `@import` 残留 · 无指向 asset 的样式表 · 无 `.cm-*`/`.CodeMirror*` 选择器（注释文本除外）· 前缀恒为 2 段 `.editor-scroll .milkdown` · 命中 `.code-block` 外壳的规则无结构声明与伪元素（#477，报告表格新增「外壳隔离」列与 `isolated-shell` 诊断计数）。
+**产物不变量（脚本强校验，6 款主题全部通过）**：无 `@import` 残留 · 无指向 asset 的样式表 · 无 `.cm-*`/`.CodeMirror*` 选择器（注释文本除外）· 前缀恒为 2 段 `.editor-scroll .milkdown` · 命中 `.code-block` 外壳的规则仅含白名单 `--code-block-*` content token，不含结构声明 / 其它自定义属性与伪元素（#477，报告表格新增「外壳隔离」列与 `isolated-shell` 诊断计数）。
 
 > 说明：主题 CSS 只到**编辑区容器**级（`.editor-scroll .milkdown`），外壳（顶栏/标签栏/侧边栏/状态栏/弹层）无主题规则命中 —— 这是「作用域不外溢」的机器可查证据（E2E 亦断言三层一致，见 §6）。
 
@@ -173,7 +173,7 @@
 | **D27** | **私有变量值里的主题字体族 / 动画名（N1）** | 设计集 N9 的重写范围只列 `font-family` / `font` / `animation` 属性，而 P0-5 要求私有变量原样保留 → `--my-font: "DemoFont", sans-serif` 里的族名不改 → `font-family: var(--my-font)` **静默回退** | **已实现**：私有变量**名**原样保留（P0-5），其**值**中 ∈「主题自身名称集合」的 font-family / keyframes 名同步改名（通用族/系统族不动）。单测覆盖 |
 | **D28** | **UNC 路径（N2）** | 归一化 `\\srv\share\a\b` 时丢掉一个前导斜杠 → 该形态就不再是合法 UNC，`toAssetUrl` 入参与越界判据同时失真 | **已实现**：UNC 双前导斜杠保留（含 `..` 折叠与 `isWithinRoot` 判定）；单测覆盖归一化 / 折叠 / 根内判定 |
 | **D29** | **§C9 越界判据的实现口径（评审阻塞 2）** | 原实现用**字符串前缀比较**（`abs.startsWith(root)`）→ `C:\themes\dark-extra\evil.png` 被误判为「在根内」而重写（且 `toLowerCase()` 让比较在 Linux 上变成大小写不敏感，同属偏差） | **已实现**：改为**路径边界比较**（`abs === root` 或 `abs.startsWith(root + 分隔符)`，先规范化并统一分隔符）；大小写口径**由路径形态决定**（Windows 语义不敏感 / POSIX 敏感），与运行平台无关。负例：同前缀兄弟目录必须降级 |
-| **D30** | **代码块外壳被 `.md-fences` 主题规则覆盖（#477）** | `@layer theme` 恒胜 `@layer base`，主题普通属性直写 `.md-fences` → `.code-block` 会抹掉外边框 / 圆角 / 内边距 / 背景；`lapis` 的 `.md-fences:before` 还会在卡片顶部撑出空行；第三方主题直写 `.code-block` 或 `:nth-child(... of .md-fences)` 同样可绕过映射改外壳；非标准函数式伪类参数内的 `.cm-*` / UI 标识可绕过 G1 | **已实现**：兼容层按主体是否命中 `.md-fences` / `.code-block` 外壳分流（`rewriteSelectorListSplit`，含 `:is()/:where()/:matches()` 与 `:nth-child/:nth-last-child(... of S)` 的 `of S` 判定，`:host()` / `::slotted()` 保守按内层主体判定）——外壳主体规则只保留自定义属性 token（结构声明丢弃并记 `isolated-shell`），伪元素规则（含嵌套形态）整条丢弃；`findForbidden` 对非 `PSEUDO_FUNCS` 伪类参数深扫 CM/UI 违规类（命中整条丢弃）；`notion / notion-dark / lapis / lapis-dark / drake / drake-dark` 产物零外壳结构覆盖（`tests/theme/typora-shell-isolation.test.ts`），`scripts/theme-compat-report.ts` 产物不变量与「外壳隔离」列同步校验。视觉层同时重构代码卡片 token（暖白表面 / 2:1 描边 / 工具栏内高光 / 内部分隔线，不使用高开销大模糊投影以守住 scroll-M-rich 帧间隔门禁），默认代码主题改为暖纸 `light` |
+| **D30** | **代码块外壳被 `.md-fences` 主题规则覆盖（#477）** | `@layer theme` 恒胜 `@layer base`，主题普通属性直写 `.md-fences` → `.code-block` 会抹掉外边框 / 圆角 / 内边距 / 背景；`lapis` 的 `.md-fences:before` 还会在卡片顶部撑出空行；第三方主题直写 `.code-block` 或 `:nth-child(... of .md-fences)` 同样可绕过映射改外壳；非标准函数式伪类参数内的 `.cm-*` / UI 标识可绕过 G1 | **已实现**：兼容层按主体是否命中 `.md-fences` / `.code-block` 外壳分流（`rewriteSelectorListSplit`，含 `:is()/:where()/:matches()` 与 `:nth-child/:nth-last-child(... of S)` 的 `of S` 判定，`:host()` / `::slotted()` 保守按内层主体判定）——外壳主体规则只保留白名单 `--code-block-*` content token（其它自定义属性按拒绝集 `rejected-token` 或 `isolated-shell` 丢弃，结构声明丢弃并记 `isolated-shell`），伪元素规则（含嵌套形态）整条丢弃；`findForbidden` 对非 `PSEUDO_FUNCS` 伪类参数深扫 CM/UI 违规类（命中整条丢弃）；`notion / notion-dark / lapis / lapis-dark / drake / drake-dark` 产物零外壳结构覆盖（`tests/theme/typora-shell-isolation.test.ts`），`scripts/theme-compat-report.ts` 产物不变量与「外壳隔离」列同步校验。视觉层同时重构代码卡片 token（暖白表面 / 2:1 描边 / 工具栏内高光 / 内部分隔线，不使用高开销大模糊投影以守住 scroll-M-rich 帧间隔门禁），默认代码主题改为暖纸 `light` |
 
 ## 6. 自动化边界（哪些能自动、哪些必须真机）
 

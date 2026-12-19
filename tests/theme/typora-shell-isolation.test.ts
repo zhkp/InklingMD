@@ -1,12 +1,14 @@
 // #477：预装 Typora 主题经兼容层改写后，不得产生命中 `.code-block` 外壳且覆盖结构属性的规则。
 // 覆盖全部预装主题（notion / notion-dark / lapis / lapis-dark / drake / drake-dark）与
-// 第三方主题常见写法：主体规则只允许自定义属性 token（`--code-block-*` 等），伪元素规则整条丢弃。
+// 第三方主题常见写法：主体规则只允许白名单 `--code-block-*` content token（其余自定义属性与
+// 结构声明一律丢弃），伪元素规则整条丢弃。
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "postcss";
 import { rewriteWithReport } from "../../src/theme/typora/rewrite";
 import { isCodeBlockShellSelector } from "../../src/theme/typora/selector";
+import { classifyToken, loadTokenWhitelist } from "../../src/theme/typora/tokens";
 
 const THEMES_DIR = resolve(process.cwd(), "src-tauri", "resources", "themes");
 const BUNDLED_THEMES = [
@@ -57,7 +59,11 @@ interface ShellViolation {
   declaration: string;
 }
 
-/** 检查改写产物：命中 `.code-block` 外壳的规则只能是自定义属性声明，且不得带伪元素 */
+const SHELL_TOKEN_WHITELIST = loadTokenWhitelist();
+const isShellAllowedToken = (prop: string): boolean =>
+  prop.startsWith("--code-block-") && classifyToken(prop, SHELL_TOKEN_WHITELIST) === "content";
+
+/** 检查改写产物：命中 `.code-block` 外壳的规则只能是白名单 `--code-block-*` content token，且不得带伪元素 */
 function findShellViolations(css: string): ShellViolation[] {
   const violations: ShellViolation[] = [];
   parse(css).walkRules((rule) => {
@@ -66,7 +72,7 @@ function findShellViolations(css: string): ShellViolation[] {
       violations.push({ selector: rule.selector, declaration: "pseudo-element" });
     }
     rule.walkDecls((decl) => {
-      if (!decl.prop.startsWith("--")) {
+      if (!isShellAllowedToken(decl.prop)) {
         violations.push({ selector: rule.selector, declaration: `${decl.prop}: ${decl.value}` });
       }
     });
@@ -121,6 +127,9 @@ describe("#477 预装主题 .md-fences 外壳隔离", () => {
   padding: 0.5rem;
   background: #123456;
   color: #abcdef;
+  --editor-bg: #112233;
+  --theme-private: red;
+  --code-block-custom: red;
   --code-block-bg: #fffdf9;
   --code-block-border: #bfb096;
 }
@@ -154,6 +163,9 @@ li:nth-child(1 of .cm-s-inner) {
     expect(out).not.toContain("#123456");
     expect(out).not.toContain("#abcdef");
     expect(out).not.toContain("#000000");
+    expect(out).not.toContain("--editor-bg");
+    expect(out).not.toContain("--theme-private");
+    expect(out).not.toContain("--code-block-custom");
     expect(out).not.toContain("::before");
     expect(out).not.toContain(":before");
     expect(out).not.toContain(".cm-s-inner");

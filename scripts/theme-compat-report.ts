@@ -20,6 +20,7 @@ import { dirname, join, resolve } from "node:path";
 import { parse } from "postcss";
 import { rewriteWithReport } from "../src/theme/typora/rewrite";
 import { EDITOR_PREFIX, isCodeBlockShellSelector } from "../src/theme/typora/selector";
+import { classifyToken, loadTokenWhitelist } from "../src/theme/typora/tokens";
 import type { ThemeDiagnostic } from "../src/theme/typora/types";
 
 const dir = resolve(process.argv[2] ?? "tmp/themes-probe");
@@ -101,7 +102,11 @@ for (const file of files) {
   ] as const;
   for (const [re, msg] of bad) if (re.test(ruleText)) violations.push(`${file}: ${msg}`);
 
-  // #477 产物不变量：命中代码块外壳 `.code-block` 的规则只允许自定义属性 token，且不得带伪元素
+  // #477 产物不变量：命中代码块外壳 `.code-block` 的规则只允许白名单 `--code-block-*` content token，
+  // 其它自定义属性/结构声明与伪元素一律不得出现
+  const whitelist = loadTokenWhitelist();
+  const isShellAllowedToken = (prop: string): boolean =>
+    prop.startsWith("--code-block-") && classifyToken(prop, whitelist) === "content";
   try {
     parse(result.css).walkRules((rule) => {
       if (!isCodeBlockShellSelector(rule.selector)) return;
@@ -109,9 +114,9 @@ for (const file of files) {
         violations.push(`${file}: 代码块外壳规则含伪元素装饰（${rule.selector}）`);
       }
       rule.walkDecls((decl) => {
-        if (!decl.prop.startsWith("--")) {
+        if (!isShellAllowedToken(decl.prop)) {
           violations.push(
-            `${file}: 代码块外壳规则含结构声明 ${decl.prop}（${rule.selector}）`,
+            `${file}: 代码块外壳规则含非白名单 --code-block-* 声明 ${decl.prop}（${rule.selector}）`,
           );
         }
       });

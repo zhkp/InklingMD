@@ -315,8 +315,8 @@ describe("#306 G1 + 作用域隔离：CM5 类与 Typora 窗口级 UI 规则被�
   });
 });
 
-describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留 token", () => {
-  it("主体规则的结构声明全部丢弃并登记 isolated-shell，仅保留自定义属性 token", () => {
+describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留白名单 token", () => {
+  it("主体规则的结构声明全部丢弃并登记 isolated-shell，仅保留白名单 --code-block-* token", () => {
     const { css: out, diagnostics } = run(`.md-fences {
   border: none;
   border-radius: 4px;
@@ -415,7 +415,7 @@ describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留
     expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
   });
 
-  it("混合列表含自定义属性 token：外壳分支单前缀且同一源声明不重复处置/诊断", () => {
+  it("混合列表含白名单 --code-block-* token：外壳分支单前缀且同一源声明不重复处置/诊断", () => {
     const { css: out, diagnostics } = run(
       `.md-fences, code { --code-block-bg: #fffdf9 !important; --text: #fff; border: none; }`,
     );
@@ -435,10 +435,76 @@ describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留
     expect(normalBlock).toMatch(/\bborder:\s*none;/);
     expect(normalBlock).not.toContain("--text");
     expect(normalBlock).not.toContain("!important");
-    // 外壳分支只保留合法自定义属性 token，不残留结构声明 / 越权 token
+    // 外壳分支只保留白名单 --code-block-* token，不残留结构声明 / 越权 token
     expect(shellBlock).toContain("--code-block-bg: #fffdf9");
     expect(shellBlock).not.toMatch(/\bborder\s*:/);
     expect(shellBlock).not.toContain("--text");
+  });
+
+  it("外壳主体只保留 --code-block-* 白名单 token；其他自定义属性被丢弃并登记", () => {
+    const shellOnly = run(
+      `.md-fences { --radius-md: 2px; --editor-bg: #000; --theme-private: red; --code-block-custom: red; --code-block-bg: #fffdf9; }
+.code-block { --editor-bg: #111; --code-block-border: #bfb096; }`,
+    );
+    expect(shellOnly.css).toContain("--code-block-bg: #fffdf9");
+    expect(shellOnly.css).toContain("--code-block-border: #bfb096");
+    expect(shellOnly.css).not.toContain("--radius-md");
+    expect(shellOnly.css).not.toContain("--editor-bg");
+    expect(shellOnly.css).not.toContain("--theme-private");
+    // 前缀像 --code-block-* 但不在白名单 content 列表的变量同样丢弃（白名单契约，不只是前缀）
+    expect(shellOnly.css).not.toContain("--code-block-custom");
+    expect(shellOnly.diagnostics.filter((d) => d.kind === "rejected-token")).toHaveLength(1);
+    expect(
+      shellOnly.diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--radius-md"),
+    ).toBe(true);
+    const shellOnlyIsolatedTargets = shellOnly.diagnostics
+      .filter((d) => d.kind === "isolated-shell")
+      .map((d) => d.target);
+    expect(shellOnlyIsolatedTargets).toHaveLength(4);
+    expect(shellOnlyIsolatedTargets).toEqual(
+      expect.arrayContaining([
+        "--editor-bg: #000",
+        "--theme-private: red",
+        "--code-block-custom: red",
+        "--editor-bg: #111",
+      ]),
+    );
+
+    const mixed = run(
+      `.md-fences, code { --editor-bg: #000; --theme-private: red; --code-block-custom: red; --radius-md: 2px; --code-block-bg: #fffdf9; border: none; }`,
+    );
+    expect(mixed.css).not.toContain("--radius-md");
+    const shellStart = mixed.css.indexOf(`${EDITOR_PREFIX} .code-block`);
+    expect(shellStart).toBeGreaterThan(0);
+    const normalBlock = mixed.css.slice(0, shellStart);
+    const shellBlock = mixed.css.slice(shellStart);
+    expect(normalBlock).toContain("--editor-bg: #000");
+    expect(normalBlock).toContain("--theme-private: red");
+    expect(normalBlock).toContain("--code-block-custom: red");
+    expect(normalBlock).toMatch(/\bborder:\s*none;/);
+    expect(shellBlock).not.toContain("--editor-bg");
+    expect(shellBlock).not.toContain("--theme-private");
+    expect(shellBlock).not.toContain("--code-block-custom");
+    expect(shellBlock).toContain("--code-block-bg: #fffdf9");
+    expect(shellBlock).not.toMatch(/\bborder\s*:/);
+    expect(
+      mixed.diagnostics.filter((d) => d.kind === "rejected-token"),
+    ).toHaveLength(1);
+    expect(
+      mixed.diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--radius-md"),
+    ).toBe(true);
+    const mixedIsolatedTargets = mixed.diagnostics
+      .filter((d) => d.kind === "isolated-shell")
+      .map((d) => d.target);
+    expect(mixedIsolatedTargets).toHaveLength(4);
+    expect(mixedIsolatedTargets).toEqual(
+      expect.arrayContaining([
+        "border: none",
+        "--editor-bg: #000",
+        "--theme-private: red",
+        "--code-block-custom: red",
+      ]),
+    );
   });
 
   it("9 层嵌套 :is(.md-fences) 仍被隔离（不得漏出结构声明）", () => {

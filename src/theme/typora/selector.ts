@@ -6,7 +6,7 @@
  *    → 剥离根级 compound 后整体收敛为 `.editor-scroll .milkdown`
  * C. 丢弃：CM5/CM 类（G1）、Typora 窗口级 UI 标识（Epic 非目标）、原生嵌套 `&`（降级）
  * D. #477 代码块外壳分流：主体命中 `.md-fences` / `.code-block` 的普通选择器走 `shell`
- *    分支（由 rewrite.ts 只保留自定义属性 token）；外壳伪元素规则整条丢弃
+ *    分支（由 rewrite.ts 只保留白名单 `--code-block-*` token）；外壳伪元素规则整条丢弃
  *
  * 不变量 I1（G6）：A/B 两类的输出前缀**恒为 2 段** `.editor-scroll .milkdown`，
  * 绝不产出 `.editor-scroll .milkdown .editor .ProseMirror` 这种 3–4 段形态。
@@ -109,7 +109,7 @@ const CM_CLASS_PATTERN = /^(cm-|CodeMirror)/;
 
 /**
  * #477：代码块外壳（`.md-fences` → `.code-block`）归应用设计体系统一所有。
- * 主体命中该类的选择器只允许承载自定义属性 token（由 rewrite.ts 过滤声明），
+ * 主体命中该类的选择器只允许承载白名单 `--code-block-*` 自定义属性 token（由 rewrite.ts 过滤声明），
  * 伪元素规则整条丢弃（lapis `.md-fences:before` 曾在卡片内顶部撑出空行）。
  * 同时识别应用类名 `.code-block` 直写：第三方主题不能绕过 `.md-fences` 映射直接改外壳。
  */
@@ -711,14 +711,14 @@ function rewriteSelectorNode(
 export interface RewrittenSelectorList {
   /** 非外壳选择器的改写结果；`null` 表示没有可保留的普通选择器 */
   normal: string | null;
-  /** 主体命中代码块外壳（`.md-fences` → `.code-block`）的选择器；仅允许承载自定义属性 token */
+  /** 主体命中代码块外壳（`.md-fences` → `.code-block`）的选择器；仅允许承载白名单 `--code-block-*` token */
   shell: string | null;
 }
 
 /**
  * #477：按「是否命中代码块外壳」分流改写选择器列表。
  * - `normal`：普通选择器，由 rewrite.ts 走原有声明处置；
- * - `shell`：主体命中 `.code-block` 外壳的普通选择器（不含伪元素），rewrite.ts 只保留自定义属性声明；
+ * - `shell`：主体命中 `.code-block` 外壳的普通选择器（不含伪元素），rewrite.ts 只保留白名单 `--code-block-*` token；
  * - 外壳伪元素选择器（`.md-fences:before` 等）在改写阶段直接丢弃并登记。
  */
 export function rewriteSelectorListSplit(

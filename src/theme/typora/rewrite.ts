@@ -7,7 +7,7 @@
  *   2. **`@import` 内联**（本地读取内联；远程/绝对/超深度/循环 → 丢弃并登记，P1-6）
  *   3. **全局名称**（I3/N9）：先建集合、再加前缀；`@property` 丢弃（N10）
  *   4. **选择器三分类前缀收敛**（§C1/§C2，结构化改写）+ **#477 代码块外壳分流**
- *      （主体命中 `.md-fences` / `.code-block` → shell：仅保留自定义属性；外壳伪元素整条丢弃）
+ *      （主体命中 `.md-fences` / `.code-block` → shell：仅保留白名单 `--code-block-*` token；外壳伪元素整条丢弃）
  *   5. **声明处置**：G8 变量白名单拒绝 + G12 剥 `!important` + §C9 `url()` 重写
  *   6. 序列化（**不含** `@layer theme { }` 包裹 —— 那是 #225 的注入职责，见 00 §5.2）
  */
@@ -24,7 +24,12 @@ import {
 import { inlineImports, rewriteUrlsInValue } from "./assets";
 import { collectGlobalNames, prefixGlobalNames } from "./global-names";
 import { defaultPathApi } from "./path";
-import { collectDiagnostics, type ThemeDiagnostic, type ThemeRewriteContext } from "./types";
+import {
+  collectDiagnostics,
+  type ThemeDiagnostic,
+  type ThemeRewriteContext,
+  type TokenWhitelist,
+} from "./types";
 
 /** 主题作用域前缀（全局名称用）：`themeId` 的短哈希，无需碰撞检测。 */
 export function themePrefix(themeId: string): string {
@@ -157,8 +162,17 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
     kind: "isolated-shell" as const,
     target: `${decl.prop}: ${decl.value}`,
     reason:
-      "#477：命中代码块外壳 `.code-block` 的结构声明被丢弃（外壳归应用设计体系所有；配色请通过 --code-block-* 等自定义属性 token 表达）",
+      "#477：命中代码块外壳 `.code-block` 的结构声明被丢弃（外壳归应用设计体系所有；配色请通过白名单 --code-block-* 自定义属性 token 表达）",
   });
+  const isolatedShellTokenDiagnostic = (decl: Declaration) => ({
+    kind: "isolated-shell" as const,
+    target: `${decl.prop}: ${decl.value}`,
+    reason:
+      "#477：外壳主体规则只允许 `--code-block-*` 白名单自定义属性 token；其它非拒绝集自定义属性（content 非 `--code-block-*` / 主题私有变量）在 `.md-fences` / `.code-block` 上被丢弃（base/shell 层变量由 G8 走 rejected-token；外壳几何与主题归应用设计体系所有）",
+  });
+  /** 外壳主体只允许白名单中的 `--code-block-*` token（#477 Codex review） */
+  const isShellAllowedToken = (prop: string, wl: TokenWhitelist): boolean =>
+    prop.startsWith("--code-block-") && classifyToken(prop, wl) === "content";
 
   for (const rule of rules) {
     const { normal, shell } = rewriteSelectorListSplit(rule.selector, report);
@@ -174,15 +188,24 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
       continue;
     }
 
-    // #477：主体命中 .md-fences → .code-block 外壳的规则只保留自定义属性 token；
-    // 结构声明（border / radius / padding / margin / background / color / font-* …）
-    // 一律丢弃并登记 —— 外壳（圆角、边框、阴影、工具栏、行号栏）归应用设计体系所有。
+    // #477：主体命中 .md-fences → .code-block 外壳的规则只保留白名单 `--code-block-*` token；
+    // 结构声明（border / radius / padding / margin / background / color / font-* …）一律丢弃并登记；
+    // 其它自定义属性（如 --radius-md / --editor-bg / 主题私有变量）也不得落到外壳上
+    // （base/shell 层走 G8 rejected-token；其余走 isolated-shell 丢弃）—— 外壳（圆角、边框、
+    // 阴影、工具栏、行号栏）归应用设计体系所有。
     // 外壳选择器必然包含 `.code-block`，不可能是 root 级收敛，故 wasRootScoped 恒为 false。
     if (normal === null) {
       rule.selector = shell;
       rule.walkDecls((decl) => {
-        if (decl.prop.startsWith("--")) return;
-        report(isolatedShellDiagnostic(decl));
+        if (!decl.prop.startsWith("--")) {
+          report(isolatedShellDiagnostic(decl));
+          decl.remove();
+          return;
+        }
+        if (isShellAllowedToken(decl.prop, whitelist)) return;
+        // base / shell 层白名单变量（如 `--radius-md`）保留给 processDeclarations 登记 rejected-token
+        if (isRejectedToken(decl.prop, whitelist)) return;
+        report(isolatedShellTokenDiagnostic(decl));
         decl.remove();
       });
       rule.walkDecls((decl) => processDeclarations(decl, false));
@@ -192,7 +215,7 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
 
     // 混合选择器（如 `.md-fences, code, tt`）：原规则归一为 normal 分支并只处置一次声明
     // （G12/G8/url 诊断不重复）；结构声明额外登记 isolated-shell（shell 分支不保留它们），
-    // 再克隆已处置的规则承载外壳允许的自定义属性 token。
+    // 再克隆已处置的规则承载外壳允许的白名单 `--code-block-*` token。
     rule.selector = normal;
     const wasRootScoped = normal === EDITOR_PREFIX;
     rule.walkDecls((decl) => {
@@ -202,7 +225,14 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
     const shellRule = rule.clone();
     shellRule.selector = shell;
     shellRule.walkDecls((decl) => {
-      if (!decl.prop.startsWith("--")) decl.remove();
+      if (decl.prop.startsWith("--") && isShellAllowedToken(decl.prop, whitelist)) return;
+      if (!decl.prop.startsWith("--")) {
+        decl.remove();
+        return;
+      }
+      // 混合规则的 normal 分支仍保留该合法内容/私有变量；shell 克隆分支只承载 --code-block-* token
+      report(isolatedShellTokenDiagnostic(decl));
+      decl.remove();
     });
     if (shellRule.nodes?.some((n) => n.type === "decl")) rule.after(shellRule);
   }
