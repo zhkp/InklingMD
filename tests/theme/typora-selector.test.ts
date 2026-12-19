@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   EDITOR_PREFIX,
-  rewriteSelectorList,
+  isCodeBlockShellSelector,
+  rewriteSelectorListSplit,
 } from "../../src/theme/typora/selector";
 import type { ThemeDiagnostic } from "../../src/theme/typora/types";
 
-/** 便捷：收集诊断并返回改写结果 */
-function rewrite(selector: string): { out: string | null; diags: ThemeDiagnostic[] } {
+const SHELL_EXCLUSION =
+  ":where(:not(.code-block, .code-block-toolbar, .code-block-lang, .code-block-cm, .code-block-copy, .code-block-copy-icons, .code-block-copy-icon, .code-block-copy-live, .code-block-placeholder, .code-block *))";
+
+/** 便捷：收集诊断并返回改写结果（普通分支 + #477 代码块外壳分支） */
+function rewrite(selector: string): {
+  out: string | null;
+  shell: string | null;
+  diags: ThemeDiagnostic[];
+} {
   const diags: ThemeDiagnostic[] = [];
-  const out = rewriteSelectorList(selector, (d) => diags.push(d));
-  return { out, diags };
+  const split = rewriteSelectorListSplit(selector, (d) => diags.push(d));
+  return { out: split.normal, shell: split.shell, diags };
 }
 
 /** I1（G6）：输出选择器的 class/attr/id 计数不得超过基线对应规则（基线 = 前缀 + 原选择器） */
@@ -29,7 +37,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       // 还隔着内容根 `.ProseMirror`（真实 DOM）→ `> X` 翻译为 `> * > X`（=「内容根的直系子」）
       ["#write > h1", `${EDITOR_PREFIX} > * > h1`],
       ["#write > h1:first-child", `${EDITOR_PREFIX} > * > h1:first-child`],
-      ["#write > *", `${EDITOR_PREFIX} > * > *`],
+      ["#write > *", `${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`],
       ["#write > ul > li", `${EDITOR_PREFIX} > * > ul > li`],
       // 紧凑写法（`#write>h3`）归一为「前缀 + 空格 + `>`」形态，与带空格写法输出一致
       ["#write>h3:before", `${EDITOR_PREFIX} > * > h3:before`],
@@ -42,12 +50,10 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       ["#write table thead th", `${EDITOR_PREFIX} table thead th`],
       ["#write strong", `${EDITOR_PREFIX} strong`],
       ["table", `${EDITOR_PREFIX} table`],
-      ["img", `${EDITOR_PREFIX} img`],
+      ["img", `${EDITOR_PREFIX} img${SHELL_EXCLUSION}`],
       ["a", `${EDITOR_PREFIX} a`],
       ["hr", `${EDITOR_PREFIX} hr`],
       ["tt", `${EDITOR_PREFIX} code`],
-      [".md-fences", `${EDITOR_PREFIX} .code-block`],
-      [".md-lang", `${EDITOR_PREFIX} .code-block-lang`],
       ["#write pre.md-meta-block", `${EDITOR_PREFIX} pre.frontmatter-block`],
       [".md-toc", `${EDITOR_PREFIX} .toc-block`],
       [".md-diagram-panel", `${EDITOR_PREFIX} .mermaid-block`],
@@ -70,13 +76,12 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       ["html", EDITOR_PREFIX],
       [":root", EDITOR_PREFIX],
       ["*", EDITOR_PREFIX],
-      ["#write *", `${EDITOR_PREFIX} *`],
+      ["#write *", `${EDITOR_PREFIX} *${SHELL_EXCLUSION}`],
       ["html body", EDITOR_PREFIX],
       ["html body h1", `${EDITOR_PREFIX} h1`],
       ["body p", `${EDITOR_PREFIX} p`],
       [":root h1", `${EDITOR_PREFIX} h1`],
       [".typora-export h1", `${EDITOR_PREFIX} h1`],
-      [".enable-diagrams pre.md-fences[lang=\"mermaid\"]", `${EDITOR_PREFIX} pre.code-block[lang="mermaid"]`],
       ["html.typora-export h1", `${EDITOR_PREFIX} h1`],
     ];
     it.each(cases)("%s → %s", (input, expected) => {
@@ -127,6 +132,220 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
     });
   });
 
+  describe("#477 代码块外壳隔离：主体命中 .md-fences 的选择器单独分流", () => {
+    it(".md-fences 与根级写法进 shell 分支（不再进入普通声明流）", () => {
+      const a = rewrite(".md-fences");
+      expect(a.out).toBeNull();
+      expect(a.shell).toBe(`${EDITOR_PREFIX} .code-block`);
+
+      const b = rewrite("#write .md-fences");
+      expect(b.out).toBeNull();
+      expect(b.shell).toBe(`${EDITOR_PREFIX} .code-block`);
+
+      const c = rewrite('.enable-diagrams pre.md-fences[lang="mermaid"]');
+      expect(c.out).toBeNull();
+      expect(c.shell).toBe(`${EDITOR_PREFIX} pre.code-block[lang="mermaid"]`);
+    });
+
+    it("外壳伪元素规则（:before / ::after）直接丢弃并登记", () => {
+      for (const input of [
+        ".md-fences:before",
+        ".md-fences::after",
+        ".md-fences:BEFORE",
+        "#write .md-fences:before",
+      ]) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out).toBeNull();
+        expect(shell).toBeNull();
+        expect(diags.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素"))).toBe(
+          true,
+        );
+      }
+    });
+
+    it("应用类名 .code-block 直写同样进 shell 分支（第三方主题不能绕过 .md-fences 映射）", () => {
+      const { out, shell } = rewrite(".code-block");
+      expect(out).toBeNull();
+      expect(shell).toBe(`${EDITOR_PREFIX} .code-block`);
+    });
+
+    it(":is()/:where()/:matches() 内的外壳伪元素同样判为 shell-pseudo 并丢弃", () => {
+      for (const input of [
+        ":is(.md-fences:before, code)",
+        ":where(.md-fences::after)",
+        ":matches(.md-fences:before)",
+      ]) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out).toBeNull();
+        expect(shell).toBeNull();
+        expect(diags.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素"))).toBe(
+          true,
+        );
+      }
+    });
+
+    it(":is(.md-fences, code) 整体归类 shell，防止结构声明泄露到外壳", () => {
+      const { out, shell } = rewrite(":is(.md-fences, code)");
+      expect(out).toBeNull();
+      expect(shell).toContain(".code-block");
+    });
+
+    it("深层嵌套 :is() 包裹 .md-fences 仍判为 shell（不得 fail-open）", () => {
+      const nest = (inner: string, depth: number) => {
+        let out = inner;
+        for (let i = 0; i < depth; i++) out = `:is(${out})`;
+        return out;
+      };
+      const shellRes = rewrite(nest(".md-fences", 12));
+      expect(shellRes.shell).toBeTruthy();
+      expect(shellRes.shell).toContain(".code-block");
+
+      // 负例：深层嵌套的非外壳选择器不得被误判为 shell
+      const normalRes = rewrite(nest("h1", 12));
+      expect(normalRes.shell).toBeNull();
+      expect(normalRes.out).toContain("h1");
+
+      // 深层嵌套里的外壳伪元素同样丢弃
+      const pseudoRes = rewrite(nest(".md-fences:before", 12));
+      expect(pseudoRes.out).toBeNull();
+      expect(pseudoRes.shell).toBeNull();
+      expect(pseudoRes.diags.some((d) => d.kind === "dropped-selector")).toBe(true);
+    });
+
+    it("深层嵌套 :is() 内的 CM / UI 违规类仍被丢弃（不得静默跳过）", () => {
+      const nest = (inner: string, depth: number) => {
+        let out = inner;
+        for (let i = 0; i < depth; i++) out = `:is(${out})`;
+        return out;
+      };
+      for (const bad of [".cm-s-inner", ".CodeMirror-gutters", "#typora-sidebar", ".outline-item"]) {
+        const { out, shell, diags } = rewrite(nest(bad, 10));
+        expect(out, `深层 ${bad} 必须被丢弃`).toBeNull();
+        expect(shell).toBeNull();
+        expect(diags.some((d) => d.kind === "dropped-selector")).toBe(true);
+      }
+    });
+
+    it(":nth-child(... of S) 的 of 参数决定外壳主体：命中 shell / 伪元素丢弃", () => {
+      const a = rewrite(":nth-child(2n+1 of .md-fences)");
+      expect(a.out).toBeNull();
+      expect(a.shell).toContain(":nth-child(2n+1 of .code-block)");
+
+      const b = rewrite(":nth-last-child(odd of .md-fences, code)");
+      expect(b.out).toBeNull();
+      expect(b.shell).toContain(".code-block");
+
+      const pseudo = rewrite(":nth-child(2 of .md-fences:before)");
+      expect(pseudo.out).toBeNull();
+      expect(pseudo.shell).toBeNull();
+      expect(pseudo.diags.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素"))).toBe(
+        true,
+      );
+
+      // 负例：非 of 形态 / 非外壳 of 参数保持普通改写
+      const normal = rewrite("li:nth-child(2n+1)");
+      expect(normal.shell).toBeNull();
+      expect(normal.out).toBe(`${EDITOR_PREFIX} li:nth-child(2n+1)`);
+      const codeOnly = rewrite("li:nth-child(1 of code)");
+      expect(codeOnly.shell).toBeNull();
+      expect(codeOnly.out).toContain("li:nth-child(1 of code)");
+    });
+
+    it(":nth-child(... of S) 参数内的 CM / UI 违规类仍被丢弃（G1）", () => {
+      const cases: [string, RegExp][] = [
+        ["li:nth-child(1 of :is(.cm-s-inner, h1))", /\.cm-s-inner/],
+        ["li:nth-child(1 of .CodeMirror-gutters)", /\.CodeMirror-gutters/],
+        ["li:nth-child(1 of #typora-sidebar)", /#typora-sidebar/],
+        ["li:nth-child(1 of .outline-item)", /\.outline-item/],
+      ];
+      for (const [input, token] of cases) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out, `${input} 含违规类 ${token} 必须整条丢弃`).toBeNull();
+        expect(shell).toBeNull();
+        expect(
+          diags.some((d) => d.kind === "dropped-selector" && token.test(d.reason)),
+          `${input} 应登记含 ${token} 的 dropped-selector 诊断`,
+        ).toBe(true);
+      }
+    });
+
+    it("混合列表只分流外壳项，inline code 分支保持普通改写", () => {
+      const { out, shell } = rewrite(".md-fences, code, tt");
+      expect(shell).toBe(`${EDITOR_PREFIX} .code-block`);
+      expect(out).toBe(`${EDITOR_PREFIX} code, ${EDITOR_PREFIX} code`);
+    });
+
+    it(".md-fences 后代规则（.md-fences .md-lang / .md-fences div）按外壳子树隔离；兄弟规则保留普通分支", () => {
+      for (const [input, expectedShell] of [
+        [".md-fences .md-lang", `${EDITOR_PREFIX} .code-block .code-block-lang`],
+        [".md-fences div", `${EDITOR_PREFIX} .code-block div`],
+        [".md-fences > .md-lang", `${EDITOR_PREFIX} .code-block > .code-block-lang`],
+      ] as const) {
+        const { out, shell } = rewrite(input);
+        expect(out, `${input} 不应走 normal`).toBeNull();
+        expect(shell).toBe(expectedShell);
+      }
+      const sibling = rewrite(".md-fences + p");
+      expect(sibling.shell).toBeNull();
+      expect(sibling.out).toBe(`${EDITOR_PREFIX} .code-block + p`);
+    });
+
+    it("外壳内部布局节点（语言栏/工具栏/CM 宿主/复制按钮）直接写同样走 shell 隔离", () => {
+      for (const [input, expectedShell] of [
+        [".md-lang", `${EDITOR_PREFIX} .code-block-lang`],
+        [".code-block-lang", `${EDITOR_PREFIX} .code-block-lang`],
+        [".code-block-toolbar", `${EDITOR_PREFIX} .code-block-toolbar`],
+        [".code-block-cm", `${EDITOR_PREFIX} .code-block-cm`],
+        [".code-block-copy", `${EDITOR_PREFIX} .code-block-copy`],
+      ] as const) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out, `${input} 不应走 normal`).toBeNull();
+        expect(shell).toBe(expectedShell);
+        expect(isCodeBlockShellSelector(shell!), `${input} 产物应被不变量判为外壳规则`).toBe(true);
+        expect(diags.some((d) => d.kind === "dropped-selector")).toBe(false);
+      }
+      for (const input of [
+        ".md-lang:before",
+        ".md-fences .md-lang::after",
+        ".code-block-toolbar:before",
+        ".code-block-copy::after",
+      ]) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out, `${input} 的伪元素规则应被隔离`).toBeNull();
+        expect(shell, `${input} 外壳伪元素规则应整条丢弃`).toBeNull();
+        expect(
+          diags.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+          `${input} 应登记伪元素丢弃诊断`,
+        ).toBe(true);
+      }
+    });
+
+    it("普通分支追加零特异性完整外壳排除：不抬高特异性且不重复追加", () => {
+      const div = rewrite("div");
+      expect(div.out).toBe(`${EDITOR_PREFIX} div${SHELL_EXCLUSION}`);
+      expect(div.out).not.toContain("div:not(");
+      // `:where(...)` 特异性为 0：剔除零特异性排除后 class/id 计数与朴素形态一致
+      const withoutZeroWhere = (s: string) => s.replace(/:where\(.*\)$/, "");
+      const naive = specificityParts(`${EDITOR_PREFIX} div`);
+      const actual = specificityParts(withoutZeroWhere(div.out!));
+      expect(actual.classes).toBeLessThanOrEqual(naive.classes);
+      expect(actual.ids).toBeLessThanOrEqual(naive.ids);
+      const star = rewrite("#write > *");
+      expect(star.out).toBe(`${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`);
+      expect(specificityParts(withoutZeroWhere(star.out!)).classes).toBeLessThanOrEqual(
+        specificityParts(`${EDITOR_PREFIX} > * > *`).classes,
+      );
+      // 已确定不可能命中外壳的普通选择器（非 div/内部标签/已知非外壳映射）不附加
+      expect(rewrite(".md-math-block").out).toBe(`${EDITOR_PREFIX} .math-display`);
+      expect(rewrite("h1:not(.foo)").out).toBe(`${EDITOR_PREFIX} h1:not(${EDITOR_PREFIX} .foo)`);
+      // 伪元素规则排除条件位于伪元素之前（合法 CSS）
+      expect(rewrite("div::before").out).toBe(
+        `${EDITOR_PREFIX} div${SHELL_EXCLUSION}::before`,
+      );
+      expect(isCodeBlockShellSelector(div.out!)).toBe(false);
+    });
+  });
+
   describe("§C2 边界：:is()/:not() 内层参数与条件规则", () => {
     it(":is() 的每个内层参数都要加前缀", () => {
       const { out } = rewrite(":is(h1, h2)");
@@ -149,7 +368,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
   describe("§4.3 直系子语义（`>` 不允许静默失效或误命中内容根）", () => {
     it("`#write > X` 不再打到内容根（`.milkdown` 的直系子）", () => {
       const { out } = rewrite("#write > div");
-      expect(out).toBe(`${EDITOR_PREFIX} > * > div`);
+      expect(out).toBe(`${EDITOR_PREFIX} > * > div${SHELL_EXCLUSION}`);
       // 反例形态（评审实测的误命中原型）：`.milkdown > div` 会命中内容根 `.ProseMirror`
       expect(out).not.toBe(`${EDITOR_PREFIX} > div`);
     });
@@ -170,7 +389,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
     });
 
     it("`> *` 形态：`#write > *` 映射为内容根的直系子（仍是「一层」语义）", () => {
-      expect(rewrite("#write > *").out).toBe(`${EDITOR_PREFIX} > * > *`);
+      expect(rewrite("#write > *").out).toBe(`${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`);
     });
 
     it("`:has()` 内层不加前缀（相对选择器）；**仅当主体是内容根**时 `>` 才翻译", () => {
@@ -178,6 +397,10 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       expect(rewrite("#write:has(p)").out).toBe(`${EDITOR_PREFIX}:has(p)`);
       const { diags } = rewrite("#write:has(> table)");
       expect(diags.some((d) => d.reason.includes("§4.3 直系子翻译"))).toBe(true);
+      // CSS 伪类名大小写不敏感：:HAS 的根级搬运与直系子翻译必须与小写一致
+      expect(rewrite("#write:HAS(> table)").out).toBe(`${EDITOR_PREFIX}:HAS(> * > table)`);
+      const upper = rewrite("#write:HAS(> table)");
+      expect(upper.diags.some((d) => d.reason.includes("§4.3 直系子翻译"))).toBe(true);
     });
 
     it("主体不是内容根的 `:has()`：内层保持原样（内容根之下与 Typora 同构）", () => {
@@ -206,7 +429,6 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       "#write > h3:before",
       "#write > h1",
       "#write:has(> table)",
-      ".md-fences",
       "table",
       "#write table thead th",
       ":is(h1, h2)",
@@ -223,6 +445,13 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       // 前缀只有两个 class（.editor-scroll .milkdown）
       const prefixSegments = out!.slice(0, EDITOR_PREFIX.length).split(/\s+/);
       expect(prefixSegments).toEqual([".editor-scroll", ".milkdown"]);
+    });
+
+    it("外壳分支输出（.md-fences）同样满足 2 段前缀不变量", () => {
+      const { shell } = rewrite(".md-fences");
+      expect(shell).toBe(`${EDITOR_PREFIX} .code-block`);
+      expect(shell!).not.toContain(".editor ");
+      expect(shell!).not.toContain(".ProseMirror");
     });
 
     it("前缀深度不变量：输出的 class 计数不超过「前缀 + 原选择器」的朴素形态", () => {
