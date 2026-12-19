@@ -7,7 +7,7 @@
  *   2. **`@import` 内联**（本地读取内联；远程/绝对/超深度/循环 → 丢弃并登记，P1-6）
  *   3. **全局名称**（I3/N9）：先建集合、再加前缀；`@property` 丢弃（N10）
  *   4. **选择器三分类前缀收敛**（§C1/§C2，结构化改写）+ **#477 代码块外壳分流**
- *      （主体命中 `.md-fences` / `.code-block` → shell：仅保留白名单 `--code-block-*` token；外壳伪元素整条丢弃）
+ *      （命中代码块外壳宿主 `.md-fences`/`.code-block` 或内部布局节点 `.md-lang`/`.code-block-toolbar`/`.code-block-cm`/`.code-block-copy` 等，或经后代/子代组合子锚定外壳子树 → shell：仅保留白名单 `--code-block-*` token；外壳伪元素整条丢弃）
  *   5. **声明处置**：G8 变量白名单拒绝 + G12 剥 `!important` + §C9 `url()` 重写
  *   6. 序列化（**不含** `@layer theme { }` 包裹 —— 那是 #225 的注入职责，见 00 §5.2）
  */
@@ -162,13 +162,13 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
     kind: "isolated-shell" as const,
     target: `${decl.prop}: ${decl.value}`,
     reason:
-      "#477：命中代码块外壳 `.code-block` 的结构声明被丢弃（外壳归应用设计体系所有；配色请通过白名单 --code-block-* 自定义属性 token 表达）",
+      "#477：命中代码块外壳（宿主/内部布局节点或其子树）的结构声明被丢弃（外壳归应用设计体系所有；配色请通过白名单 --code-block-* 自定义属性 token 表达）",
   });
   const isolatedShellTokenDiagnostic = (decl: Declaration) => ({
     kind: "isolated-shell" as const,
     target: `${decl.prop}: ${decl.value}`,
     reason:
-      "#477：外壳主体规则只允许 `--code-block-*` 白名单自定义属性 token；其它非拒绝集自定义属性（content 非 `--code-block-*` / 主题私有变量）在 `.md-fences` / `.code-block` 上被丢弃（base/shell 层变量由 G8 走 rejected-token；外壳几何与主题归应用设计体系所有）",
+      "#477：外壳规则只允许 `--code-block-*` 白名单自定义属性 token；其它非拒绝集自定义属性（content 非 `--code-block-*` / 主题私有变量）在代码块外壳宿主及内部布局节点上被丢弃（base/shell 层变量由 G8 走 rejected-token；外壳几何与主题归应用设计体系所有）",
   });
   /** 外壳主体只允许白名单中的 `--code-block-*` token（#477 Codex review） */
   const isShellAllowedToken = (prop: string, wl: TokenWhitelist): boolean =>
@@ -188,7 +188,7 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
       continue;
     }
 
-    // #477：主体命中 .md-fences → .code-block 外壳的规则只保留白名单 `--code-block-*` token；
+    // #477：命中代码块外壳宿主/内部布局节点或其子树（主体命中或经后代/子代锚定）的规则只保留白名单 `--code-block-*` token；
     // 结构声明（border / radius / padding / margin / background / color / font-* …）一律丢弃并登记；
     // 其它自定义属性（如 --radius-md / --editor-bg / 主题私有变量）也不得落到外壳上
     // （base/shell 层走 G8 rejected-token；其余走 isolated-shell 丢弃）—— 外壳（圆角、边框、

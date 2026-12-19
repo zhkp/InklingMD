@@ -519,6 +519,45 @@ describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留
     expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
   });
 
+  it("外壳内部布局节点（语言栏/工具栏/CM 宿主/复制按钮）结构声明丢弃、仅保留白名单 token", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences .md-lang { display: none; padding: 0; --code-block-bg: #fffdf9; }
+.code-block-toolbar { display: none; background: red; --code-block-toolbar-bg: #f0eade; }
+.code-block-cm { padding: 42px; --code-block-bg: #fffdf9; }
+.code-block-copy { display: none; }
+.code-block-copy::before { content: " "; display: block; }`,
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block .code-block-lang`);
+    expect(out).toContain("--code-block-bg: #fffdf9");
+    expect(out).toContain("--code-block-toolbar-bg: #f0eade");
+    expect(out).not.toContain("display: none");
+    expect(out).not.toContain("padding: 0");
+    expect(out).not.toContain("padding: 42px");
+    expect(out).not.toContain("background: red");
+    expect(out).not.toContain("::before");
+    expect(out).not.toMatch(/\.code-block-copy\s*\{/);
+    const isolated = diagnostics.filter((d) => d.kind === "isolated-shell");
+    expect(isolated.map((d) => d.target)).toEqual(
+      expect.arrayContaining(["display: none", "padding: 0", "background: red", "padding: 42px"]),
+    );
+    expect(
+      diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+    ).toBe(true);
+  });
+
+  it("普通分支外壳排除为零特异性 :where(:not(...))，不抬高主题规则特异性", () => {
+    const { css: out } = run(
+      `div { color: rgb(255, 0, 0); }
+.md-math-block { color: rgb(0, 0, 255); }`,
+    );
+    expect(out).toContain(
+      `${EDITOR_PREFIX} div:where(:not(.code-block, .code-block-toolbar, .code-block-lang, .code-block-cm, .code-block-copy, .code-block-copy-icons, .code-block-copy-icon, .code-block-copy-live, .code-block-placeholder, .code-block *))`,
+    );
+    expect(out).not.toContain("div:not(");
+    expect(out).toContain(`${EDITOR_PREFIX} .math-display`);
+    expect(out).not.toContain(".math-display:where(:not(");
+  });
+
   it(":nth-child(... of S) 命中 .md-fences 外壳时同样隔离；参数内 CM/UI 类整条丢弃", () => {
     const { css: out, diagnostics } = run(
       `:nth-child(2n+1 of .md-fences) { border: none; background: red; --code-block-bg: #fefcf7; }

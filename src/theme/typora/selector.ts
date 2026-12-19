@@ -108,12 +108,71 @@ const UI_CLASS_PATTERNS: readonly RegExp[] = [
 const CM_CLASS_PATTERN = /^(cm-|CodeMirror)/;
 
 /**
- * #477：代码块外壳（`.md-fences` → `.code-block`）归应用设计体系统一所有。
- * 主体命中该类的选择器只允许承载白名单 `--code-block-*` 自定义属性 token（由 rewrite.ts 过滤声明），
+ * #477：代码块外壳（`.md-fences` → `.code-block`）及其内部布局节点归应用设计体系统一所有。
+ * 主体命中这些类的选择器只允许承载白名单 `--code-block-*` 自定义属性 token（由 rewrite.ts 过滤声明），
  * 伪元素规则整条丢弃（lapis `.md-fences:before` 曾在卡片内顶部撑出空行）。
- * 同时识别应用类名 `.code-block` 直写：第三方主题不能绕过 `.md-fences` 映射直接改外壳。
+ * - `.code-block` 直写同样识别：第三方主题不能绕过 `.md-fences` 映射直接改外壳；
+ * - 内部布局节点（语言栏 `.md-lang`/`.code-block-lang`、工具栏 `.code-block-toolbar`、CM 宿主
+ *   `.code-block-cm`、复制按钮 `.code-block-copy` 等）一并隔离：主题不得隐藏/改坏工具栏与宿主布局；
+ * - 经后代/子代组合子锚定到外壳子树的规则（如 `.md-fences .md-lang` / `.md-fences div`）同样按外壳隔离；
+ *   `+` / `~` 兄弟组合子不算外壳祖先。
  */
-const CODE_BLOCK_SHELL_CLASSES = new Set(["md-fences", "code-block"]);
+const CODE_BLOCK_SHELL_CLASSES = new Set([
+  "md-fences",
+  "code-block",
+  "md-lang",
+  "code-block-lang",
+  "code-block-toolbar",
+  "code-block-cm",
+  "code-block-copy",
+  "code-block-copy-icons",
+  "code-block-copy-icon",
+  "code-block-copy-live",
+  "code-block-placeholder",
+]);
+
+/** 输出层零特异性排除条件需覆盖的全部应用壳类（宿主 + 内部布局节点） */
+const SHELL_APP_CLASSES = [
+  "code-block",
+  "code-block-toolbar",
+  "code-block-lang",
+  "code-block-cm",
+  "code-block-copy",
+  "code-block-copy-icons",
+  "code-block-copy-icon",
+  "code-block-copy-live",
+  "code-block-placeholder",
+] as const;
+
+/** 普通分支追加的零特异性完整外壳排除（宿主 + 内部布局节点 + 壳内后代子树） */
+const SHELL_EXCLUSION_SELECTOR = `:where(:not(${SHELL_APP_CLASSES.map((c) => `.${c}`).join(", ")}, .code-block *))`;
+
+/** 外壳内部布局节点的真实标签（语言栏/复制按钮/占位 pre/图标 svg 与 CM 子节点等） */
+const SHELL_INTERNAL_TAGS = new Set([
+  "select",
+  "button",
+  "pre",
+  "span",
+  "option",
+  "svg",
+  "path",
+  "polyline",
+  "line",
+  "circle",
+  "rect",
+  "polygon",
+  "br",
+  "img",
+]);
+
+/** 已知只属于非外壳节点的应用类（DOC_CLASS_MAP 目标值 + 编辑区结构类） */
+const KNOWN_NON_SHELL_APP_CLASSES = new Set<string>([
+  "editor-scroll",
+  "milkdown",
+  "editor",
+  "ProseMirror",
+  ...Object.values(DOC_CLASS_MAP).filter((v) => !CODE_BLOCK_SHELL_CLASSES.has(v)),
+]);
 
 type ShellSubjectMatch = "none" | "shell" | "shell-pseudo";
 
@@ -288,15 +347,34 @@ function nodeTargetsCodeBlockShell(node: selectorParser.Node): ShellSubjectMatch
   return "none";
 }
 
-/** 判定节点列表的主体（最后一个 compound）是否命中代码块外壳 */
-function nodesTargetCodeBlockShell(nodes: selectorParser.Node[]): ShellSubjectMatch {
-  const { compounds } = splitNodeCompounds(nodes);
-  const subject = compounds[compounds.length - 1] ?? [];
+/** 单个 compound 命中代码块外壳的判定（含伪元素标记） */
+function compoundTargetsCodeBlockShell(compound: selectorParser.Node[]): ShellSubjectMatch {
   let match: ShellSubjectMatch = "none";
-  for (const node of subject) {
+  for (const node of compound) {
     const nodeMatch = nodeTargetsCodeBlockShell(node);
     if (nodeMatch === "shell-pseudo") return "shell-pseudo";
     if (nodeMatch === "shell") match = "shell";
+  }
+  if (match === "shell" && compound.some(isPseudoElementNode)) return "shell-pseudo";
+  return match;
+}
+
+/** 判定节点列表的主体是否命中代码块外壳；主体未命中但经后代/子代锚定到外壳子树同样算命中 */
+function nodesTargetCodeBlockShell(nodes: selectorParser.Node[]): ShellSubjectMatch {
+  const { compounds, combinators } = splitNodeCompounds(nodes);
+  const subject = compounds[compounds.length - 1] ?? [];
+  let match = compoundTargetsCodeBlockShell(subject);
+  if (match === "none" && compounds.length > 1) {
+    for (let i = 0; i < compounds.length - 1; i++) {
+      const ancestorMatch = compoundTargetsCodeBlockShell(compounds[i]);
+      if (ancestorMatch === "none") continue;
+      const combinator = combinators[i];
+      // 只有后代 / 子代组合子把主体锚定在外壳子树内；兄弟组合子（`,` 并列外的 + / ~）不算
+      if (combinator && (combinator.value === " " || combinator.value === ">")) {
+        match = ancestorMatch === "shell-pseudo" ? "shell" : ancestorMatch;
+        break;
+      }
+    }
   }
   if (match === "shell" && subject.some(isPseudoElementNode)) return "shell-pseudo";
   return match;
@@ -308,8 +386,8 @@ function subjectTargetsCodeBlockShell(sel: selectorParser.Selector): ShellSubjec
 }
 
 /**
- * #477 外壳主体判据（供测试与 scripts/theme-compat-report.ts 产物不变量复用唯一实现）：
- * 选择器列表中是否存在主体命中 `.code-block` / `.md-fences` 外壳的选择器。
+ * #477 外壳判据（供测试与 scripts/theme-compat-report.ts 产物不变量复用唯一实现）：
+ * 选择器列表中是否存在命中代码块外壳宿主/内部布局节点，或经后代/子代锚定外壳子树的选择器。
  */
 export function isCodeBlockShellSelector(selectorList: string): boolean {
   let hit = false;
@@ -322,6 +400,70 @@ export function isCodeBlockShellSelector(selectorList: string): boolean {
     }
   }).processSync(selectorList);
   return hit;
+}
+
+/** 单个 compound 是否可能命中外壳宿主/内部布局节点（任一节点证明不可能即整 compound 安全） */
+function compoundMayHitShell(compound: selectorParser.Node[]): boolean {
+  let possible = false;
+  for (const node of compound) {
+    if (node.type === "class") {
+      if (CODE_BLOCK_SHELL_CLASSES.has(node.value)) return true;
+      if (KNOWN_NON_SHELL_APP_CLASSES.has(node.value)) return false;
+      possible = true;
+    } else if (node.type === "tag") {
+      const tag = node.value.toLowerCase();
+      if (tag === "div" || SHELL_INTERNAL_TAGS.has(tag)) possible = true;
+      else return false;
+    } else if (node.type === "universal") {
+      return true;
+    } else if (node.type === "id") {
+      return false;
+    } else if (node.type === "attribute") {
+      if (node.attribute === "data-code-theme") return true;
+      const isMappedAttr = Object.values(DOC_CLASS_ATTR_MAP).some(
+        (spec) =>
+          spec.attr.toLowerCase() === node.attribute.toLowerCase() && node.value === spec.value,
+      );
+      if (isMappedAttr) return false;
+      possible = true;
+    } else if (node.type === "pseudo") {
+      const pseudo = node as selectorParser.Pseudo;
+      if (isPseudoElementNode(pseudo)) continue;
+      const name = pseudo.value.toLowerCase();
+      if (name === ":root") return false;
+      if (SHELL_FUNC_PSEUDOS.has(name) && pseudo.nodes) {
+        const inner = pseudo.nodes.filter(
+          (n): n is selectorParser.Selector => n.type === "selector",
+        );
+        if (inner.length > 0 && inner.every((s) => !selectorMayHitShell(s))) return false;
+        return true;
+      }
+      possible = true;
+    }
+  }
+  return possible;
+}
+
+/** 改写后的普通选择器主体是否仍可能命中外壳宿主/内部布局节点 */
+function selectorMayHitShell(sel: selectorParser.Selector): boolean {
+  const { compounds } = splitCompounds(sel);
+  const subject = compounds[compounds.length - 1] ?? [];
+  return compoundMayHitShell(subject);
+}
+
+/** 普通分支主体追加零特异性完整外壳排除（插在伪元素之前，保持 CSS 合法） */
+function appendShellExclusionToRewrittenSelector(sel: selectorParser.Selector): void {
+  const parsed = selectorParser().astSync(SHELL_EXCLUSION_SELECTOR).first;
+  if (!parsed) return;
+  const { compounds } = splitCompounds(sel);
+  const subject = compounds[compounds.length - 1] ?? [];
+  const pseudoElement = subject.find((node) => isPseudoElementNode(node)) ?? null;
+  for (const node of parsed.nodes.map((n) => n.clone())) {
+    node.spaces = { ...node.spaces, before: "", after: "" };
+    const insertion = node as selectorParser.Pseudo;
+    if (pseudoElement) sel.insertBefore(pseudoElement as selectorParser.Pseudo, insertion);
+    else sel.append(insertion);
+  }
 }
 
 /** 剥离前导根级 compound（含 `#write`/`html`/`body`/`:root`/根别名类）。 */
@@ -742,6 +884,10 @@ export function rewriteSelectorListSplit(
       for (const sel of selectors) {
         const verdict = rewriteSelectorNode(sel, trackReport);
         if (verdict === "keep") {
+          // 改写后的普通选择器若仍可能命中外壳宿主或内部布局节点（如 `div` / `*` / `.active` /
+          // `img` 等），追加零特异性完整外壳排除条件：不抬高特异性、不翻转主题内部层叠，
+          // 也不让普通规则落到外壳宿主/内部布局节点或其子树。
+          if (selectorMayHitShell(sel)) appendShellExclusionToRewrittenSelector(sel);
           keptNormal += 1;
         } else if (verdict === "shell") {
           shellSelectors.push(sel.toString().trim());

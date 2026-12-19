@@ -22,6 +22,20 @@ const CUSTOM_THEME_ID = "user:custom-shell";
 
 const CUSTOM_THEME_CSS = `:root { --custom-accent: #0d6e63; }
 #write { padding: 24px; }
+div { color: rgb(255, 0, 0); }
+.md-math-block { color: rgb(0, 0, 255); }
+button { display: none; }
+select { visibility: hidden; }
+.md-fences * { display: none; }
+.md-fences div { visibility: hidden; }
+.md-fences .md-lang { display: none; padding: 0; }
+.md-fences .md-lang::before { content: "x"; display: block; }
+.md-fences:before {
+  content: " ";
+  display: block;
+  width: 100%;
+  margin-bottom: -7px;
+}
 .md-fences {
   border: none;
   border-radius: 2px;
@@ -30,12 +44,10 @@ const CUSTOM_THEME_CSS = `:root { --custom-accent: #0d6e63; }
   color: #ec5757;
   --code-block-bg: #fefcf7;
 }
-.md-fences:before {
-  content: " ";
-  display: block;
-  width: 100%;
-  margin-bottom: -7px;
-}
+.code-block-toolbar { display: none; }
+.code-block-copy { display: none; }
+.code-block-copy::before { content: "x"; display: block; }
+.code-block-cm { padding: 42px; }
 `;
 
 function seed(): MockThemeSeed {
@@ -62,6 +74,7 @@ interface CardProbe {
   bg: string;
   expectedBg: string;
   toolbarShadow: string;
+  cmPadding: string;
   beforeContent: string;
   afterContent: string;
   lineTop: number | null;
@@ -83,6 +96,7 @@ async function readCard(page: Page): Promise<CardProbe | null> {
 
     const cs = getComputedStyle(block);
     const toolbar = block.querySelector(".code-block-toolbar") as HTMLElement | null;
+    const cm = block.querySelector(".code-block-cm") as HTMLElement | null;
     const firstLine = block.querySelector(".cm-line") as HTMLElement | null;
     return {
       radius: cs.borderTopLeftRadius,
@@ -92,6 +106,7 @@ async function readCard(page: Page): Promise<CardProbe | null> {
       bg: cs.backgroundColor,
       expectedBg,
       toolbarShadow: toolbar ? getComputedStyle(toolbar).boxShadow : "none",
+      cmPadding: cm ? getComputedStyle(cm).paddingTop : "",
       beforeContent: getComputedStyle(block, "::before").content,
       afterContent: getComputedStyle(block, "::after").content,
       // #477 复核：基准取卡片顶部（.code-block）而非 .code-block-cm —— 顶部 padding /
@@ -188,6 +203,47 @@ test.describe("#477 代码块外壳在 Typora 主题切换下保持一致", () =
       if (c.id === CUSTOM_THEME_ID) {
         // 自定义主题只能经 --code-block-* token 表达配色，结构声明被隔离
         expect(card.bg, "自定义主题 token 应生效").toBe("rgb(254, 252, 247)");
+        // 内部布局节点（语言栏/工具栏/CM 宿主/复制按钮）与壳内后代不被主题结构声明改坏
+        expect(card.cmPadding, "CM 宿主 padding 应保持应用默认").toBe(baseline.cmPadding);
+        const internal = await page.evaluate(() => {
+          const block = document.querySelector(".code-block") as HTMLElement;
+          const toolbar = block.querySelector(".code-block-toolbar") as HTMLElement;
+          const lang = block.querySelector(".code-block-lang") as HTMLElement;
+          const copy = block.querySelector(".code-block-copy") as HTMLElement;
+          const cm = block.querySelector(".code-block-cm") as HTMLElement;
+          const math = document.createElement("div");
+          math.className = "math-display";
+          block.closest(".milkdown")!.appendChild(math);
+          const mathColor = getComputedStyle(math).color;
+          math.remove();
+          return {
+            toolbarDisplay: getComputedStyle(toolbar).display,
+            toolbarVisibility: getComputedStyle(toolbar).visibility,
+            langDisplay: getComputedStyle(lang).display,
+            langVisibility: getComputedStyle(lang).visibility,
+            copyDisplay: getComputedStyle(copy).display,
+            copyVisibility: getComputedStyle(copy).visibility,
+            copyBefore: getComputedStyle(copy, "::before").content,
+            cmVisibility: getComputedStyle(cm).visibility,
+            cmColor: getComputedStyle(cm).color,
+            blockColor: getComputedStyle(block).color,
+            langBefore: getComputedStyle(lang, "::before").content,
+            mathColor,
+          };
+        });
+        expect(internal.toolbarDisplay, "工具栏不得被主题隐藏").not.toBe("none");
+        expect(internal.toolbarVisibility, "工具栏不得被主题隐藏").toBe("visible");
+        expect(internal.langDisplay, "语言下拉不得被主题隐藏").not.toBe("none");
+        expect(internal.langVisibility, "语言下拉不得被主题隐藏").toBe("visible");
+        expect(internal.copyDisplay, "复制按钮不得被主题隐藏").not.toBe("none");
+        expect(internal.copyVisibility, "复制按钮不得被主题隐藏").toBe("visible");
+        expect(internal.copyBefore, "复制按钮不得出现主题伪元素").not.toBe('"x"');
+        expect(internal.langBefore, "语言栏不得出现主题伪元素").not.toBe('"x"');
+        expect(internal.cmVisibility, "CM 宿主不得被主题隐藏").toBe("visible");
+        expect(internal.cmColor, "裸 div 规则不得作用于壳内节点").not.toBe("rgb(255, 0, 0)");
+        expect(internal.blockColor, "裸 div 规则不得作用于外壳宿主").not.toBe("rgb(255, 0, 0)");
+        // 零特异性排除不翻转主题内部层叠：.md-math-block 类规则仍压过裸 div 规则
+        expect(internal.mathColor, "类规则应胜过裸 div 规则").toBe("rgb(0, 0, 255)");
       } else {
         expect(card.bg, `${c.label} 不应覆盖外壳底色 token`).toBe("rgb(255, 253, 249)");
       }

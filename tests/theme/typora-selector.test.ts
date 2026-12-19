@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   EDITOR_PREFIX,
+  isCodeBlockShellSelector,
   rewriteSelectorListSplit,
 } from "../../src/theme/typora/selector";
 import type { ThemeDiagnostic } from "../../src/theme/typora/types";
+
+const SHELL_EXCLUSION =
+  ":where(:not(.code-block, .code-block-toolbar, .code-block-lang, .code-block-cm, .code-block-copy, .code-block-copy-icons, .code-block-copy-icon, .code-block-copy-live, .code-block-placeholder, .code-block *))";
 
 /** 便捷：收集诊断并返回改写结果（普通分支 + #477 代码块外壳分支） */
 function rewrite(selector: string): {
@@ -33,7 +37,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       // 还隔着内容根 `.ProseMirror`（真实 DOM）→ `> X` 翻译为 `> * > X`（=「内容根的直系子」）
       ["#write > h1", `${EDITOR_PREFIX} > * > h1`],
       ["#write > h1:first-child", `${EDITOR_PREFIX} > * > h1:first-child`],
-      ["#write > *", `${EDITOR_PREFIX} > * > *`],
+      ["#write > *", `${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`],
       ["#write > ul > li", `${EDITOR_PREFIX} > * > ul > li`],
       // 紧凑写法（`#write>h3`）归一为「前缀 + 空格 + `>`」形态，与带空格写法输出一致
       ["#write>h3:before", `${EDITOR_PREFIX} > * > h3:before`],
@@ -46,11 +50,10 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       ["#write table thead th", `${EDITOR_PREFIX} table thead th`],
       ["#write strong", `${EDITOR_PREFIX} strong`],
       ["table", `${EDITOR_PREFIX} table`],
-      ["img", `${EDITOR_PREFIX} img`],
+      ["img", `${EDITOR_PREFIX} img${SHELL_EXCLUSION}`],
       ["a", `${EDITOR_PREFIX} a`],
       ["hr", `${EDITOR_PREFIX} hr`],
       ["tt", `${EDITOR_PREFIX} code`],
-      [".md-lang", `${EDITOR_PREFIX} .code-block-lang`],
       ["#write pre.md-meta-block", `${EDITOR_PREFIX} pre.frontmatter-block`],
       [".md-toc", `${EDITOR_PREFIX} .toc-block`],
       [".md-diagram-panel", `${EDITOR_PREFIX} .mermaid-block`],
@@ -73,7 +76,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       ["html", EDITOR_PREFIX],
       [":root", EDITOR_PREFIX],
       ["*", EDITOR_PREFIX],
-      ["#write *", `${EDITOR_PREFIX} *`],
+      ["#write *", `${EDITOR_PREFIX} *${SHELL_EXCLUSION}`],
       ["html body", EDITOR_PREFIX],
       ["html body h1", `${EDITOR_PREFIX} h1`],
       ["body p", `${EDITOR_PREFIX} p`],
@@ -272,10 +275,74 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       expect(out).toBe(`${EDITOR_PREFIX} code, ${EDITOR_PREFIX} code`);
     });
 
-    it(".md-fences 后代规则（如 .md-fences .md-lang）不按外壳主体分流", () => {
-      const { out, shell } = rewrite(".md-fences .md-lang");
-      expect(shell).toBeNull();
-      expect(out).toBe(`${EDITOR_PREFIX} .code-block .code-block-lang`);
+    it(".md-fences 后代规则（.md-fences .md-lang / .md-fences div）按外壳子树隔离；兄弟规则保留普通分支", () => {
+      for (const [input, expectedShell] of [
+        [".md-fences .md-lang", `${EDITOR_PREFIX} .code-block .code-block-lang`],
+        [".md-fences div", `${EDITOR_PREFIX} .code-block div`],
+        [".md-fences > .md-lang", `${EDITOR_PREFIX} .code-block > .code-block-lang`],
+      ] as const) {
+        const { out, shell } = rewrite(input);
+        expect(out, `${input} 不应走 normal`).toBeNull();
+        expect(shell).toBe(expectedShell);
+      }
+      const sibling = rewrite(".md-fences + p");
+      expect(sibling.shell).toBeNull();
+      expect(sibling.out).toBe(`${EDITOR_PREFIX} .code-block + p`);
+    });
+
+    it("外壳内部布局节点（语言栏/工具栏/CM 宿主/复制按钮）直接写同样走 shell 隔离", () => {
+      for (const [input, expectedShell] of [
+        [".md-lang", `${EDITOR_PREFIX} .code-block-lang`],
+        [".code-block-lang", `${EDITOR_PREFIX} .code-block-lang`],
+        [".code-block-toolbar", `${EDITOR_PREFIX} .code-block-toolbar`],
+        [".code-block-cm", `${EDITOR_PREFIX} .code-block-cm`],
+        [".code-block-copy", `${EDITOR_PREFIX} .code-block-copy`],
+      ] as const) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out, `${input} 不应走 normal`).toBeNull();
+        expect(shell).toBe(expectedShell);
+        expect(isCodeBlockShellSelector(shell!), `${input} 产物应被不变量判为外壳规则`).toBe(true);
+        expect(diags.some((d) => d.kind === "dropped-selector")).toBe(false);
+      }
+      for (const input of [
+        ".md-lang:before",
+        ".md-fences .md-lang::after",
+        ".code-block-toolbar:before",
+        ".code-block-copy::after",
+      ]) {
+        const { out, shell, diags } = rewrite(input);
+        expect(out, `${input} 的伪元素规则应被隔离`).toBeNull();
+        expect(shell, `${input} 外壳伪元素规则应整条丢弃`).toBeNull();
+        expect(
+          diags.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+          `${input} 应登记伪元素丢弃诊断`,
+        ).toBe(true);
+      }
+    });
+
+    it("普通分支追加零特异性完整外壳排除：不抬高特异性且不重复追加", () => {
+      const div = rewrite("div");
+      expect(div.out).toBe(`${EDITOR_PREFIX} div${SHELL_EXCLUSION}`);
+      expect(div.out).not.toContain("div:not(");
+      // `:where(...)` 特异性为 0：剔除零特异性排除后 class/id 计数与朴素形态一致
+      const withoutZeroWhere = (s: string) => s.replace(/:where\(.*\)$/, "");
+      const naive = specificityParts(`${EDITOR_PREFIX} div`);
+      const actual = specificityParts(withoutZeroWhere(div.out!));
+      expect(actual.classes).toBeLessThanOrEqual(naive.classes);
+      expect(actual.ids).toBeLessThanOrEqual(naive.ids);
+      const star = rewrite("#write > *");
+      expect(star.out).toBe(`${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`);
+      expect(specificityParts(withoutZeroWhere(star.out!)).classes).toBeLessThanOrEqual(
+        specificityParts(`${EDITOR_PREFIX} > * > *`).classes,
+      );
+      // 已确定不可能命中外壳的普通选择器（非 div/内部标签/已知非外壳映射）不附加
+      expect(rewrite(".md-math-block").out).toBe(`${EDITOR_PREFIX} .math-display`);
+      expect(rewrite("h1:not(.foo)").out).toBe(`${EDITOR_PREFIX} h1:not(${EDITOR_PREFIX} .foo)`);
+      // 伪元素规则排除条件位于伪元素之前（合法 CSS）
+      expect(rewrite("div::before").out).toBe(
+        `${EDITOR_PREFIX} div${SHELL_EXCLUSION}::before`,
+      );
+      expect(isCodeBlockShellSelector(div.out!)).toBe(false);
     });
   });
 
@@ -301,7 +368,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
   describe("§4.3 直系子语义（`>` 不允许静默失效或误命中内容根）", () => {
     it("`#write > X` 不再打到内容根（`.milkdown` 的直系子）", () => {
       const { out } = rewrite("#write > div");
-      expect(out).toBe(`${EDITOR_PREFIX} > * > div`);
+      expect(out).toBe(`${EDITOR_PREFIX} > * > div${SHELL_EXCLUSION}`);
       // 反例形态（评审实测的误命中原型）：`.milkdown > div` 会命中内容根 `.ProseMirror`
       expect(out).not.toBe(`${EDITOR_PREFIX} > div`);
     });
@@ -322,7 +389,7 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
     });
 
     it("`> *` 形态：`#write > *` 映射为内容根的直系子（仍是「一层」语义）", () => {
-      expect(rewrite("#write > *").out).toBe(`${EDITOR_PREFIX} > * > *`);
+      expect(rewrite("#write > *").out).toBe(`${EDITOR_PREFIX} > * > *${SHELL_EXCLUSION}`);
     });
 
     it("`:has()` 内层不加前缀（相对选择器）；**仅当主体是内容根**时 `>` 才翻译", () => {

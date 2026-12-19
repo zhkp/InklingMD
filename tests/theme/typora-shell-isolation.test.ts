@@ -142,6 +142,26 @@ describe("#477 预装主题 .md-fences 外壳隔离", () => {
   background: #000000;
   --code-block-border: #bfb096;
 }
+.md-fences .md-lang {
+  display: none;
+  padding: 0;
+  --code-block-bg: #fffdf9;
+}
+.code-block-toolbar {
+  display: none;
+  background: red;
+  --code-block-toolbar-bg: #f0eade;
+}
+.code-block-cm {
+  padding: 42px;
+}
+.code-block-copy {
+  display: none;
+}
+.code-block-copy::before {
+  content: " ";
+  display: block;
+}
 :is(.md-fences:before, code) {
   content: " ";
   display: block;
@@ -163,6 +183,10 @@ li:nth-child(1 of .cm-s-inner) {
     expect(out).not.toContain("#123456");
     expect(out).not.toContain("#abcdef");
     expect(out).not.toContain("#000000");
+    expect(out).not.toContain("display: none");
+    expect(out).not.toContain("padding: 42px");
+    expect(out).not.toContain("background: red");
+    expect(out).toContain("--code-block-toolbar-bg: #f0eade");
     expect(out).not.toContain("--editor-bg");
     expect(out).not.toContain("--theme-private");
     expect(out).not.toContain("--code-block-custom");
