@@ -15,8 +15,11 @@ test.describe("编辑器核心流程", () => {
   test("应用启动后显示侧边栏与打开按钮", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".sidebar")).toBeVisible();
-    // 空状态提示（侧边栏空提示也含该文案，限定在空状态容器内）
-    await expect(page.locator(".empty-state").getByText(/打开文件夹/)).toBeVisible();
+    // 空状态文案与主按钮（侧边栏空提示也含该文案，限定在空状态容器内）
+    await expect(page.locator(".empty-state p")).toContainText("打开文件夹");
+    await expect(
+      page.locator(".empty-state").getByRole("button", { name: "打开文件夹", exact: true }),
+    ).toBeVisible();
     // 打开文件夹按钮存在
     await expect(
       page.locator(".sidebar").getByRole("button", { name: "打开文件夹" }),
