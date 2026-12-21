@@ -1,23 +1,35 @@
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { workflowExitCode } from "../perf/workflow-exit.mjs";
+
+// 与 workflow 的调用方式一致：`node tests/perf/workflow-exit.mjs <原始退出码> <ref 类型>`。
+// 直接 import 这个带 shebang 的脚本在 Windows runner 上会报语法错误，这里只走真实 CLI 契约。
+const SCRIPT = resolve(process.cwd(), "tests/perf/workflow-exit.mjs");
+
+function runExit(rawExitCode: string, refType: string): number | null {
+  const result = spawnSync(process.execPath, [SCRIPT, rawExitCode, refType], { encoding: "utf8" });
+  expect(result.stderr, "workflow-exit 不应输出错误").toBe("");
+  return result.status;
+}
 
 describe("#483 workflow advisory 退出语义", () => {
   it("PR / main / 手动分支保留测量报告但 check 不失败", () => {
     for (const refType of ["branch", "pull_request"]) {
-      expect(workflowExitCode(0, refType)).toBe(0);
-      expect(workflowExitCode(1, refType)).toBe(0);
-      expect(workflowExitCode(2, refType)).toBe(0);
+      expect(runExit("0", refType)).toBe(0);
+      expect(runExit("1", refType)).toBe(0);
+      expect(runExit("2", refType)).toBe(0);
     }
   });
 
   it("tag 原样保留 PASS / 真回归 / 结论不完整退出码", () => {
-    expect(workflowExitCode(0, "tag")).toBe(0);
-    expect(workflowExitCode(1, "tag")).toBe(1);
-    expect(workflowExitCode(2, "tag")).toBe(2);
+    expect(runExit("0", "tag")).toBe(0);
+    expect(runExit("1", "tag")).toBe(1);
+    expect(runExit("2", "tag")).toBe(2);
   });
 
   it("非法原始退出码按结论不完整处理，绝不伪装成功（tag）", () => {
-    expect(workflowExitCode("not-a-number", "tag")).toBe(2);
-    expect(workflowExitCode(-1, "tag")).toBe(2);
+    expect(runExit("not-a-number", "tag")).toBe(2);
+    expect(runExit("-1", "tag")).toBe(2);
+    expect(runExit("", "tag")).toBe(2);
   });
 });
