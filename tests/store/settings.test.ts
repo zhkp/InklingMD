@@ -19,7 +19,7 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     const s = useSettings.getState();
     expect(s.formulaAutoNumber).toBe(false);
-    expect(s.codeBlockTheme).toBe("oneDark");
+    expect(s.codeBlockTheme).toBe("light");
     expect(s.focusMode).toBe(false);
     expect(s.typewriterMode).toBe(false);
     expect(s.autoPair).toBe(true);
@@ -31,7 +31,7 @@ describe("useSettings store", () => {
       "inkling-settings",
       JSON.stringify({
         formulaAutoNumber: true,
-        codeBlockTheme: "light",
+        codeBlockTheme: "oneDark",
         focusMode: true,
         typewriterMode: true,
         autoPair: false,
@@ -41,7 +41,8 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     const s = useSettings.getState();
     expect(s.formulaAutoNumber).toBe(true);
-    expect(s.codeBlockTheme).toBe("light");
+    // 已显式保存的代码块主题（即使不是默认值）必须原样保留
+    expect(s.codeBlockTheme).toBe("oneDark");
     expect(s.focusMode).toBe(true);
     expect(s.typewriterMode).toBe(true);
     expect(s.autoPair).toBe(false);
@@ -57,6 +58,16 @@ describe("useSettings store", () => {
     const s = useSettings.getState();
     expect(s.focusMode).toBe(true);
     expect(s.autoPair).toBe(true); // 默认
+    expect(s.codeBlockTheme).toBe("light"); // 缺失字段回落默认「纸页」
+  });
+
+  it("持久化的 codeBlockTheme 非法值回落默认 light", async () => {
+    localStorage.setItem(
+      "inkling-settings",
+      JSON.stringify({ codeBlockTheme: "unknown-theme" }),
+    );
+    const useSettings = await loadSettings();
+    expect(useSettings.getState().codeBlockTheme).toBe("light");
   });
 
   it("localStorage 损坏时回退默认值", async () => {
@@ -101,13 +112,16 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     useSettings.getState().setFocusMode(true);
     useSettings.getState().setAutoPair(false);
+    useSettings.getState().setCodeBlockTheme("oneDark");
     useSettings.getState().reset();
     const s = useSettings.getState();
     expect(s.focusMode).toBe(false);
     expect(s.autoPair).toBe(true);
+    expect(s.codeBlockTheme).toBe("light");
     const persisted = JSON.parse(localStorage.getItem("inkling-settings")!);
     expect(persisted.focusMode).toBe(false);
     expect(persisted.autoPair).toBe(true);
+    expect(persisted.codeBlockTheme).toBe("light");
   });
 
   it("修改一个字段时保留其他字段", async () => {
