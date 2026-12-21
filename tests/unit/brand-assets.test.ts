@@ -163,10 +163,17 @@ describe("欢迎页品牌字标字体 Fraunces（SIL OFL 1.1）", () => {
   });
 
   it("归档许可、随包许可副本与 THIRD-PARTY 署名三者一致", () => {
-    const archived = readFileSync(resolve(root, "docs/licenses/fraunces-OFL.txt"), "utf8");
+    // 跨平台：一律按 LF、去 BOM 口径比较（docs/licenses 与 public/fonts 均已在 .gitattributes 禁换行归一化）
+    const normalize = (text: string) =>
+      text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trimEnd();
+    const archived = normalize(readFileSync(resolve(root, "docs/licenses/fraunces-OFL.txt"), "utf8"));
     expect(archived).toContain("SIL Open Font License, Version 1.1");
     expect(archived).toContain("The Fraunces Project Authors");
-    expect(readFileSync(resolve(root, "public/fonts/fraunces-OFL.txt"), "utf8")).toBe(archived);
+    const shipped = normalize(readFileSync(resolve(root, "public/fonts/fraunces-OFL.txt"), "utf8"));
+    expect(shipped).toBe(archived);
+    expect(readFileSync(resolve(root, "public/fonts/fraunces-OFL.txt")).equals(
+      readFileSync(resolve(root, "docs/licenses/fraunces-OFL.txt")),
+    )).toBe(true);
     const thirdParty = readFileSync(resolve(root, "THIRD-PARTY.md"), "utf8");
     expect(thirdParty).toContain("### Fraunces");
     expect(thirdParty).toContain("docs/licenses/fraunces-OFL.txt");
