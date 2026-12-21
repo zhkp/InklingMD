@@ -11,8 +11,10 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: openDialogMock }));
 vi.mock("../../src/lib/dialogs", () => ({ showMessage: showMessageMock }));
 
 import { openStandaloneFileEntry, openWorkspaceEntry } from "../../src/lib/openEntries";
+import { useUI } from "../../src/store/ui";
 
 beforeEach(() => {
+  useUI.setState({ sidebarVisible: false });
   isTauriMock.mockReset().mockReturnValue(true);
   openDialogMock.mockReset();
   showMessageMock.mockReset().mockResolvedValue(undefined);
@@ -56,6 +58,23 @@ describe("共享空状态 / 侧边栏打开流程", () => {
     });
     expect(openFileStandalone).toHaveBeenCalledTimes(1);
     expect(openFileStandalone).toHaveBeenCalledWith("/notes/guide.markdown");
+  });
+
+  it("文件夹打开成功后显示侧边栏", async () => {
+    openDialogMock.mockResolvedValue("/notes");
+    const openWorkspace = vi.fn().mockResolvedValue(undefined);
+
+    await openWorkspaceEntry(openWorkspace);
+
+    expect(useUI.getState().sidebarVisible).toBe(true);
+  });
+
+  it("取消或打开失败时保持侧边栏可见性不变", async () => {
+    openDialogMock.mockResolvedValueOnce(null).mockResolvedValueOnce("/notes");
+    await openWorkspaceEntry(vi.fn().mockResolvedValue(undefined));
+    await openWorkspaceEntry(vi.fn().mockRejectedValue(new Error("boom")));
+
+    expect(useUI.getState().sidebarVisible).toBe(false);
   });
 
   it("选择或读取失败时保留统一错误提示", async () => {

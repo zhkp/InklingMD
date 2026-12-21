@@ -48,7 +48,7 @@ async function openRaceDoc(page: import("@playwright/test").Page) {
     MOCK_FILE_CONTENT["/mock-workspace/notes/readme.md"] = doc;
   }, RACE_DOC);
 
-  await page.getByRole("button", { name: "打开文件夹" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "打开文件夹" }).click();
   await expect(
     page.locator(".sidebar-tree").getByText("mock-workspace"),
   ).toBeVisible({ timeout: 10_000 });

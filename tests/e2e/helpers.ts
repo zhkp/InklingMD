@@ -7,7 +7,8 @@ declare const process: { platform: string };
 // 每个用例前先打开 mock 工作区（浏览器版不自动加载，需点按钮）
 export async function openMockWorkspace(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: "打开文件夹" }).click();
+  // 空状态欢迎页也有同名主动作，这里固定走侧边栏入口
+  await page.locator(".sidebar").getByRole("button", { name: "打开文件夹" }).click();
   await expect(page.locator(".sidebar-tree").getByText("mock-workspace")).toBeVisible({ timeout: 10_000 });
 }
 

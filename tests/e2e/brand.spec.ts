@@ -130,6 +130,25 @@ test("空状态主动作复用浏览器 mock 的文件夹与单文件打开流�
   await expect(emptyState).toHaveCount(0);
 });
 
+test("侧边栏隐藏时从空状态打开文件夹会自动显示侧边栏", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "inkling-ui",
+      JSON.stringify({ sidebarVisible: false, outlineVisible: true }),
+    );
+  });
+  await page.goto("/");
+
+  await page
+    .locator(".empty-state")
+    .getByRole("button", { name: "打开文件夹", exact: true })
+    .click();
+
+  await expect(page.locator(".sidebar")).toBeVisible();
+  await expect(page.locator(".sidebar-title")).toHaveText("mock-workspace");
+  await expect(page.locator(".sidebar-tree").getByText("mock-workspace")).toBeVisible();
+});
+
 test("减少动态时空状态光晕静止且没有容器背景", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
