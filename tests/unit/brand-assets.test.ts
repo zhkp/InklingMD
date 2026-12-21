@@ -150,3 +150,26 @@ describe("#398 Logo v3：入口接线与范围约束", () => {
     expect(existsSync(resolve(root, "public/tauri.svg"))).toBe(true);
   });
 });
+
+describe("欢迎页品牌字标字体 Fraunces（SIL OFL 1.1）", () => {
+  it("随包 woff2 为拉丁子集且体积受控，App.css 通过 @font-face 引用", () => {
+    const font = readFileSync(resolve(root, "public/fonts/fraunces-latin-600.woff2"));
+    expect(font.subarray(0, 4).toString("ascii")).toBe("wOF2");
+    expect(font.byteLength).toBeGreaterThan(10 * 1024);
+    expect(font.byteLength).toBeLessThan(64 * 1024);
+    const css = readFileSync(resolve(root, "src/App.css"), "utf8");
+    expect(css).toContain('url("/fonts/fraunces-latin-600.woff2")');
+    expect(css).toMatch(/\.empty-state h2\s*\{[^}]*font-family:\s*"Fraunces"/s);
+  });
+
+  it("归档许可、随包许可副本与 THIRD-PARTY 署名三者一致", () => {
+    const archived = readFileSync(resolve(root, "docs/licenses/fraunces-OFL.txt"), "utf8");
+    expect(archived).toContain("SIL Open Font License, Version 1.1");
+    expect(archived).toContain("The Fraunces Project Authors");
+    expect(readFileSync(resolve(root, "public/fonts/fraunces-OFL.txt"), "utf8")).toBe(archived);
+    const thirdParty = readFileSync(resolve(root, "THIRD-PARTY.md"), "utf8");
+    expect(thirdParty).toContain("### Fraunces");
+    expect(thirdParty).toContain("docs/licenses/fraunces-OFL.txt");
+    expect(thirdParty).toContain("public/fonts/fraunces-latin-600.woff2");
+  });
+});

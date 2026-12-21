@@ -12,6 +12,14 @@
  * - 严格零视觉变化：新 token 均「只搬现值」，light/dark 两块分别取当前实际渲染值。
  */
 @layer base {
+/* 欢迎页品牌字标：Fraunces（SIL OFL 1.1，拉丁子集 600，随包于 public/fonts/；署名与许可见 THIRD-PARTY.md / docs/licenses/fraunces-OFL.txt） */
+@font-face {
+  font-family: "Fraunces";
+  src: url("/fonts/fraunces-latin-600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   /* 界面字：Win11 的 Segoe UI Variable → macOS 的 PingFang → 各平台退到清晰的无衬线 */
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI",
@@ -52,9 +60,9 @@
   --accent: #0d6e63;
   --accent-hover: #09564e;
   --accent-subtle: rgba(13, 110, 99, 0.1);
-  --empty-aura-core: rgba(13, 110, 99, 0.15);
-  --empty-aura-mid: rgba(13, 110, 99, 0.065);
-  --empty-action-shadow: 0 9px 24px -12px rgba(13, 110, 99, 0.55);
+  --empty-aura-core: rgba(13, 110, 99, 0.14);
+  --empty-aura-mid: rgba(13, 110, 99, 0.05);
+  --empty-action-shadow: 0 6px 18px -10px rgba(13, 110, 99, 0.45);
   --accent-fg: #ffffff;
   --border: #d9cfbe;
   --border-strong: #c3b7a2;
@@ -575,23 +583,22 @@ button.save-indicator:focus-visible {
   background: none;
   animation: fade-in 0.32s var(--ease);
 }
-/* 光晕在自身边界前完全透明；独立图层避免圆角容器裁出水平硬边。 */
+/* 青瓷灯：紧核心 + 外圈柔光两层径向渐变，中心落在按钮行（74%），
+   让光从字标下方晕开而非罩住文案；两层均在自身边界前淡出为 transparent，
+   独立图层避免被容器裁出水平硬边。 */
 .empty-state::before {
   content: "";
   position: absolute;
   z-index: -1;
   left: 50%;
-  top: 58%;
-  width: min(36rem, 88vw);
-  height: 22rem;
+  top: 74%;
+  width: min(30rem, 88vw);
+  height: 15rem;
   pointer-events: none;
-  background: radial-gradient(
-    ellipse at center,
-    var(--empty-aura-core) 0%,
-    var(--empty-aura-mid) 34%,
-    transparent 70%
-  );
-  filter: blur(24px);
+  background:
+    radial-gradient(ellipse 34% 38% at 50% 50%, var(--empty-aura-core) 0%, transparent 70%),
+    radial-gradient(ellipse 50% 50% at 50% 50%, var(--empty-aura-mid) 0%, transparent 70%);
+  filter: blur(20px);
   transform: translate(-50%, -50%);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -609,12 +616,6 @@ button.save-indicator:focus-visible {
     transform: translate(-50%, -50%) scale(1.015);
   }
 }
-.empty-state-logo {
-  display: block;
-  width: 72px;
-  height: 72px;
-  margin: 0 auto 1.15rem;
-}
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -625,30 +626,29 @@ button.save-indicator:focus-visible {
     transform: translateY(0);
   }
 }
+/* 品牌字标：去掉 Logo 图标后以字标本身作为视觉锚点。
+   Fraunces（随包 600）自带展示级衬线细节；窄窗用 clamp 收字号，保留系统展示衬线兜底。
+   不再用装饰短线分隔：强调色直接落在「MD」后缀上，由字体本身承担品牌色与层级。 */
 .empty-state h2 {
-  margin: 0 0 0.55rem;
-  font-family: var(--display-font);
-  font-size: 2.35rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  margin: 0 0 1.15rem;
+  font-family: "Fraunces", var(--display-font);
+  font-size: clamp(2.75rem, 5.6vw, 3.5rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.015em;
   color: var(--text);
   background: none;
   -webkit-text-fill-color: currentColor;
 }
-.empty-state h2::after {
-  content: "";
-  display: block;
-  width: 32px;
-  height: 2px;
-  margin: 0.85rem auto 0;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, var(--accent) 25% 75%, transparent);
+.empty-state-wordmark-accent {
+  color: var(--accent);
 }
 .empty-state p {
   max-width: 30em;
   margin: 0 auto;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.8;
+  text-wrap: balance;
 }
 .empty-state-actions {
   display: flex;
@@ -1791,9 +1791,9 @@ button.save-indicator:focus-visible {
   --accent: #63d2be;
   --accent-hover: #8ce3d4;
   --accent-subtle: rgba(99, 210, 190, 0.13);
-  --empty-aura-core: rgba(99, 210, 190, 0.2);
-  --empty-aura-mid: rgba(99, 210, 190, 0.085);
-  --empty-action-shadow: 0 9px 26px -12px rgba(99, 210, 190, 0.38);
+  --empty-aura-core: rgba(99, 210, 190, 0.22);
+  --empty-aura-mid: rgba(99, 210, 190, 0.08);
+  --empty-action-shadow: 0 8px 22px -12px rgba(99, 210, 190, 0.4);
   --accent-fg: #052420;
   --border: #2b3531;
   --border-strong: #3e4a43;
@@ -2088,7 +2088,10 @@ button.save-indicator:focus-visible {
   border: none;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  color: var(--text-muted);
+  color: var(--text-faint);
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
 }
 .empty-state-open-sidebar:hover {
   background: var(--bg-hover);

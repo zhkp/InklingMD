@@ -340,9 +340,10 @@ function App() {
           </>
         ) : (
           <div className="empty-state">
-            <img className="empty-state-logo" src="/logo.svg" width={72} height={72} alt="" />
-            <h2>InklingMD</h2>
-            <p>打开一个文件夹，或直接打开 Markdown 文件，在安静的纸面上开始书写</p>
+            <h2>
+              Inkling<span className="empty-state-wordmark-accent">MD</span>
+            </h2>
+            <p>打开文件夹或 Markdown 文件，在安静的纸面上开始书写</p>
             <div className="empty-state-actions">
               <button
                 type="button"

@@ -60,7 +60,7 @@ test("favicon、ICO 回退与 Apple touch icon 均可加载，不再引用 Vite"
 });
 
 for (const mode of ["light", "dark"] as const) {
-  test(`空状态在 ${mode} 主题显示完整 Logo，文案布局与打开侧边栏行为不变`, async ({ page }) => {
+  test(`空状态在 ${mode} 主题以品牌字标为主视觉，文案布局与打开侧边栏行为不变`, async ({ page }) => {
     await page.addInitScript((themeMode) => {
       localStorage.setItem("inkling-theme", `builtin:${themeMode}`);
       localStorage.setItem(
@@ -73,23 +73,39 @@ for (const mode of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
     const emptyState = page.locator(".empty-state");
     await expect(emptyState).toBeVisible();
-    const logo = emptyState.locator("img.empty-state-logo");
-    await expect(logo).toHaveAttribute("src", "/logo.svg");
-    await expect(logo).toHaveAttribute("alt", "");
-    await expect(logo).toHaveCSS("display", "block");
-    await expect(logo).toHaveCSS("filter", "none");
-    await expect
-      .poll(() => logo.evaluate((image) => (image as HTMLImageElement).naturalWidth))
-      .toBeGreaterThan(0);
-    const logoBox = await logo.boundingBox();
-    expect(logoBox?.width).toBeCloseTo(72, 3);
-    expect(logoBox?.height).toBeCloseTo(72, 3);
+    // 欢迎页不放 Logo 图标：主视觉是放大后的品牌字标
+    await expect(emptyState.locator("img")).toHaveCount(0);
 
     const title = emptyState.getByRole("heading", { name: "InklingMD" });
     const description = emptyState.locator("p");
     await expect(title).toBeVisible();
+    const wordmark = await title.evaluate(async (element) => {
+      await document.fonts.ready;
+      const style = getComputedStyle(element);
+      return {
+        fontFamily: style.fontFamily,
+        fontSize: Number.parseFloat(style.fontSize),
+        frauncesLoaded: document.fonts.check('600 72px "Fraunces"', "InklingMD"),
+      };
+    });
+    expect(wordmark.fontFamily).toContain("Fraunces");
+    expect(wordmark.frauncesLoaded, "随包 Fraunces 字标字体应已加载，而不是回退到系统衬线").toBe(true);
+    expect(wordmark.fontSize, "字标应放大为主视觉（≥ 48px）").toBeGreaterThanOrEqual(48);
+    await expect(title).toHaveText("InklingMD");
+    // 强调色落在「MD」后缀上（与主按钮同一个 --accent token），不再有装饰短线
+    const accent = title.locator(".empty-state-wordmark-accent");
+    await expect(accent).toHaveText("MD");
+    const accentColor = await accent.evaluate((element) => getComputedStyle(element).color);
+    const primaryBg = await emptyState
+      .getByRole("button", { name: "打开文件夹", exact: true })
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(accentColor).toBe(primaryBg);
+    const headingAfter = await title.evaluate(
+      (element) => getComputedStyle(element, "::after").content,
+    );
+    expect(headingAfter).toBe("none");
     await expect(description).toHaveText(
-      "打开一个文件夹，或直接打开 Markdown 文件，在安静的纸面上开始书写",
+      "打开文件夹或 Markdown 文件，在安静的纸面上开始书写",
     );
     await expect(emptyState).toHaveCSS("background-image", "none");
     const aura = await emptyState.evaluate((element) => {
@@ -107,7 +123,10 @@ for (const mode of ["light", "dark"] as const) {
     await expect(emptyState.getByRole("button", { name: "打开文件夹", exact: true })).toBeVisible();
     await expect(emptyState.getByRole("button", { name: "打开文件", exact: true })).toBeVisible();
     const titleBox = await title.boundingBox();
-    expect(logoBox && titleBox && logoBox.y + logoBox.height <= titleBox.y).toBe(true);
+    const descriptionBox = await description.boundingBox();
+    expect(titleBox && descriptionBox && titleBox.y + titleBox.height <= descriptionBox.y).toBe(
+      true,
+    );
 
     const openSidebar = emptyState.getByRole("button", { name: "打开侧边栏" });
     await expect(openSidebar).toBeVisible();
