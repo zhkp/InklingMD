@@ -81,12 +81,15 @@ mod windows_impl {
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMenu, IsZoomed, SendMessageW, SetForegroundWindow, ShowWindow,
-        TrackPopupMenuEx, HTMAXBUTTON, SW_MAXIMIZE, SW_RESTORE, TPM_NONOTIFY, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_SYSCOMMAND,
+        EnableMenuItem, GetCursorPos, GetSystemMenu, GetWindowLongPtrW, IsZoomed, SendMessageW,
+        SetForegroundWindow, ShowWindow, TrackPopupMenuEx, GWL_STYLE, HMENU, HTMAXBUTTON,
+        MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
+        SC_SIZE, SW_MAXIMIZE, SW_RESTORE, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        WM_CAPTURECHANGED, WM_LBUTTONUP, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        WM_NCLBUTTONUP, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZE, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
 
     const SUBCLASS_ID: usize = 0x494e4b_481;
@@ -94,6 +97,8 @@ mod windows_impl {
     #[derive(Default)]
     struct NativeState {
         maximize_rects: HashMap<isize, PhysicalRect>,
+        /// 已在最大化按钮上按下、且按下时的鼠标捕获仍归本窗口的窗口句柄。
+        pressed: HashSet<isize>,
         subclassed: HashSet<isize>,
     }
 
@@ -171,6 +176,18 @@ mod windows_impl {
         ((value >> 16) & 0xffff) as u16 as i16 as i32
     }
 
+    /// 结束本窗口的一次最大化按钮按下；返回它是否确实由本窗口的按下而来。
+    ///
+    /// 只在确实持有按下状态时才释放捕获：该调用会同步送出 `WM_CAPTURECHANGED`，
+    /// 所以必须先离开状态锁，避免在同一线程上重入加锁。
+    unsafe fn end_maximize_press(hwnd: HWND) -> bool {
+        let pressed = lock_state().pressed.remove(&(hwnd.0 as isize));
+        if pressed {
+            let _ = ReleaseCapture();
+        }
+        pressed
+    }
+
     unsafe extern "system" fn titlebar_subclass_proc(
         hwnd: HWND,
         message: u32,
@@ -196,23 +213,37 @@ mod windows_impl {
             }
             WM_NCLBUTTONDOWN if wparam.0 as u32 == HTMAXBUTTON => {
                 // 按下留在原生路径；真正动作在抬起时执行，保持系统按钮的点击语义。
+                // 按下被吞掉后系统不会再替标题栏按钮做跟踪，因此这里自己记下“本窗口按下”
+                // 并捕获鼠标：随后的抬起无论落在哪都回到本窗口，不会触发别的窗口的按钮。
+                lock_state().pressed.insert(hwnd.0 as isize);
+                let _ = SetCapture(hwnd);
                 return LRESULT(0);
             }
             WM_NCLBUTTONUP if wparam.0 as u32 == HTMAXBUTTON => {
-                let _ = ShowWindow(
-                    hwnd,
-                    if IsZoomed(hwnd).as_bool() {
-                        SW_RESTORE
-                    } else {
-                        SW_MAXIMIZE
-                    },
-                );
+                if end_maximize_press(hwnd) {
+                    let _ = ShowWindow(
+                        hwnd,
+                        if IsZoomed(hwnd).as_bool() {
+                            SW_RESTORE
+                        } else {
+                            SW_MAXIMIZE
+                        },
+                    );
+                }
                 return LRESULT(0);
+            }
+            WM_NCLBUTTONUP | WM_LBUTTONUP => {
+                // 捕获期间抬在按钮之外：只取消这次按下，不执行动作
+                end_maximize_press(hwnd);
+            }
+            WM_CAPTURECHANGED => {
+                lock_state().pressed.remove(&(hwnd.0 as isize));
             }
             WM_NCDESTROY => {
                 let hwnd_key = hwnd.0 as isize;
                 let mut state = lock_state();
                 state.maximize_rects.remove(&hwnd_key);
+                state.pressed.remove(&hwnd_key);
                 state.subclassed.remove(&hwnd_key);
                 drop(state);
                 let _ = RemoveWindowSubclass(hwnd, Some(titlebar_subclass_proc), SUBCLASS_ID);
@@ -233,6 +264,24 @@ mod windows_impl {
             .map_err(|error| format!("切换到 Windows 主线程失败: {error}"))
     }
 
+    /// 把系统菜单项同步到当前窗口状态：否则最大化后「还原」可能仍为禁用，
+    /// 「移动 / 大小 / 最大化」仍为可用，菜单显示与原生标题栏不一致。
+    unsafe fn refresh_system_menu_items(hwnd: HWND, menu: HMENU) {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let zoomed = IsZoomed(hwnd).as_bool();
+        let minimized = style & WS_MINIMIZE.0 != 0;
+        let set_enabled = |command: u32, enabled: bool| {
+            let flags = MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED };
+            EnableMenuItem(menu, command, flags);
+        };
+        let restorable = zoomed || minimized;
+        set_enabled(SC_RESTORE, restorable);
+        set_enabled(SC_MOVE, !restorable);
+        set_enabled(SC_SIZE, !restorable && style & WS_THICKFRAME.0 != 0);
+        set_enabled(SC_MINIMIZE, style & WS_MINIMIZEBOX.0 != 0);
+        set_enabled(SC_MAXIMIZE, !restorable && style & WS_MAXIMIZEBOX.0 != 0);
+    }
+
     unsafe fn show_system_menu_native(hwnd: isize) -> Result<(), String> {
         let hwnd = HWND(hwnd as _);
         let mut point = POINT::default();
@@ -242,6 +291,9 @@ mod windows_impl {
             return Err("GetSystemMenu 返回空菜单".to_string());
         }
         let _ = SetForegroundWindow(hwnd);
+        // 直接拿系统菜单句柄弹菜单不会经过原生标题栏的菜单准备流程，
+        // 需要先按当前最大化 / 最小化状态与窗口样式同步各菜单项。
+        refresh_system_menu_items(hwnd, menu);
         let command = TrackPopupMenuEx(
             menu,
             (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY).0,
