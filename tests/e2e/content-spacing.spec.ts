@@ -111,7 +111,7 @@ async function installSpacingFixture(page: Page): Promise<void> {
       <h1>一级标题</h1><h2>二级标题</h2><p>正文段落</p>
       <ul><li>列表项<ul><li>嵌套列表</li></ul></li></ul>
       <blockquote><p>引用段落</p></blockquote><hr>
-      <table><tbody><tr><td>单元格</td></tr></tbody></table>
+      <table><tbody><tr><td>单元格</td><td><p>单元格段落</p></td><th><p>表头段落</p></th></tr></tbody></table>
       <div class="code-block"><pre>code</pre></div>
       <div class="math-display">x</div><div class="mermaid-block">mermaid</div>
       <div class="callout-block">callout</div><div class="toc-block">toc</div>
@@ -150,6 +150,11 @@ async function expectPresetStyles(page: Page, preset: Preset): Promise<void> {
       ruleTop: number(style("hr").marginTop),
       tableTop: number(style("table").marginTop),
       cellPadding: number(style("td").paddingTop),
+      // 真实 GFM 单元格内是 p；段落间距不得叠加在单元格 padding 之上
+      cellParagraphMargins: ["td p", "th p"].flatMap((selector) => {
+        const cellParagraph = style(selector);
+        return [number(cellParagraph.marginTop), number(cellParagraph.marginBottom)];
+      }),
       blocks,
       firstTop: number((root.firstElementChild as HTMLElement).style.marginTop || getComputedStyle(root.firstElementChild!).marginTop),
       lastBottom: number(getComputedStyle(root.lastElementChild!).marginBottom),
@@ -172,6 +177,7 @@ async function expectPresetStyles(page: Page, preset: Preset): Promise<void> {
   expect(actual.ruleTop).toBeCloseTo(px(expected.rule), 3);
   expect(actual.tableTop).toBeCloseTo(px(expected.table), 3);
   expect(actual.cellPadding).toBeCloseTo(px(expected.cell), 3);
+  for (const margin of actual.cellParagraphMargins) expect(margin).toBe(0);
   for (const margin of actual.blocks) expect(margin).toBeCloseTo(px(expected.block), 3);
   expect(actual.firstTop).toBe(0);
   expect(actual.lastBottom).toBe(0);

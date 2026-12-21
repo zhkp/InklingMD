@@ -2275,6 +2275,11 @@ html[data-content-spacing="compact"] {
   margin-block: var(--content-paragraph-gap);
   line-height: var(--content-line-height);
 }
+/* 单元格段落不参与正文段落节奏：base 层的 td p / th p 归零在分层后会被上面的规则盖掉，需在本层重申 */
+.editor-scroll .milkdown td p,
+.editor-scroll .milkdown th p {
+  margin-block: 0;
+}
 .editor-scroll .milkdown ul,
 .editor-scroll .milkdown ol {
   margin-block: var(--content-list-gap);
