@@ -28,7 +28,7 @@ export async function bootWithFiles(
   for (const file of files) {
     await injectFile(page, file.path, file.content);
   }
-  await page.getByRole("button", { name: "打开文件夹" }).click();
+  await page.locator(".sidebar").getByRole("button", { name: "打开文件夹" }).click();
   await expect(
     page.locator(".sidebar-tree").getByText("mock-workspace"),
   ).toBeVisible({ timeout: 10_000 });

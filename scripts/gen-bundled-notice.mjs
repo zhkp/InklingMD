@@ -11,6 +11,7 @@
  * 用法：`npm run gen:theme-notice`（幂等；改登记或换上游后重跑）
  * 校验：`npm run check:theme-licenses` 核对 NOTICE / 署名清单与登记、归档许可是否一致。
  */
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,20 @@ const REGISTRY = join(ROOT, "docs", "theme-licenses.json");
 const SHIP_DIR = join(ROOT, "src-tauri", "resources", "themes");
 const NOTICE = join(SHIP_DIR, "NOTICE");
 const THIRD_PARTY = join(ROOT, "THIRD-PARTY.md");
+
+/** 应用界面随包字体（非主题字体；随 public/ 进前端产物与安装包） */
+const WORDMARK_FONTS = [
+  {
+    family: "Fraunces",
+    file: "public/fonts/fraunces-latin-600.woff2",
+    upstream: "https://github.com/undercasetype/Fraunces",
+    source: "Google Fonts css2 拉丁子集（opsz,wght@9..144,600）",
+    license: "SIL OFL 1.1",
+    licenseFile: "docs/licenses/fraunces-OFL.txt",
+    shippedLicense: "public/fonts/fraunces-OFL.txt",
+    usage: "空状态欢迎页品牌字标 `InklingMD`（`src/App.css` `@font-face`）",
+  },
+];
 
 /** 未随包资源的逐款说明（数据来自选题研究：上游引用但未随包的字体文件） */
 const FONT_NOTES = {
@@ -105,6 +120,23 @@ thirdParty.push(
   "  当前只在仓库内登记（`package.json` 与各自仓库），**尚未随包产出** → 已登记为后续项。",
 );
 thirdParty.push("");
+
+thirdParty.push("## 随包字体（应用界面）");
+thirdParty.push("");
+for (const font of WORDMARK_FONTS) {
+  const bytes = readFileSync(join(ROOT, font.file));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  thirdParty.push(`### ${font.family}`, "");
+  thirdParty.push(`- 用途：${font.usage}`);
+  thirdParty.push(`- 上游：${font.upstream}（${font.source}）`);
+  thirdParty.push(
+    `- 许可：**${font.license}**，归档全文见 \`${font.licenseFile}\`；随包副本 \`${font.shippedLicense}\`（随前端产物进入安装包）`,
+  );
+  thirdParty.push(
+    `- 随包文件：\`${font.file}\`（${bytes.length} 字节，sha256 \`${sha256.slice(0, 16)}…\`）`,
+  );
+  thirdParty.push("");
+}
 
 writeFileSync(NOTICE, `${notice.join("\n").trimEnd()}\n`, "utf8");
 writeFileSync(THIRD_PARTY, `${thirdParty.join("\n").trimEnd()}\n`, "utf8");
