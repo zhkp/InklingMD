@@ -136,6 +136,53 @@ for (const mode of ["light", "dark"] as const) {
   });
 }
 
+// #478 评审阻塞项：欢迎页强调色四处（MD 后缀 / 主按钮底色 / 光晕渐变 / 主按钮投影）
+// 必须在自研内置主题下同步跟随主题 --accent，不允许光晕与投影仍停留在基线青瓷绿。
+const SELF_THEME_ACCENTS = [
+  { id: "builtin:tech", accent: "rgb(11, 107, 203)" },
+  { id: "builtin:tech-dark", accent: "rgb(76, 194, 255)" },
+  { id: "builtin:sepia", accent: "rgb(162, 84, 42)" },
+  { id: "builtin:contrast", accent: "rgb(0, 51, 204)" },
+] as const;
+
+for (const theme of SELF_THEME_ACCENTS) {
+  test(`${theme.id} 主题下空状态字标 / 主按钮 / 光晕 / 投影同用主题强调色`, async ({ page }) => {
+    await page.addInitScript((themeId) => {
+      localStorage.setItem("inkling-theme", themeId);
+      localStorage.setItem(
+        "inkling-ui",
+        JSON.stringify({ sidebarVisible: true, outlineVisible: true }),
+      );
+    }, theme.id);
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-theme-id", theme.id);
+    const emptyState = page.locator(".empty-state");
+    await expect(emptyState).toBeVisible();
+
+    const accent = theme.accent;
+    // "rgb(r, g, b)" → "rgba(r, g, b, "（计算样式里半透明色以 rgba 呈现的前缀）
+    const accentRgbaPrefix = accent.replace("rgb(", "rgba(").replace(")", ", ");
+    const mdColor = emptyState.locator(".empty-state-wordmark-accent");
+    const primary = emptyState.getByRole("button", { name: "打开文件夹", exact: true });
+    await expect
+      .poll(() => mdColor.evaluate((element) => getComputedStyle(element).color))
+      .toBe(accent);
+    expect(await primary.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
+      accent,
+    );
+    const aura = await emptyState.evaluate(
+      (element) => getComputedStyle(element, "::before").backgroundImage,
+    );
+    const shadow = await primary.evaluate((element) => getComputedStyle(element).boxShadow);
+    expect(aura).toContain(accentRgbaPrefix);
+    expect(shadow).toContain(accentRgbaPrefix);
+    for (const celadon of ["13, 110, 99", "99, 210, 190"]) {
+      expect(aura).not.toContain(celadon);
+      expect(shadow).not.toContain(celadon);
+    }
+  });
+}
+
 test("空状态主动作复用浏览器 mock 的文件夹与单文件打开流程", async ({ page }) => {
   await page.goto("/");
   const emptyState = page.locator(".empty-state");

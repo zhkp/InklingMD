@@ -13,6 +13,7 @@ import {
   builtinThemeTokens,
   contrastRatio,
   cssTokenDeclarations,
+  parseColor,
   type RGBA,
 } from "../helpers/theme-color";
 
@@ -169,6 +170,91 @@ describe("#472 内置主题与新增 token 体系同步", () => {
         r.get("--content-mermaid-bg"),
         `${theme.id} 下 Mermaid 背景应与 --bg-subtle 同步`,
       ).toBe(r.get("--bg-subtle"));
+    }
+  });
+});
+
+// #478 评审阻塞项：欢迎页的空状态三 token（光晕核心/外圈、主按钮投影）必须随内置主题强调色同步，
+// 否则 MD 后缀与主按钮跟随主题 --accent，而光晕/投影仍停留在基线青瓷绿 → 同屏两套强调色。
+describe("#478 内置主题与欢迎页空状态 token（光晕 / 主按钮投影）同步", () => {
+  const EMPTY_TOKENS = ["--empty-aura-core", "--empty-aura-mid", "--empty-action-shadow"] as const;
+  /** 浅/深基线的青瓷绿 rgba 片段（内置主题下不得残留） */
+  const BASELINE_CELADON = ["13, 110, 99", "99, 210, 190"];
+  const ALPHA = {
+    light: { core: 0.14, mid: 0.05, shadow: 0.45 },
+    dark: { core: 0.22, mid: 0.08, shadow: 0.4 },
+  } as const;
+
+  const toRecord = (map: Map<string, string>): Record<string, string> => {
+    const out: Record<string, string> = {};
+    map.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  };
+
+  function expectSyncedWithAccent(
+    label: string,
+    decls: Record<string, string>,
+    mode: "light" | "dark",
+  ): void {
+    const accent = parseColor(decls["--accent"]);
+    const rgb = `${accent[0]}, ${accent[1]}, ${accent[2]}`;
+    for (const token of EMPTY_TOKENS) {
+      expect(decls[token], `${label} 缺少 ${token}`).toBeTruthy();
+    }
+    const core = parseColor(decls["--empty-aura-core"]);
+    const mid = parseColor(decls["--empty-aura-mid"]);
+    expect(core.slice(0, 3), `${label} 光晕核心色相必须与 --accent 一致`).toEqual(
+      accent.slice(0, 3),
+    );
+    expect(mid.slice(0, 3), `${label} 光晕外圈色相必须与 --accent 一致`).toEqual(
+      accent.slice(0, 3),
+    );
+    expect(core[3]).toBeCloseTo(ALPHA[mode].core, 5);
+    expect(mid[3]).toBeCloseTo(ALPHA[mode].mid, 5);
+    expect(decls["--empty-action-shadow"], `${label} 主按钮投影必须使用主题强调色`).toContain(
+      `rgba(${rgb}, ${ALPHA[mode].shadow})`,
+    );
+    if (label.startsWith("builtin:")) {
+      for (const token of EMPTY_TOKENS) {
+        for (const celadon of BASELINE_CELADON) {
+          expect(decls[token], `${label} 的 ${token} 残留基线青瓷绿（${celadon}）`).not.toContain(
+            celadon,
+          );
+        }
+      }
+    }
+  }
+
+  it.each(BUILTIN_SELF_THEMES.map((t) => [t.id, t] as const))(
+    "%s 的三个空状态 token 与主题 --accent 同步且无青瓷绿残留",
+    (_id, theme) => {
+      const raw = cssTokenDeclarations(theme.css?.kind === "text" ? theme.css.text : "");
+      expectSyncedWithAccent(theme.id, raw, theme.mode);
+    },
+  );
+
+  it("浅 / 深基线自身的三个 token 与基线 --accent 同源（青瓷）", () => {
+    expectSyncedWithAccent(
+      "baseline:light",
+      toRecord(appRuleTokens(':root, [data-theme="light"]')),
+      "light",
+    );
+    expectSyncedWithAccent(
+      "baseline:dark",
+      toRecord(appRuleTokens('[data-theme="dark"]')),
+      "dark",
+    );
+  });
+
+  it("内置主题叠加解析后的光晕/投影不再落在基线青瓷绿上", () => {
+    for (const theme of BUILTIN_SELF_THEMES) {
+      const r = builtinThemeTokens(theme.id);
+      for (const token of ["--empty-aura-core", "--empty-aura-mid", "--empty-action-shadow"]) {
+        const value = r.get(token);
+        expect(value, `${theme.id} 的 ${token} 仍是基线值`).not.toMatch(/13, 110, 99|99, 210, 190/);
+      }
     }
   });
 });

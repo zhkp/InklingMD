@@ -37,6 +37,10 @@ const TECH_CSS = `:root {
   --accent: #0b6bcb;
   --accent-hover: #0958a8;
   --accent-subtle: rgba(11, 107, 203, 0.12);
+  /* 欢迎页空状态三 token 必须随主题 --accent 同步（见 tests/theme/theme-builtin.test.ts） */
+  --empty-aura-core: rgba(11, 107, 203, 0.14);
+  --empty-aura-mid: rgba(11, 107, 203, 0.05);
+  --empty-action-shadow: 0 6px 18px -10px rgba(11, 107, 203, 0.45);
   --content-link: #0b6bcb;
   --content-inline-code-bg: rgba(11, 107, 203, 0.08);
   --content-quote-border: #0b6bcb;
@@ -65,6 +69,10 @@ const TECH_DARK_CSS = `:root {
   --accent: #4cc2ff;
   --accent-hover: #7ad3ff;
   --accent-subtle: rgba(76, 194, 255, 0.16);
+  /* 欢迎页空状态三 token 随主题 --accent 同步（暗色光晕/投影强度取暗色基线口径） */
+  --empty-aura-core: rgba(76, 194, 255, 0.22);
+  --empty-aura-mid: rgba(76, 194, 255, 0.08);
+  --empty-action-shadow: 0 8px 22px -12px rgba(76, 194, 255, 0.4);
   --accent-fg: #04222f;
   --content-link: #7ad3ff;
   --content-inline-code-bg: rgba(76, 194, 255, 0.12);
@@ -100,6 +108,10 @@ const SEPIA_CSS = `:root {
   --accent: #a2542a;
   --accent-hover: #86431f;
   --accent-subtle: rgba(162, 84, 42, 0.12);
+  /* 欢迎页空状态三 token 随主题 --accent 同步（见 tests/theme/theme-builtin.test.ts） */
+  --empty-aura-core: rgba(162, 84, 42, 0.14);
+  --empty-aura-mid: rgba(162, 84, 42, 0.05);
+  --empty-action-shadow: 0 6px 18px -10px rgba(162, 84, 42, 0.45);
   --content-link: #a2542a;
   --content-inline-code-bg: rgba(162, 84, 42, 0.1);
   --content-quote-border: #c8a882;
@@ -130,6 +142,10 @@ const CONTRAST_CSS = `:root {
   --accent: #0033cc;
   --accent-hover: #001f7f;
   --accent-subtle: rgba(0, 51, 204, 0.18);
+  /* 欢迎页空状态三 token 随主题 --accent 同步（见 tests/theme/theme-builtin.test.ts） */
+  --empty-aura-core: rgba(0, 51, 204, 0.14);
+  --empty-aura-mid: rgba(0, 51, 204, 0.05);
+  --empty-action-shadow: 0 6px 18px -10px rgba(0, 51, 204, 0.45);
   --content-link: #0033cc;
   --content-inline-code-bg: #f0f0f0;
   --content-quote-border: ${A11Y_BORDER};
