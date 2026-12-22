@@ -1,10 +1,11 @@
 // 偏好设置面板（模态）
 // 集中展示可由用户开关的编辑器行为，直接读写 settings store，实时生效。
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSettings, type CodeBlockTheme } from "../../store/settings";
+import { useWorkspace } from "../../store/workspace";
 import type { ContentSpacing } from "../../theme/content-spacing";
-import { IconX } from "../icons";
+import { IconMaximize, IconX } from "../icons";
 import "./SettingsPanel.css";
 import { RecoveryPanel } from "../Recovery/RecoveryPanel";
 import {
@@ -25,11 +26,82 @@ const CONTENT_SPACING_OPTIONS: {
   value: ContentSpacing;
   label: string;
   description: string;
+  recommended?: boolean;
 }[] = [
   { value: "relaxed", label: "宽松", description: "舒展从容，适合精读与演示" },
-  { value: "balanced", label: "适中", description: "均衡耐读 · 推荐" },
-  { value: "compact", label: "紧凑", description: "一屏更多内容，适合资料密集的长文" },
+  { value: "balanced", label: "适中", description: "均衡耐读，开箱默认", recommended: true },
+  { value: "compact", label: "紧凑", description: "一屏更多，适合长文速读" },
 ];
+
+/** 三档样张共用同一段真实内容：标题 / 两段正文 / 列表 / 引用，差异只来自行段间距本身。 */
+function SpacingSpecimen({ value }: { value: ContentSpacing }) {
+  return (
+    <div
+      className="spacing-page editor-scroll"
+      data-content-spacing={value}
+      aria-hidden="true"
+    >
+      <div className="milkdown spacing-page-sheet">
+        <div className="ProseMirror spacing-page-prose">
+          <h3>山居秋暝</h3>
+          <p>空山新雨后，天气晚来秋。明月松间照，清泉石上流。</p>
+          <p>竹喧归浣女，莲动下渔舟。</p>
+          <ul>
+            <li>松间明月</li>
+            <li>石上清泉</li>
+          </ul>
+          <blockquote>
+            <p>诗中有画，画中有诗。</p>
+          </blockquote>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 试读控制条：偏好设置退场后浮在真实文档上方，三档点击 / 方向键即时切换，
+ * 让用户直接在复杂长文里比较行段节奏，不必反复开关设置面板。
+ */
+function SpacingTrialDock({
+  value,
+  onChange,
+  onExit,
+}: {
+  value: ContentSpacing;
+  onChange: (value: ContentSpacing) => void;
+  onExit: () => void;
+}) {
+  return (
+    <div className="spacing-trial" role="region" aria-label="行段间距试读">
+      <div className="spacing-trial-title">
+        <span className="spacing-trial-dot" aria-hidden="true" />
+        <span className="spacing-trial-name">行段间距</span>
+        <span className="spacing-trial-state">试读中</span>
+      </div>
+      <div className="spacing-trial-options" role="radiogroup" aria-label="行段间距（试读）">
+        {CONTENT_SPACING_OPTIONS.map((option) => (
+          <label className="spacing-trial-option" key={option.value} data-spacing={option.value}>
+            <input
+              type="radio"
+              name="content-spacing-trial"
+              className="spacing-trial-input"
+              value={option.value}
+              checked={value === option.value}
+              aria-label={option.label}
+              onChange={() => onChange(option.value)}
+            />
+            <span className="spacing-trial-pill">{option.label}</span>
+          </label>
+        ))}
+      </div>
+      <span className="spacing-trial-hint" aria-hidden="true">← → 切换 · Esc 返回</span>
+      <button type="button" className="spacing-trial-done" onClick={onExit}>
+        返回设置
+      </button>
+    </div>
+  );
+}
 
 export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const formulaAutoNumber = useSettings((s) => s.formulaAutoNumber);
@@ -54,14 +126,58 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveryDrafts, setRecoveryDrafts] = useState<RecoverableDraft[]>([]);
 
-  // Esc 键关闭面板
+  // 行段间距试读：偏好设置退场，只留底部悬浮切换条，真实文档保持可见并即时重排
+  const hasDocument = useWorkspace((s) => s.currentFile !== null);
+  const [spacingTrial, setSpacingTrial] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef(0);
+  const trialButtonRef = useRef<HTMLButtonElement>(null);
+  const wasTrialingRef = useRef(false);
+
+  // Esc：试读中先退回设置面板，否则关闭面板
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      if (spacingTrial) setSpacingTrial(false);
+      else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, spacingTrial]);
+
+  // 进入试读：焦点交给当前档位，键盘可立即 ← → 切换
+  useEffect(() => {
+    if (!spacingTrial) return;
+    document.querySelector<HTMLInputElement>(".spacing-trial-input:checked")?.focus();
+  }, [spacingTrial]);
+
+  // 退出试读：恢复面板滚动位置，焦点回到「在文档中试读」按钮
+  useLayoutEffect(() => {
+    if (spacingTrial) {
+      wasTrialingRef.current = true;
+      return;
+    }
+    if (!wasTrialingRef.current) return;
+    wasTrialingRef.current = false;
+    // preventScroll：聚焦按钮时别把刚恢复的面板滚动位置又拽到底部
+    trialButtonRef.current?.focus({ preventScroll: true });
+    if (bodyRef.current) bodyRef.current.scrollTop = bodyScrollRef.current;
+  }, [spacingTrial]);
+
+  const startSpacingTrial = () => {
+    bodyScrollRef.current = bodyRef.current?.scrollTop ?? 0;
+    setSpacingTrial(true);
+  };
+
+  if (spacingTrial) {
+    return (
+      <SpacingTrialDock
+        value={contentSpacing}
+        onChange={setContentSpacing}
+        onExit={() => setSpacingTrial(false)}
+      />
+    );
+  }
 
   return (
     <div className="settings-backdrop" onClick={onClose}>
@@ -72,7 +188,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             <IconX size={15} />
           </button>
         </div>
-        <div className="settings-body">
+        <div className="settings-body" ref={bodyRef}>
           <section className="settings-group" aria-labelledby="settings-writing-title">
             <h3 className="settings-group-title" id="settings-writing-title">写作</h3>
             <label className="settings-row">
@@ -158,18 +274,38 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                       aria-label={`${option.label}：${option.description}`}
                       onChange={() => setContentSpacing(option.value)}
                     />
-                    <span className="spacing-preview" aria-hidden="true">
-                      <span className="spacing-preview-paragraph">
-                        墨落纸面，字句成行。<br />让思绪自然舒展。
+                    <SpacingSpecimen value={option.value} />
+                    <div className="spacing-option-meta">
+                      <div className="spacing-option-heading">
+                        <span className="spacing-option-label">{option.label}</span>
+                        {option.recommended && (
+                          <span className="spacing-option-badge">推荐</span>
+                        )}
+                      </div>
+                      <span className="spacing-option-description">
+                        {option.description}
                       </span>
-                      <span className="spacing-preview-paragraph">
-                        留白有序，段落分明。<br />阅读回到内容本身。
-                      </span>
-                    </span>
-                    <span className="spacing-option-label">{option.label}</span>
-                    <span className="spacing-option-description">{option.description}</span>
+                    </div>
                   </label>
                 ))}
+              </div>
+              <div className="spacing-trial-entry">
+                <button
+                  type="button"
+                  className="spacing-trial-open"
+                  ref={trialButtonRef}
+                  disabled={!hasDocument}
+                  onClick={startSpacingTrial}
+                  title={hasDocument ? undefined : "打开一篇文档后可在真实页面中试读"}
+                >
+                  <IconMaximize size={13} />
+                  在文档中试读
+                </button>
+                <span className="spacing-trial-tip">
+                  {hasDocument
+                    ? "收起设置，在真实文档里切换三档，即时对比长文排版"
+                    : "打开文档后可在真实页面中试读"}
+                </span>
               </div>
             </div>
 

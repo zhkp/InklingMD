@@ -2286,10 +2286,12 @@ button.save-indicator:focus-visible {
 }
 }
 
-/* #479：应用偏好拥有垂直节奏；theme 保留字体、颜色与装饰，user 仍可最终覆盖。 */
+/* #479：应用偏好拥有垂直节奏；theme 保留字体、颜色与装饰，user 仍可最终覆盖。
+   属性选择器不限 html：同一个 [data-content-spacing] 作用域可嵌在任意容器（偏好设置里的三档样张）
+   —— CSS 变量随元素自身声明覆盖继承值，嵌套样张因此各自按对应档位渲染，与真实文档同源。 */
 @layer preferences {
 :root,
-html[data-content-spacing="balanced"] {
+[data-content-spacing="balanced"] {
   --content-spacing-relaxed-line-height: 1.86;
   --content-spacing-relaxed-paragraph-gap: 0.95rem;
   --content-spacing-balanced-line-height: 1.72;
@@ -2323,7 +2325,7 @@ html[data-content-spacing="balanced"] {
   --content-heading-h6-bottom: 0.22rem;
 }
 
-html[data-content-spacing="relaxed"] {
+[data-content-spacing="relaxed"] {
   --content-line-height: var(--content-spacing-relaxed-line-height);
   --content-paragraph-gap: var(--content-spacing-relaxed-paragraph-gap);
   --content-list-gap: 0.95rem;
@@ -2351,7 +2353,7 @@ html[data-content-spacing="relaxed"] {
   --content-heading-h6-bottom: 0.3rem;
 }
 
-html[data-content-spacing="compact"] {
+[data-content-spacing="compact"] {
   --content-line-height: var(--content-spacing-compact-line-height);
   --content-paragraph-gap: var(--content-spacing-compact-paragraph-gap);
   --content-list-gap: 0.5rem;

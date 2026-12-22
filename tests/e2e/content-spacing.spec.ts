@@ -90,6 +90,115 @@ test.describe("#479 行段间距偏好控件", () => {
       expect(card.right).toBeLessThanOrEqual(layout.modalRight);
     }
   });
+
+  test("三档样张同文异密：计算样式与真实渲染高度都可区分", async ({ page }) => {
+    await openSettings(page);
+    const metrics = await page.evaluate(() => {
+      const out: Record<
+        string,
+        { ratio: number; gap: number; height: number; tags: string[]; inside: boolean }
+      > = {};
+      for (const preset of ["relaxed", "balanced", "compact"] as const) {
+        const card = document.querySelector<HTMLElement>(
+          `.spacing-option[data-spacing="${preset}"]`,
+        )!;
+        const pageEl = card.querySelector<HTMLElement>(".spacing-page")!;
+        const p = pageEl.querySelector<HTMLElement>("p")!;
+        const cs = getComputedStyle(p);
+        const pr = pageEl.getBoundingClientRect();
+        const cr = card.getBoundingClientRect();
+        out[preset] = {
+          ratio: Number.parseFloat(cs.lineHeight) / Number.parseFloat(cs.fontSize),
+          gap: Number.parseFloat(cs.marginTop),
+          height: pr.height,
+          tags: ["h3", "p", "li", "blockquote p"].filter((sel) => pageEl.querySelector(sel)),
+          inside: pr.left >= cr.left && pr.right <= cr.right && pr.bottom <= cr.bottom,
+        };
+      }
+      return out;
+    });
+    // 样张走的是真实内容排版 token，而不是另写一套缩小的数字
+    expect(metrics.relaxed.ratio).toBeCloseTo(1.86, 3);
+    expect(metrics.balanced.ratio).toBeCloseTo(1.72, 3);
+    expect(metrics.compact.ratio).toBeCloseTo(1.6, 3);
+    expect(metrics.relaxed.gap).toBeCloseTo(0.95 * 16, 1);
+    expect(metrics.balanced.gap).toBeCloseTo(0.72 * 16, 1);
+    expect(metrics.compact.gap).toBeCloseTo(0.5 * 16, 1);
+    // 同一段内容、同样张宽度：宽松 > 适中 > 紧凑 的真实渲染高度差距必须肉眼可辨（> 8px 每档）
+    expect(metrics.relaxed.height - metrics.balanced.height).toBeGreaterThan(8);
+    expect(metrics.balanced.height - metrics.compact.height).toBeGreaterThan(8);
+    for (const m of Object.values(metrics)) {
+      expect(m.tags).toEqual(["h3", "p", "li", "blockquote p"]);
+      expect(m.inside).toBe(true);
+    }
+  });
+
+  test("在文档中试读：设置退场、真实文档即时换档、Esc 先返回设置", async ({ page }) => {
+    const editor = await page.locator(".ProseMirror").elementHandle();
+    const paragraphRatio = () =>
+      page.evaluate(() => {
+        const p = document.querySelector<HTMLElement>(
+          ".editor-scroll .milkdown .ProseMirror p",
+        )!;
+        const cs = getComputedStyle(p);
+        return Number.parseFloat(cs.lineHeight) / Number.parseFloat(cs.fontSize);
+      });
+    expect(await paragraphRatio()).toBeCloseTo(1.72, 3);
+
+    await openSettings(page);
+    await expect(page.locator(".spacing-trial-open")).toBeEnabled();
+    await page.locator(".spacing-trial-open").click();
+
+    // 设置面板退场，真实文档与底部试读条同时可见
+    await expect(page.locator(".settings-modal")).toHaveCount(0);
+    await expect(page.locator(".spacing-trial")).toBeVisible();
+    await expect(page.locator(".ProseMirror")).toBeVisible();
+    // 焦点直接落在当前档位，方向键即可切换
+    await expect(page.getByRole("radio", { name: "适中" })).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("html")).toHaveAttribute("data-content-spacing", "compact");
+    expect(await paragraphRatio()).toBeCloseTo(1.6, 3);
+    await page.keyboard.press("ArrowLeft");
+    await expect(page.locator("html")).toHaveAttribute("data-content-spacing", "balanced");
+
+    await page.locator('.spacing-trial-option[data-spacing="relaxed"]').click();
+    await expect(page.locator("html")).toHaveAttribute("data-content-spacing", "relaxed");
+    expect(await paragraphRatio()).toBeCloseTo(1.86, 3);
+    expect(await page.evaluate(() => localStorage.getItem("inkling-settings"))).toContain(
+      '"contentSpacing":"relaxed"',
+    );
+    // 换档只动根属性，不重建编辑器
+    expect(
+      await page.evaluate((node) => document.querySelector(".ProseMirror") === node, editor),
+    ).toBe(true);
+
+    // Esc 先退回设置面板（选中态与焦点保留），再按一次才关闭
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".spacing-trial")).toHaveCount(0);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    await expect(page.getByRole("radio", { name: /^宽松：/ })).toBeChecked();
+    await expect(page.locator(".spacing-trial-open")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".settings-modal")).toHaveCount(0);
+  });
+
+  test("退出试读后恢复设置面板滚动位置", async ({ page }) => {
+    await openSettings(page);
+    // 先把面板滚到中段再进入试读（用 DOM click 避免 Playwright 自动滚动改写 scrollTop）
+    await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>(".settings-body")!;
+      body.scrollTop = 180;
+      document.querySelector<HTMLButtonElement>(".spacing-trial-open")!.click();
+    });
+    await expect(page.locator(".spacing-trial")).toBeVisible();
+    await page.locator(".spacing-trial-done").click();
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.querySelector<HTMLElement>(".settings-body")!.scrollTop,
+      ),
+    ).toBe(180);
+  });
 });
 
 function realBundledFiles(): Record<string, string> {
