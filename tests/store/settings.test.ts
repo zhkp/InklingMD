@@ -19,7 +19,7 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     const s = useSettings.getState();
     expect(s.formulaAutoNumber).toBe(false);
-    expect(s.codeBlockTheme).toBe("oneDark");
+    expect(s.codeBlockTheme).toBe("light");
     expect(s.contentSpacing).toBe("balanced");
     expect(document.documentElement.getAttribute("data-content-spacing")).toBe("balanced");
     expect(s.focusMode).toBe(false);
@@ -33,7 +33,7 @@ describe("useSettings store", () => {
       "inkling-settings",
       JSON.stringify({
         formulaAutoNumber: true,
-        codeBlockTheme: "light",
+        codeBlockTheme: "oneDark",
         contentSpacing: "relaxed",
         focusMode: true,
         typewriterMode: true,
@@ -44,7 +44,8 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     const s = useSettings.getState();
     expect(s.formulaAutoNumber).toBe(true);
-    expect(s.codeBlockTheme).toBe("light");
+    // 已显式保存的代码块主题（即使不是默认值）必须原样保留
+    expect(s.codeBlockTheme).toBe("oneDark");
     expect(s.contentSpacing).toBe("relaxed");
     expect(s.focusMode).toBe(true);
     expect(s.typewriterMode).toBe(true);
@@ -62,6 +63,16 @@ describe("useSettings store", () => {
     expect(s.focusMode).toBe(true);
     expect(s.autoPair).toBe(true); // 默认
     expect(s.contentSpacing).toBe("balanced");
+    expect(s.codeBlockTheme).toBe("light"); // 缺失字段回落默认「纸页」
+  });
+
+  it("持久化的 codeBlockTheme 非法值回落默认 light", async () => {
+    localStorage.setItem(
+      "inkling-settings",
+      JSON.stringify({ codeBlockTheme: "unknown-theme" }),
+    );
+    const useSettings = await loadSettings();
+    expect(useSettings.getState().codeBlockTheme).toBe("light");
   });
 
   it("localStorage 损坏时回退默认值", async () => {
@@ -139,15 +150,18 @@ describe("useSettings store", () => {
     useSettings.getState().setFocusMode(true);
     useSettings.getState().setAutoPair(false);
     useSettings.getState().setContentSpacing("compact");
+    useSettings.getState().setCodeBlockTheme("oneDark");
     useSettings.getState().reset();
     const s = useSettings.getState();
     expect(s.focusMode).toBe(false);
     expect(s.autoPair).toBe(true);
+    expect(s.codeBlockTheme).toBe("light");
     expect(s.contentSpacing).toBe("balanced");
     expect(document.documentElement.getAttribute("data-content-spacing")).toBe("balanced");
     const persisted = JSON.parse(localStorage.getItem("inkling-settings")!);
     expect(persisted.focusMode).toBe(false);
     expect(persisted.autoPair).toBe(true);
+    expect(persisted.codeBlockTheme).toBe("light");
     expect(persisted.contentSpacing).toBe("balanced");
   });
 

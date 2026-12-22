@@ -89,7 +89,8 @@ interface PersistedSettings {
 
 const DEFAULTS: PersistedSettings = {
   formulaAutoNumber: false,
-  codeBlockTheme: "oneDark",
+  // #477：默认暖纸底「纸页」，与暖纸应用主题 / notion 等暖色主题观感统一；已有显式持久化保持原值
+  codeBlockTheme: "light",
   contentSpacing: DEFAULT_CONTENT_SPACING,
   focusMode: false,
   typewriterMode: false,
@@ -108,6 +109,10 @@ export function clampZoom(v: number): number {
   if (!Number.isFinite(v)) return ZOOM_DEFAULT;
   const rounded = Math.round(v * 10) / 10;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, rounded));
+}
+
+function isCodeBlockTheme(v: unknown): v is CodeBlockTheme {
+  return v === "oneDark" || v === "light" || v === "none";
 }
 
 function validateSettings(val: unknown): val is PersistedSettings {
@@ -130,6 +135,8 @@ function loadPersisted(): PersistedSettings {
   return {
     ...DEFAULTS,
     ...loaded,
+    // 已显式保存的合法选择保持原值；字段缺失 / 非法值回落默认「纸页」
+    codeBlockTheme: isCodeBlockTheme(loaded.codeBlockTheme) ? loaded.codeBlockTheme : DEFAULTS.codeBlockTheme,
     contentSpacing: normalizeContentSpacing(loaded.contentSpacing),
     editorZoom: clampZoom(typeof loaded.editorZoom === "number" ? loaded.editorZoom : DEFAULTS.editorZoom),
   };
@@ -182,7 +189,9 @@ export const useSettings = create<SettingsState>((set, get) => {
         const merged = { ...DEFAULTS, ...parsed };
         set({
           formulaAutoNumber: merged.formulaAutoNumber,
-          codeBlockTheme: merged.codeBlockTheme,
+          codeBlockTheme: isCodeBlockTheme(merged.codeBlockTheme)
+            ? merged.codeBlockTheme
+            : DEFAULTS.codeBlockTheme,
           contentSpacing: normalizeContentSpacing(merged.contentSpacing),
           focusMode: merged.focusMode,
           typewriterMode: merged.typewriterMode,

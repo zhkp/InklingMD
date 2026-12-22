@@ -35,7 +35,8 @@ import { useSessionTabsSync } from "./lib/useSessionTabsSync";
 import { useCursorCheckpoint } from "./lib/useCursorCheckpoint";
 import { type EditorOutlineSnapshot } from "./lib/outline";
 import { useOutline } from "./store/outline";
-import { IconPanelLeft } from "./components/icons";
+import { IconFileText, IconFolder, IconPanelLeft } from "./components/icons";
+import { openStandaloneFileEntry, openWorkspaceEntry } from "./lib/openEntries";
 import "./App.css";
 
 function App() {
@@ -339,11 +340,33 @@ function App() {
           </>
         ) : (
           <div className="empty-state">
-            <img className="empty-state-logo" src="/logo.svg" width={72} height={72} alt="" />
-            <h2>InklingMD</h2>
-            <p>从左侧侧边栏「打开」文件夹，或「打开文件」直接打开一个 .md 开始编辑</p>
+            <h2>
+              Inkling<span className="empty-state-wordmark-accent">MD</span>
+            </h2>
+            <p>打开文件夹或 Markdown 文件，在安静的纸面上开始书写</p>
+            <div className="empty-state-actions">
+              <button
+                type="button"
+                className="empty-state-action empty-state-action-primary"
+                aria-label="打开文件夹"
+                onClick={() => void openWorkspaceEntry()}
+              >
+                <IconFolder size={16} />
+                打开文件夹
+              </button>
+              <button
+                type="button"
+                className="empty-state-action empty-state-action-secondary"
+                aria-label="打开文件"
+                onClick={() => void openStandaloneFileEntry()}
+              >
+                <IconFileText size={16} />
+                打开文件
+              </button>
+            </div>
             {!sidebarVisible && (
               <button
+                type="button"
                 className="empty-state-open-sidebar"
                 onClick={toggleSidebar}
                 title="打开侧边栏 (Ctrl/Cmd+\)"

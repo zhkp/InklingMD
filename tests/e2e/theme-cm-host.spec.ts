@@ -12,7 +12,7 @@
 // 保证断言本身有区分力（非空转）。
 
 import { test, expect, type Page } from "@playwright/test";
-import { openMockWorkspace, openFile, insertCodeBlock, MOD } from "./helpers";
+import { openMockWorkspace, openFile, insertCodeBlock, openSettings, MOD } from "./helpers";
 
 type Rgba = [number, number, number, number];
 
@@ -149,9 +149,9 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
     });
     expect(r, "代码块 CM 宿主未挂载").not.toBeNull();
 
-    // 默认 codeBlockTheme = oneDark；移除 oneDarkTheme 后，若宿主主题失效会落回 CM baseTheme
-    // 的 `&light .cm-gutters`（#f5f5f5 底 / #6c6c6c 字），故用该默认值做区分力对照。
-    expect(r!.codeTheme, "默认代码高亮主题应为 oneDark").toBe("oneDark");
+    // 默认 codeBlockTheme = light（#477 暖纸「纸页」）；移除 oneDarkTheme 后，若宿主主题失效
+    // 会落回 CM baseTheme 的 `&light .cm-gutters`（#f5f5f5 底 / #6c6c6c 字），故用该默认值做区分力对照。
+    expect(r!.codeTheme, "默认代码高亮主题应为 light").toBe("light");
     expect(r!.expectedGutterColor).not.toBe("rgb(108, 108, 108)");
     expect(
       r!.gutterColor,
@@ -184,7 +184,7 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
     });
     expect(r, "代码块 CM 宿主未挂载").not.toBeNull();
 
-    expect(r!.codeTheme, "默认代码高亮主题应为 oneDark").toBe("oneDark");
+    expect(r!.codeTheme, "默认代码高亮主题应为 light").toBe("light");
     expect(r!.after, "编辑器文字色必须跟随 --code-block-text").toBe("rgb(18, 52, 86)");
     expect(r!.after, "断言必须有区分力（token 覆写后取值应变化）").not.toBe(r!.before);
   });
@@ -220,7 +220,7 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
       };
     });
     expect(r, "代码块 CM 宿主未挂载").not.toBeNull();
-    expect(r!.codeTheme, "默认代码高亮主题应为 oneDark").toBe("oneDark");
+    expect(r!.codeTheme, "默认代码高亮主题应为 light").toBe("light");
 
     // 光标边框：跟随 token（CM baseTheme 的 `.cm-cursor` 为 0-1-0，宿主主题必须压过它）。
     expect(r!.after, "光标边框色必须跟随 --code-block-focus").toBe("rgb(255, 0, 255)");
@@ -315,7 +315,12 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
   // #472 阻塞项 1：移除 oneDarkTheme 后必须恢复 dark facet，并用应用 token 覆盖选区/面板基础样式
   test("S17f 墨夜代码块：选中文本与选区底对比度 ≥4.5，dark facet 生效", async ({ page }) => {
     await openFile(page, "readme.md");
+    // #477 起默认代码块主题为 light（纸页）；显式切到 oneDark 保留墨夜 dark facet 覆盖
+    await openSettings(page);
+    await page.locator(".settings-select").selectOption("oneDark");
+    await page.locator(".settings-backdrop").click({ position: { x: 5, y: 5 } });
     await insertCodeBlock(page);
+    await expect(page.locator(".code-block")).toHaveAttribute("data-code-theme", "oneDark");
     await waitCodeBlockCm(page);
     await expect(page.locator(".code-block-cm .cm-editor")).toBeVisible({ timeout: 10_000 });
     await page.locator(".code-block-cm .cm-content").click();
@@ -440,7 +445,7 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
     for (const c of numberColors) expect(c, "数字应使用 --syntax-number").toBe(r!.number);
     for (const c of boolColors) expect(c, "布尔应使用 --syntax-number").toBe(r!.number);
     for (const c of propColors) expect(c, "属性名应使用 --syntax-property").toBe(r!.property);
-    expect(r!.number, "墨夜色板中 --syntax-number 不应等于 --syntax-type").not.toBe(r!.type);
+    expect(r!.number, "代码块色板中 --syntax-number 不应等于 --syntax-type").not.toBe(r!.type);
   });
 
   // #472 第二轮评审阻塞项 1：frontmatter 的 dark facet 必须随主题实时切换（不重开文件）
