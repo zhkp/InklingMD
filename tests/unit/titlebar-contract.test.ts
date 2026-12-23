@@ -77,21 +77,51 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     expect(read("src/components/TitleBar/TitleBar.tsx")).toContain('import "./TitleBar.css"');
   });
 
-  it("#481 Windows Snap Layout / 系统菜单使用原生消息路径且仅对 Windows 启用", () => {
+  it("#481 Windows Snap Layout 由覆盖在最大化按钮上的原生命中窗口应答，且仅对 Windows 启用", () => {
     const rust = read("src-tauri/src/titlebar.rs");
+    // 顶层窗口的 WM_NCHITTEST 会被 WebView2 子窗口抢先应答（返回 HTCLIENT），
+    // Windows 11 永远看不到 HTMAXBUTTON —— 必须由独立的透明子窗口负责命中并转发鼠标语义。
+    expect(rust).not.toContain("SetWindowSubclass");
+    expect(rust).not.toContain("WS_EX_LAYERED");
+    expect(rust).toContain("CreateWindowExW");
+    expect(rust).toContain("WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS");
     expect(rust).toContain("WM_NCHITTEST");
     expect(rust).toContain("HTMAXBUTTON");
+    expect(rust).toContain("WM_NCLBUTTONDOWN");
     expect(rust).toContain("WM_NCLBUTTONUP");
+    expect(rust).toContain("WM_NCMOUSEMOVE");
+    expect(rust).toContain("WM_NCMOUSELEAVE");
+    expect(rust).toContain("TrackMouseEvent");
+    expect(rust).toContain("WM_NCDESTROY");
     expect(rust).toContain("GetSystemMenu");
     expect(rust).toContain("TrackPopupMenuEx");
-    expect(rust).toContain("WM_NCDESTROY");
     expect(rust).toContain('#[cfg(target_os = "windows")]');
+    // 子窗口接管鼠标后前端收不到 :hover/:active，悬停/按下状态必须回传
+    expect(rust).toContain('"titlebar-maximize-pointer"');
 
     const frontend = read("src/components/TitleBar/TitleBar.tsx");
     expect(frontend).toContain("set_titlebar_maximize_rect");
     expect(frontend).toContain("show_titlebar_system_menu");
     expect(frontend).toContain("scaleFactor()");
-    expect(frontend).toContain('closest("button")');
+    expect(frontend).toContain("onScaleChanged");
+    expect(frontend).toContain('"titlebar-maximize-pointer"');
+    expect(frontend).toContain("is-hover");
+    expect(frontend).toContain("is-pressed");
+    // 原生命中窗口接管最大化按钮后原生 title 提示会消失：统一改为自绘 data-tip 气泡
+    expect(frontend).toContain("data-tip");
+    expect(frontend).not.toContain('title="');
+
+    const css = read("src/components/TitleBar/TitleBar.css");
+    expect(css).toMatch(
+      /\.titlebar-btn:hover,\s*\.titlebar-btn\.is-hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
+    expect(css).toMatch(
+      /\.titlebar-btn:active,\s*\.titlebar-btn\.is-pressed\s*\{[^}]*background:\s*var\(--row-active-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
+    // 自绘提示气泡：文案来自 data-tip，反色取主题前景 / 底值，仅悬停 / 按下 / 焦点触发
+    expect(css).toContain("content: attr(data-tip)");
+    expect(css).toMatch(/\.titlebar-btn::after\s*\{[^}]*background:\s*var\(--text\)[^}]*color:\s*var\(--sidebar-bg\)/s);
+    expect(css).toMatch(/\.titlebar-btn:focus-visible::after/);
 
     const lib = read("src-tauri/src/lib.rs");
     expect(lib).toContain("titlebar::set_titlebar_maximize_rect");
@@ -134,7 +164,9 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     // 按钮 120ms 淡入；正常态用次级文字色，关闭悬停为红色；不做失焦变暗
     expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*transition:[^}]*background-color 120ms/s);
     expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*color:\s*var\(--text-muted\)/s);
-    expect(css).toMatch(/\.titlebar-btn:hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s);
+    expect(css).toMatch(
+      /\.titlebar-btn:hover,\s*\.titlebar-btn\.is-hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
     expect(css).toMatch(
       /\.titlebar-btn-close:hover,\s*\.titlebar-btn-close:active\s*\{[^}]*background:\s*var\(--shell-titlebar-close-hover-bg\)[^}]*color:\s*var\(--shell-titlebar-close-hover-fg\)/s,
     );

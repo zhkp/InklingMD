@@ -41,12 +41,13 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
 
-# #481：自绘标题栏的 Win11 Snap Layout 命中测试与原生系统菜单
+# #481：自绘标题栏的 Win11 Snap Layout 命中窗口（盖在最大化按钮上的透明子窗口）
+# 与原生系统菜单；WebView2 子窗口会先应答命中测试，顶层窗口的 WM_NCHITTEST 不生效。
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
   "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

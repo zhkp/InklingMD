@@ -9,11 +9,25 @@
 // 其他平台（如 macOS）保留原生装饰，本组件不渲染。
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isWindowsPlatform, usesCustomTitlebar } from "../../lib/platform";
 import "./TitleBar.css";
 
 type AppWindow = ReturnType<typeof getCurrentWindow>;
+
+/**
+ * #481：Windows 原生 Snap Layout 命中窗口（盖在最大化按钮上的透明子窗口）接管鼠标后，
+ * 前端收不到 `:hover` / `:active`，由 Rust 侧把悬停 / 按下状态通过该事件转发回来。
+ */
+const MAXIMIZE_POINTER_EVENT = "titlebar-maximize-pointer";
+
+interface MaximizePointerState {
+  hover: boolean;
+  pressed: boolean;
+}
+
+const IDLE_POINTER_STATE: MaximizePointerState = { hover: false, pressed: false };
 
 /** 「墨羽」标识：羽毛轮廓取当前主题强调色，内部刻线用标题栏底色镂空 */
 function FeatherMark() {
@@ -95,6 +109,7 @@ export function TitleBar() {
   const enabled = usesCustomTitlebar();
   const nativeWindows = enabled && isWindowsPlatform();
   const [maximized, setMaximized] = useState(false);
+  const [maximizePointer, setMaximizePointer] = useState<MaximizePointerState>(IDLE_POINTER_STATE);
   const headerRef = useRef<HTMLElement>(null);
   const maximizeButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -135,13 +150,14 @@ export function TitleBar() {
     };
   }, [enabled]);
 
-  // #481：把自绘最大化按钮的物理像素矩形交给 Windows subclass。
-  // 非 Windows 不发 IPC；ResizeObserver 同时观察按钮与标题栏，覆盖位置变化和窗口缩放。
+  // #481：把自绘最大化按钮的物理像素矩形交给 Windows 原生命中窗口。
+  // 非 Windows 不发 IPC；窗口缩放、跨 DPI 显示器移动与标题栏布局变化都要重新上报。
   useEffect(() => {
     if (!nativeWindows) return;
     const win = getCurrentWindow();
     let disposed = false;
     let frame: number | undefined;
+    let unlistenScale: (() => void) | undefined;
 
     const syncRect = () => {
       if (disposed) return;
@@ -170,6 +186,17 @@ export function TitleBar() {
       });
     };
 
+    const setup = async () => {
+      try {
+        const off = await win.onScaleChanged(() => syncRect());
+        if (disposed) off();
+        else unlistenScale = off;
+      } catch {
+        /* 监听失败仍由 resize / ResizeObserver 兜底 */
+      }
+    };
+    void setup();
+
     syncRect();
     window.addEventListener("resize", syncRect);
     const observer =
@@ -184,8 +211,36 @@ export function TitleBar() {
       if (frame !== undefined) cancelAnimationFrame(frame);
       window.removeEventListener("resize", syncRect);
       observer?.disconnect();
-      // 窗口销毁前的清理失败不影响退出；subclass 自身也会在 WM_NCDESTROY 释放状态。
+      unlistenScale?.();
+      // 窗口销毁前的清理失败不影响退出；命中窗口自身也会在 WM_NCDESTROY 释放状态。
       void invoke("set_titlebar_maximize_rect", { rect: null }).catch(() => {});
+    };
+  }, [nativeWindows]);
+
+  // #481：接收原生命中窗口转发的悬停 / 按下状态，维持与其他窗口控制一致的按钮反馈。
+  useEffect(() => {
+    if (!nativeWindows) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<MaximizePointerState>(MAXIMIZE_POINTER_EVENT, (event) => {
+      if (disposed) return;
+      setMaximizePointer({
+        hover: event.payload.hover,
+        pressed: event.payload.pressed,
+      });
+    })
+      .then((off) => {
+        if (disposed) off();
+        else unlisten = off;
+      })
+      .catch((error) => {
+        console.error("监听标题栏按钮状态失败:", error);
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      setMaximizePointer(IDLE_POINTER_STATE);
     };
   }, [nativeWindows]);
 
@@ -197,13 +252,21 @@ export function TitleBar() {
     });
   };
   const maximizeLabel = maximized ? "还原" : "最大化";
+  // 与原生标题栏一致：标题栏任意位置（含窗口按钮）右键都弹出系统窗口菜单。
   const showSystemMenu = (event: MouseEvent<HTMLElement>) => {
-    if (!nativeWindows || (event.target as Element).closest("button")) return;
+    if (!nativeWindows) return;
     event.preventDefault();
     void invoke("show_titlebar_system_menu").catch((error) => {
       console.error("Windows 系统窗口菜单打开失败:", error);
     });
   };
+  const maximizeButtonClass = [
+    "titlebar-btn",
+    maximizePointer.hover ? "is-hover" : "",
+    maximizePointer.pressed ? "is-pressed" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <header
@@ -221,7 +284,7 @@ export function TitleBar() {
           type="button"
           className="titlebar-btn"
           aria-label="最小化"
-          title="最小化"
+          data-tip="最小化"
           onClick={() => run((win) => win.minimize())}
         >
           <MinimizeGlyph />
@@ -229,9 +292,9 @@ export function TitleBar() {
         <button
           ref={maximizeButtonRef}
           type="button"
-          className="titlebar-btn"
+          className={maximizeButtonClass}
           aria-label={maximizeLabel}
-          title={maximizeLabel}
+          data-tip={maximizeLabel}
           onClick={() => run((win) => win.toggleMaximize())}
         >
           {maximized ? <RestoreGlyph /> : <MaximizeGlyph />}
@@ -240,7 +303,7 @@ export function TitleBar() {
           type="button"
           className="titlebar-btn titlebar-btn-close"
           aria-label="关闭"
-          title="关闭"
+          data-tip="关闭"
           onClick={() => run((win) => win.close())}
         >
           <CloseGlyph />

@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 const h = vi.hoisted(() => ({
   isTauri: true,
   resizeHandler: null as null | (() => void),
+  scaleHandler: null as null | (() => void),
+  eventHandlers: new Map<string, (event: { payload: unknown }) => void>(),
   isMaximized: vi.fn(async () => false),
   minimize: vi.fn(async () => undefined),
   toggleMaximize: vi.fn(async () => undefined),
@@ -12,10 +14,15 @@ const h = vi.hoisted(() => ({
   scaleFactor: vi.fn(async () => 1),
   invoke: vi.fn(async (_command: string, _args?: unknown) => undefined),
   unlisten: vi.fn(),
+  unlistenScale: vi.fn(),
+  unlistenEvent: vi.fn(),
   onResized: vi.fn(),
+  onScaleChanged: vi.fn(),
+  listen: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => h.isTauri, invoke: h.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: h.listen }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     isMaximized: h.isMaximized,
@@ -24,6 +31,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     close: h.close,
     scaleFactor: h.scaleFactor,
     onResized: h.onResized,
+    onScaleChanged: h.onScaleChanged,
   }),
 }));
 
@@ -53,11 +61,23 @@ beforeEach(() => {
   h.scaleFactor.mockReset().mockResolvedValue(1);
   h.invoke.mockReset().mockResolvedValue(undefined);
   h.unlisten.mockReset();
+  h.unlistenScale.mockReset();
+  h.unlistenEvent.mockReset();
   h.onResized.mockReset().mockImplementation(async (handler: () => void) => {
     h.resizeHandler = handler;
     return h.unlisten;
   });
+  h.onScaleChanged.mockReset().mockImplementation(async (handler: () => void) => {
+    h.scaleHandler = handler;
+    return h.unlistenScale;
+  });
+  h.listen.mockReset().mockImplementation(async (event: string, handler: (e: { payload: unknown }) => void) => {
+    h.eventHandlers.set(event, handler);
+    return h.unlistenEvent;
+  });
+  h.eventHandlers.clear();
   h.resizeHandler = null;
+  h.scaleHandler = null;
   setUserAgent(WINDOWS_UA);
 });
 
@@ -181,23 +201,80 @@ describe("#476 Windows / Linux 自绘标题栏", () => {
     });
   });
 
-  it("#481 标题栏空白右键打开系统菜单，按钮右键不拦截", async () => {
+  it("#481 标题栏空白处与窗口按钮右键都打开系统菜单（与原生标题栏一致）", async () => {
     render(<TitleBar />);
     const bar = document.querySelector(".app-titlebar")!;
     fireEvent.contextMenu(bar);
     await waitFor(() => {
       expect(h.invoke).toHaveBeenCalledWith("show_titlebar_system_menu");
     });
-    const menuCalls = h.invoke.mock.calls.filter(([command]) => command === "show_titlebar_system_menu").length;
+    const countMenu = () =>
+      h.invoke.mock.calls.filter(([command]) => command === "show_titlebar_system_menu").length;
+    const afterBar = countMenu();
     fireEvent.contextMenu(screen.getByRole("button", { name: "最大化" }));
-    expect(h.invoke.mock.calls.filter(([command]) => command === "show_titlebar_system_menu")).toHaveLength(menuCalls);
+    fireEvent.contextMenu(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(countMenu()).toBe(afterBar + 2));
   });
 
-  it("#481 Linux 不触发 Windows 原生 IPC", async () => {
+  it("#481 跨 DPI 显示器移动（scaleChanged）时按新缩放重新上报物理矩形", async () => {
+    render(<TitleBar />);
+    const maximize = screen.getByRole("button", { name: "最大化" });
+    maximize.getBoundingClientRect = () =>
+      ({
+        x: 100,
+        y: 8,
+        left: 100,
+        top: 8,
+        right: 132,
+        bottom: 36,
+        width: 32,
+        height: 28,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    await waitFor(() => expect(h.onScaleChanged).toHaveBeenCalledTimes(1));
+    h.scaleFactor.mockResolvedValue(2);
+    act(() => {
+      h.scaleHandler?.();
+    });
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("set_titlebar_maximize_rect", {
+        rect: { left: 200, top: 16, right: 264, bottom: 72 },
+      });
+    });
+  });
+
+  it("#481 原生命中窗口转发的悬停 / 按下状态映射为按钮的 is-hover / is-pressed 类", async () => {
+    const { unmount } = render(<TitleBar />);
+    await waitFor(() =>
+      expect(h.listen).toHaveBeenCalledWith("titlebar-maximize-pointer", expect.any(Function)),
+    );
+    const maximize = screen.getByRole("button", { name: "最大化" });
+    expect(maximize).not.toHaveClass("is-hover");
+    const emit = (payload: { hover: boolean; pressed: boolean }) => {
+      act(() => {
+        h.eventHandlers.get("titlebar-maximize-pointer")?.({ payload });
+      });
+    };
+    emit({ hover: true, pressed: false });
+    expect(maximize).toHaveClass("is-hover");
+    expect(maximize).not.toHaveClass("is-pressed");
+    emit({ hover: true, pressed: true });
+    expect(maximize).toHaveClass("is-pressed");
+    emit({ hover: false, pressed: false });
+    expect(maximize).not.toHaveClass("is-hover");
+    expect(maximize).not.toHaveClass("is-pressed");
+    unmount();
+    expect(h.unlistenEvent).toHaveBeenCalledTimes(1);
+    expect(h.unlistenScale).toHaveBeenCalledTimes(1);
+  });
+
+  it("#481 Linux 不触发 Windows 原生 IPC 与事件监听", async () => {
     setUserAgent(LINUX_UA);
     render(<TitleBar />);
     await waitFor(() => expect(h.isMaximized).toHaveBeenCalled());
     expect(h.invoke).not.toHaveBeenCalled();
+    expect(h.listen).not.toHaveBeenCalled();
+    expect(h.onScaleChanged).not.toHaveBeenCalled();
   });
 
   it("窗口 API 失败不产生未处理的 rejection，也不打断标题栏渲染", async () => {
