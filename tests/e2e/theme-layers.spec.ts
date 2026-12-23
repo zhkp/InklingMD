@@ -5,7 +5,7 @@
 //   <head> 首位注入一个**未分层** <style>，所以「未分层 = 0」在 CM 场景下不可达 ——
 //   口径改为「应用源必须 100% 在层内；未分层规则只允许来自 registry 登记的运行时
 //   注入源（runtimeStyleSources）」，并在挂载了三个 CM 宿主的状态下生效；
-// - S12：层序 statement 为 base,theme,user（首个出现决定层序，N1）。
+// - S12：层序 statement 为 base,theme,preferences,user（首个出现决定层序，N1）。
 // S7/S8/S14/S12 行为层断言依赖 #225/#306 的 <style id=inkling-theme> 与
 // 映射产物，在 describe.skip 中显式登记，待对应 PR 激活。
 // CM 宿主外观 != 应用 CSS 的行为级断言见 theme-cm-host.spec.ts（S17）。
@@ -155,13 +155,13 @@ test.describe("CSS 层级模型（#224 S12/S13，dev）", () => {
     await openMockWorkspace(page);
   });
 
-  test("S12 层序 statement 为 base → theme → user（首个出现决定层序）", async ({ page }) => {
+  test("S12 层序 statement 为 base → theme → preferences → user（首个出现决定层序）", async ({ page }) => {
     await openFile(page, "math-demo.md");
     await expect
       .poll(async () => (await scanLayers(page)).statementNames, {
         timeout: 15_000,
       })
-      .toEqual(["base", "theme", "user"]);
+      .toEqual(["base", "theme", "preferences", "user"]);
   });
 
   test("S13/N17 渲染公式触发懒加载 katex 后，全部样式仍在层内（未分层规则=0，vendor_katex 含 @font-face）", async ({

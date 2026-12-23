@@ -2,11 +2,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   LAYER_STATEMENT_ID,
+  PREFERENCES_LAYER_STATEMENT,
+  PREFERENCES_STYLE_ID,
   THEME_STYLE_ID,
   USER_STYLE_ID,
+  buildPreferencesCss,
   flushThemeInjection,
   injectThemeCss,
   injectUserCss,
+  readInjectedPreferencesCss,
   readInjectedThemeCss,
   readInjectedUserCss,
   readThemeIdAttribute,
@@ -52,7 +56,7 @@ beforeEach(() => {
   // 层序 statement 之外的注入元素应由被测代码创建（不预置），仅保留 statement 以贴近真实首帧
   const stmt = document.createElement("style");
   stmt.id = LAYER_STATEMENT_ID;
-  stmt.textContent = "@layer base, theme, user;";
+  stmt.textContent = "@layer base, theme, preferences, user;";
   document.head.appendChild(stmt);
 });
 
@@ -70,6 +74,33 @@ describe("#225 §4.2：主题样式注入（@layer theme / 微任务 / 幂等 / 
     const css = readInjectedThemeCss();
     expect(css).toContain("@layer theme {");
     expect(css).toContain("#write h1 { color: red }");
+  });
+
+  it("#479 偏好层样式在微任务里晚于主题写入，自带层序声明与 @layer preferences 包裹", async () => {
+    injectThemeCss("theme-css{}");
+    expect(styleEl(PREFERENCES_STYLE_ID)).toBeNull();
+    await Promise.resolve();
+    const pref = readInjectedPreferencesCss()!;
+    expect(pref.startsWith(PREFERENCES_LAYER_STATEMENT)).toBe(true);
+    expect(pref).toContain("@layer preferences {");
+    expect(pref).toContain("--content-line-height");
+    expect(pref).toContain("--content-heading-h2-top");
+    // DOM 顺序：theme 在前、preferences 在后
+    const ids = [...document.head.querySelectorAll("style")].map((el) => el.id);
+    expect(ids.indexOf(THEME_STYLE_ID)).toBeGreaterThan(-1);
+    expect(ids.indexOf(PREFERENCES_STYLE_ID)).toBeGreaterThan(ids.indexOf(THEME_STYLE_ID));
+    // 纯函数口径与注入产物一致（同一份来源）
+    expect(buildPreferencesCss()).toBe(pref);
+  });
+
+  it("#479 N8 回退契约：清理 statement 后，偏好层样式自带 @layer theme, preferences, user; 顺序声明", () => {
+    // index.html 的 #inkling-layer-statement 被 CSP 拦 / 误删时，层序只能靠首次出现决定。
+    // 偏好层样式（微任务、晚于 base 静态样式）用语句把 theme 固定在 preferences 之前，
+    // 之后注入的 #inkling-theme 只能加入已声明的 theme 层 → preferences 仍压过 theme。
+    injectThemeCss("theme-css{}");
+    flushThemeInjection();
+    expect(PREFERENCES_LAYER_STATEMENT).toBe("@layer theme, preferences, user;");
+    expect(readInjectedPreferencesCss()!.split("\n")[0]).toBe(PREFERENCES_LAYER_STATEMENT);
   });
 
   it("flushThemeInjection 可同步冲刷（测试/E2E 用），多次调用只保留最后一次", () => {

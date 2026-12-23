@@ -20,6 +20,8 @@ describe("useSettings store", () => {
     const s = useSettings.getState();
     expect(s.formulaAutoNumber).toBe(false);
     expect(s.codeBlockTheme).toBe("light");
+    expect(s.contentSpacing).toBe("balanced");
+    expect(document.documentElement.getAttribute("data-content-spacing")).toBe("balanced");
     expect(s.focusMode).toBe(false);
     expect(s.typewriterMode).toBe(false);
     expect(s.autoPair).toBe(true);
@@ -32,6 +34,7 @@ describe("useSettings store", () => {
       JSON.stringify({
         formulaAutoNumber: true,
         codeBlockTheme: "oneDark",
+        contentSpacing: "relaxed",
         focusMode: true,
         typewriterMode: true,
         autoPair: false,
@@ -43,6 +46,7 @@ describe("useSettings store", () => {
     expect(s.formulaAutoNumber).toBe(true);
     // 已显式保存的代码块主题（即使不是默认值）必须原样保留
     expect(s.codeBlockTheme).toBe("oneDark");
+    expect(s.contentSpacing).toBe("relaxed");
     expect(s.focusMode).toBe(true);
     expect(s.typewriterMode).toBe(true);
     expect(s.autoPair).toBe(false);
@@ -58,6 +62,7 @@ describe("useSettings store", () => {
     const s = useSettings.getState();
     expect(s.focusMode).toBe(true);
     expect(s.autoPair).toBe(true); // 默认
+    expect(s.contentSpacing).toBe("balanced");
     expect(s.codeBlockTheme).toBe("light"); // 缺失字段回落默认「纸页」
   });
 
@@ -76,6 +81,17 @@ describe("useSettings store", () => {
     expect(useSettings.getState().autoPair).toBe(true);
   });
 
+  it("非法行段间距只回退该字段，不丢弃其它有效设置", async () => {
+    localStorage.setItem(
+      "inkling-settings",
+      JSON.stringify({ focusMode: true, contentSpacing: "ultra-wide" }),
+    );
+    const useSettings = await loadSettings();
+    expect(useSettings.getState().focusMode).toBe(true);
+    expect(useSettings.getState().contentSpacing).toBe("balanced");
+    expect(document.documentElement.getAttribute("data-content-spacing")).toBe("balanced");
+  });
+
   it("setFormulaAutoNumber 切换并持久化", async () => {
     const useSettings = await loadSettings();
     useSettings.getState().setFormulaAutoNumber(true);
@@ -90,6 +106,27 @@ describe("useSettings store", () => {
     expect(useSettings.getState().codeBlockTheme).toBe("none");
     const persisted = JSON.parse(localStorage.getItem("inkling-settings")!);
     expect(persisted.codeBlockTheme).toBe("none");
+  });
+
+  it("setContentSpacing 即时更新根属性并持久化", async () => {
+    const useSettings = await loadSettings();
+    useSettings.getState().setContentSpacing("compact");
+    expect(useSettings.getState().contentSpacing).toBe("compact");
+    expect(document.documentElement.getAttribute("data-content-spacing")).toBe("compact");
+    const persisted = JSON.parse(localStorage.getItem("inkling-settings")!);
+    expect(persisted.contentSpacing).toBe("compact");
+  });
+
+  it("storage 事件同步其它窗口的行段间距", async () => {
+    const useSettings = await loadSettings();
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "inkling-settings",
+        newValue: JSON.stringify({ contentSpacing: "relaxed" }),
+      }),
+    );
+    expect(useSettings.getState().contentSpacing).toBe("relaxed");
+    expect(document.documentElement.getAttribute("data-content-spacing")).toBe("relaxed");
   });
 
   it("setFocusMode / setTypewriterMode", async () => {
@@ -112,16 +149,20 @@ describe("useSettings store", () => {
     const useSettings = await loadSettings();
     useSettings.getState().setFocusMode(true);
     useSettings.getState().setAutoPair(false);
+    useSettings.getState().setContentSpacing("compact");
     useSettings.getState().setCodeBlockTheme("oneDark");
     useSettings.getState().reset();
     const s = useSettings.getState();
     expect(s.focusMode).toBe(false);
     expect(s.autoPair).toBe(true);
     expect(s.codeBlockTheme).toBe("light");
+    expect(s.contentSpacing).toBe("balanced");
+    expect(document.documentElement.getAttribute("data-content-spacing")).toBe("balanced");
     const persisted = JSON.parse(localStorage.getItem("inkling-settings")!);
     expect(persisted.focusMode).toBe(false);
     expect(persisted.autoPair).toBe(true);
     expect(persisted.codeBlockTheme).toBe("light");
+    expect(persisted.contentSpacing).toBe("balanced");
   });
 
   it("修改一个字段时保留其他字段", async () => {

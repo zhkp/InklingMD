@@ -291,9 +291,13 @@ describe("S9 零硬编码色 + 入口登记守卫 + 白名单同步（#223/#224�
       content: string[];
       existingNamesByLayer: { shell: string[]; content: string[] };
     };
-    const appCss = readSrc(fixture.themeBlocks.file);
+    // #479 起行段间距 token 定义在独立偏好层样式 src/theme/preferences.css（由 inject.ts 运行时注入），
+    // 白名单对账要同时覆盖 App.css 与偏好层样式，不能只扫 App.css 把偏好 token 误判成幽灵
+    const tokenSources = [fixture.themeBlocks.file, "src/theme/preferences.css"];
     const appTokens = new Set(
-      [...appCss.matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1]),
+      tokenSources.flatMap((rel) =>
+        [...readSrc(rel).matchAll(/^\s*(--[\w-]+)\s*:/gm)].map((m) => m[1]),
+      ),
     );
     const listed = new Set([
       ...whitelist.base,

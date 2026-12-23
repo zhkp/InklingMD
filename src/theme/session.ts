@@ -8,7 +8,8 @@
  *   ① 同步：读 `inkling-theme` → 解析 `themeId`（容忍旧格式一版）→ 同步写
  *      `data-theme`（= mode 派生）+ `data-theme-id`；
  *   ② 同步：若快照适用（`bundled:*`/`user:*`）且命中 → 读快照，**微任务**注入
- *      `@layer theme { … }`（此时 `base` 层块已就绪 → 层序天然正确）；
+ *      `@layer theme { … }`（此时 `base` 层块已就绪 → 层序天然正确）；同一微任务里
+ *      `ensurePreferencesLayer()` 还会把 `@layer preferences { … }`（#479 行段间距）写在主题之后；
  *   ③ 快照缺失 / 不适用 → 首屏回落**内置基线**（快照路径允许一次可见切换，见矩阵登记），
  *      并把「需要异步补主题」交给调用方（#307/#308 的磁盘读盘路径）。
  */
@@ -24,6 +25,7 @@ import {
 } from "./registry";
 import {
   clearThemeAttributes,
+  ensurePreferencesLayer,
   injectThemeCss,
   readInjectedThemeCss,
   writeThemeAttributes,
@@ -173,6 +175,9 @@ export function bootstrapFirstFrameTheme(): FirstFrameResult {
   if (index.length > 0) {
     gcSnapshots([...BUILTIN_THEMES.map((t) => t.id), ...index.map((t) => t.id)]);
   }
+
+  // 偏好层（行段间距）与主题样式同批在微任务注入：内置基线没有主题样式时也必须落盘
+  ensurePreferencesLayer();
 
   return { themeId, mode, source, needsAsyncLoad, storedRaw };
 }

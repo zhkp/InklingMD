@@ -34,7 +34,7 @@
 }
 
 .settings-modal {
-  width: 500px;
+  width: 560px;
   max-width: 92vw;
   max-height: 82vh;
   display: flex;
@@ -94,6 +94,336 @@
   flex: 1;
   overflow: auto;
   padding: 0.35rem 1.25rem 0.85rem;
+}
+
+.settings-group + .settings-group {
+  margin-top: 0.5rem;
+}
+.settings-group-title {
+  margin: 0;
+  padding: 0.55rem 0 0.35rem;
+  color: var(--text-faint);
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+.settings-spacing {
+  padding: 0.75rem 0 0.9rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.spacing-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.85rem;
+  align-items: stretch;
+}
+.spacing-option {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 0.45rem 0.45rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
+}
+.spacing-option:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.spacing-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  box-shadow: var(--shadow-sm);
+}
+.spacing-option:has(input:checked)::after {
+  content: "✓";
+  position: absolute;
+  top: 0.42rem;
+  right: 0.42rem;
+  display: grid;
+  place-items: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-fg);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.spacing-option:has(input:focus-visible) {
+  box-shadow: var(--ring);
+}
+.spacing-option-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 样张「小书页」：直接复用真实文档的 .editor-scroll > .milkdown 排版规则，
+   由 data-content-spacing 作用域取对应档位 token；zoom 等比缩到卡片宽度，节奏比例不走样。 */
+/* 选择器带 .spacing-option 前缀：同层里 .editor-scroll（display:flex / flex:1 / overflow:auto）
+   在打包顺序上晚于本文件，必须用更高特异性盖掉，样张高度才会随内容自然伸缩。 */
+.spacing-option .spacing-page {
+  display: block;
+  flex: none;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--radius-md) - 2px);
+  background: var(--editor-bg);
+  pointer-events: none;
+}
+.spacing-option .spacing-page .milkdown {
+  width: 142.857%;
+  max-width: none;
+  margin: 0;
+  padding: 0.85rem 0.9rem 0.95rem;
+  zoom: 0.7;
+  background: transparent;
+}
+.spacing-option-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  margin-top: auto;
+  padding: 0.6rem 0.15rem 0;
+  text-align: center;
+}
+.spacing-option-heading {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.34rem;
+}
+.spacing-option-label {
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+.spacing-option-badge {
+  padding: 0.04rem 0.36rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-size: 0.6rem;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.spacing-option-description {
+  color: var(--text-muted);
+  font-size: 0.67rem;
+  line-height: 1.5;
+}
+
+/* 试读入口 */
+.spacing-trial-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.7rem;
+  margin-top: 0.85rem;
+}
+.spacing-trial-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  flex-shrink: 0;
+  padding: 0.36rem 0.82rem 0.36rem 0.72rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+.spacing-trial-open:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.spacing-trial-open:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.spacing-trial-open:disabled {
+  border-color: var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+.spacing-trial-tip {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+/* 试读控制条：浮在真实文档底部，三档即时切换，不遮挡排版主体 */
+.spacing-trial {
+  position: fixed;
+  left: 50%;
+  /* 基础态就居中：入场动画没有 fill-mode，动画结束（或 reduced-motion 缩到 0.001ms）后
+     必须回到 translateX(-50%)，否则 left:50% 会把整条向右推半个宽度 */
+  transform: translateX(-50%);
+  bottom: 1.4rem;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 0.85rem;
+  max-width: calc(100vw - 1.5rem);
+  padding: 0.55rem 0.65rem 0.55rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+  animation: spacing-trial-in 0.22s var(--ease);
+}
+@keyframes spacing-trial-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.spacing-trial-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+.spacing-trial-dot {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-subtle);
+}
+.spacing-trial-name {
+  color: var(--text);
+  font-family: var(--display-font);
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.spacing-trial-state {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+.spacing-trial-options {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+.spacing-trial-option {
+  position: relative;
+  display: inline-flex;
+  cursor: pointer;
+}
+.spacing-trial-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.spacing-trial-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.3rem;
+  padding: 0.32rem 0.85rem;
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 550;
+  line-height: 1.4;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+.spacing-trial-option:hover .spacing-trial-pill {
+  background: var(--row-hover-bg);
+  color: var(--text);
+}
+.spacing-trial-option:has(input:checked) .spacing-trial-pill {
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.spacing-trial-option:has(input:focus-visible) .spacing-trial-pill {
+  box-shadow: var(--ring);
+}
+.spacing-trial-hint {
+  color: var(--text-faint);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+.spacing-trial-done {
+  padding: 0.38rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--btn-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+.spacing-trial-done:hover {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+}
+.spacing-trial-done:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+@media (max-width: 560px) {
+  .spacing-options {
+    grid-template-columns: 1fr;
+  }
+  .spacing-trial-hint {
+    display: none;
+  }
 }
 
 .settings-row {
