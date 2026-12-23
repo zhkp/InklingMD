@@ -9,15 +9,18 @@
  *    文件名 → themeId / hash / 规则数变化 / 诊断分类统计；
  * 2. 汇总「丢弃的选择器原因」「映射/降级的类名」「全局名称前缀化数量」等，
  *    直接对应用户可见的兼容性矩阵行（`docs/typora-compatibility-matrix.md`）；
- * 3. 校验产物不变量：不含 `@import`、不含指向 asset 的样式表、不含 `.cm-*` 选择器、前缀恒为 2 段。
+ * 3. 校验产物不变量：不含 `@import`、不含指向 asset 的样式表、不含 `.cm-*` 选择器、前缀恒为 2 段、
+ *    代码块外壳（`.code-block` 主体）不含结构声明或伪元素（#477）。
  *
  * ⚠️ 真实第三方主题 CSS **不入库**（许可合规归 #308）；本脚本只是测量工具，
  * 输出用于人工登记矩阵，可随时对任意主题目录重跑。
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { parse } from "postcss";
 import { rewriteWithReport } from "../src/theme/typora/rewrite";
-import { EDITOR_PREFIX } from "../src/theme/typora/selector";
+import { EDITOR_PREFIX, isCodeBlockShellSelector } from "../src/theme/typora/selector";
+import { classifyToken, loadTokenWhitelist } from "../src/theme/typora/tokens";
 import type { ThemeDiagnostic } from "../src/theme/typora/types";
 
 const dir = resolve(process.argv[2] ?? "tmp/themes-probe");
@@ -99,6 +102,29 @@ for (const file of files) {
   ] as const;
   for (const [re, msg] of bad) if (re.test(ruleText)) violations.push(`${file}: ${msg}`);
 
+  // #477 产物不变量：命中代码块外壳 `.code-block` 的规则只允许白名单 `--code-block-*` content token，
+  // 其它自定义属性/结构声明与伪元素一律不得出现
+  const whitelist = loadTokenWhitelist();
+  const isShellAllowedToken = (prop: string): boolean =>
+    prop.startsWith("--code-block-") && classifyToken(prop, whitelist) === "content";
+  try {
+    parse(result.css).walkRules((rule) => {
+      if (!isCodeBlockShellSelector(rule.selector)) return;
+      if (/:{1,2}(before|after|first-line|first-letter)\b/i.test(rule.selector)) {
+        violations.push(`${file}: 代码块外壳规则含伪元素装饰（${rule.selector}）`);
+      }
+      rule.walkDecls((decl) => {
+        if (!isShellAllowedToken(decl.prop)) {
+          violations.push(
+            `${file}: 代码块外壳规则含非白名单 --code-block-* 声明 ${decl.prop}（${rule.selector}）`,
+          );
+        }
+      });
+    });
+  } catch {
+    violations.push(`${file}: 产物 CSS 解析失败，无法校验代码块外壳不变量`);
+  }
+
   const selectorCount = (result.css.match(/{/g) ?? []).length;
   // §D1 耗时实测：同一主题重复 9 次取中位数（纯解析 + 改写 + 序列化）
   const times: number[] = [];
@@ -124,6 +150,7 @@ for (const file of files) {
       `${times[Math.floor(times.length / 2)].toFixed(2)}ms`,
       String(count("scoped-root")),
       String(count("dropped-selector")),
+      String(count("isolated-shell")),
       String(count("rejected-token")),
       String(count("prefixed-name")),
       String(count("rewritten-ref")),
@@ -137,8 +164,8 @@ for (const file of files) {
 }
 
 if (asMarkdown) {
-  console.log(`| 主题文件 | themeId | hash | 输入块 | 输出规则 | 改写中位耗时 | 根级收敛 | 选择器丢弃 | 变量拒绝 | 名称前缀 | 引用重写 | URL 重写 | @import 内联 | @import 丢弃 | !important 剥离 | at-rule 丢弃 |`);
-  console.log(`|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`);
+  console.log(`| 主题文件 | themeId | hash | 输入块 | 输出规则 | 改写中位耗时 | 根级收敛 | 选择器丢弃 | 外壳隔离 | 变量拒绝 | 名称前缀 | 引用重写 | URL 重写 | @import 内联 | @import 丢弃 | !important 剥离 | at-rule 丢弃 |`);
+  console.log(`|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|`);
   for (const r of rows) console.log(`| ${r} |`);
   console.log("\n诊断分类合计：");
   for (const [k, v] of [...totals.entries()].sort((a, b) => b[1] - a[1])) console.log(`- ${k}: ${v}`);
@@ -160,4 +187,4 @@ if (violations.length > 0) {
   for (const v of violations) console.error("  - " + v);
   process.exit(1);
 }
-console.log("✅ 产物不变量通过（无 @import / 无 asset 样式表 / 无 .cm-* / 前缀恒 2 段）");
+console.log("✅ 产物不变量通过（无 @import / 无 asset 样式表 / 无 .cm-* / 前缀恒 2 段 / 代码块外壳无结构覆盖）");

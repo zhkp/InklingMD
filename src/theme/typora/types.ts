@@ -18,6 +18,7 @@ export type ThemeDiagnosticKind =
   | "parse-error"
   | "dropped-selector"
   | "dropped-at-rule"
+  | "isolated-shell"
   | "scoped-root"
   | "rejected-token"
   | "private-token-scoped"

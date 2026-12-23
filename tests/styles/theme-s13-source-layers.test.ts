@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { parse } from "postcss";
 import {
   readFixture,
   expandEntries,
@@ -24,15 +25,41 @@ describe("S13 源级：21 个 base 入口全部入层 + statement 落点（N1/N2
     expect(resolvedSource.length + pluginEntries.length).toBe(21);
   });
 
-  it("wrap=source 的文件首条规则为 @layer base 开块、文件以其闭块收尾", () => {
+  it("wrap=source 的文件顶层是单个平衡的 @layer base 块（整文件包裹，无游离顶层规则）", () => {
     for (const e of layers.base.filter((b) => b.wrap === "source")) {
       for (const rel of expandEntries([e.entry])) {
         const masked = maskComments(readSrc(rel));
-        const trimmed = masked.trim();
-        expect(trimmed.startsWith("@layer base {"), `${rel} 未以 @layer base { 开头`).toBe(true);
-        expect(trimmed.endsWith("}"), `${rel} 未以层块闭括号收尾`).toBe(true);
+        expect(masked.trim().startsWith("@layer base {"), `${rel} 未以 @layer base { 开头`).toBe(true);
+        // 用 postcss 解析 AST 而不是只看结尾 `}`：文件尾部若被追加第二个顶层块
+        // （例如 #479 曾把 @layer preferences 直接接在 base 块之后）必须能发现
+        const root = parse(masked);
+        expect(root.nodes, `${rel} 顶层只能有单个 @layer base 块`).toHaveLength(1);
+        const only = root.nodes[0];
+        expect(only.type).toBe("atrule");
+        if (only.type === "atrule") {
+          expect(only.name).toBe("layer");
+          expect(only.params.trim()).toBe("base");
+          expect(only.nodes?.length ?? 0).toBeGreaterThan(0);
+        }
       }
     }
+  });
+
+  it("#479 偏好层独立于静态 CSS 资产：preferences.css 由 inject.ts 包进 @layer preferences 注入", () => {
+    // 不进 App.css 静态表（否则层序 statement 失效时 base→preferences→theme 导致 theme 反压 preferences）
+    expect(readFixture().tokenDefinitionFiles).toContain("src/theme/preferences.css");
+    const raw = readSrc("src/theme/preferences.css");
+    expect(maskComments(raw)).not.toMatch(/@layer\s+base/);
+    const root = parse(maskComments(raw));
+    for (const node of root.nodes) {
+      // 偏好层内容本身不带 @layer（包层是 inject.ts 的职责，避免双包/绕过层序声明）
+      expect(node.type === "atrule" && node.name === "layer").toBe(false);
+    }
+    const injectTs = readSrc("src/theme/inject.ts");
+    expect(injectTs).toContain('import preferencesCss from "./preferences.css?raw";');
+    expect(injectTs).toContain('export const PREFERENCES_LAYER = "preferences";');
+    expect(injectTs).toContain('export const PREFERENCES_LAYER_STATEMENT = "@layer theme, preferences, user;";');
+    expect(injectTs).toContain("writeStyle(PREFERENCES_STYLE_ID, buildPreferencesCss())");
   });
 
   it("wrap=plugin-transform 的 3 个 vendor 目标均被 vite.config.ts 的 themeBaseLayerPlugin 登记包裹", () => {
@@ -45,12 +72,15 @@ describe("S13 源级：21 个 base 入口全部入层 + statement 落点（N1/N2
     }
   });
 
-  it("index.html 内联层序 statement 内容为 @layer base, theme, user（且仅此一个内联样式块）", () => {
+  it("index.html 内联层序 statement 与清单 order（base, theme, preferences, user）一致（且仅此一个内联样式块）", () => {
     // 先剥 HTML 注释（注释文本里也写了 <style> 字样，不能让它干扰匹配）
     const html = readSrc("index.html").replace(/<!--[\s\S]*?-->/g, "");
     const styles = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)];
     expect(styles).toHaveLength(1);
-    expect(styles[0][1].replace(/\s+/g, " ").trim()).toBe("@layer base, theme, user;");
+    // 文案与清单同源：清单 order 改动而 index.html 未同步时直接失败
+    expect(styles[0][1].replace(/\s+/g, " ").trim()).toBe(
+      `@layer ${layers.layerStatement.order.join(", ")};`,
+    );
     expect(styles[0][0]).toContain(`id="${layers.layerStatement.elementId}"`);
   });
 

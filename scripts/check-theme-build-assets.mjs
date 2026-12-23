@@ -9,7 +9,8 @@
  *  ① dist/assets/*.css 恰好 3 个（index / vendor_milkdown / vendor_katex）；
  *  ② 每个资产用 postcss 解析后，顶层规则只能是 CSSLayerBlockRule /
  *     CSSLayerStatementRule，且**层名必须恰为 `base`**（防插件把 vendor 包成
- *     `@layer vendor` 等其它名字——那样「未分层=0」仍成立却不满足 G5 层序）；
+ *     `@layer vendor` 等其它名字——那样「未分层=0」仍成立却不满足 G5 层序；
+ *     偏好层 `@layer preferences` 由 `src/theme/inject.ts` 运行时注入，不进静态 CSS 资产）；
  *  ③ 不含残留 @charset / 外链 @import；
  *  ④ vendor_katex 单列存在、完全层化、层内含 @font-face（KaTeX 20 条同源字体）；
  *  ⑤ dist/index.html 的 @layer statement 位于所有样式表之前；
@@ -87,7 +88,7 @@ if (katexCss) {
 
 // ⑤ index.html statement 位于样式表之前
 const indexHtml = readFileSync(resolve(dist, "index.html"), "utf8");
-const statementIdx = indexHtml.indexOf("@layer base, theme, user");
+const statementIdx = indexHtml.indexOf("@layer base, theme, preferences, user");
 const linkStyleIdx = indexHtml.search(/<link[^>]+rel=["']stylesheet["']/);
 if (statementIdx === -1) fail("dist/index.html 缺少层序 statement");
 if (linkStyleIdx !== -1 && statementIdx > linkStyleIdx) {

@@ -40,3 +40,12 @@
 
 - KaTeX / Mermaid / CodeMirror 等运行时依赖按其自身许可（MIT 等）分发；按同一条「副本须附版权与许可」的条件，**其声明也应随包提供**。
   当前只在仓库内登记（`package.json` 与各自仓库），**尚未随包产出** → 已登记为后续项。
+
+## 随包字体（应用界面）
+
+### Fraunces
+
+- 用途：空状态欢迎页品牌字标 `InklingMD`（`src/App.css` `@font-face`）
+- 上游：https://github.com/undercasetype/Fraunces（Google Fonts css2 拉丁子集（opsz,wght@9..144,600））
+- 许可：**SIL OFL 1.1**，归档全文见 `docs/licenses/fraunces-OFL.txt`；随包副本 `public/fonts/fraunces-OFL.txt`（随前端产物进入安装包）
+- 随包文件：`public/fonts/fraunces-latin-600.woff2`（35164 字节，sha256 `228596f65d35c074…`）

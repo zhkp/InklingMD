@@ -6,11 +6,9 @@
 // - 最近打开 / 书签区块 → RecentFiles.tsx / Bookmarks.tsx
 // 文件树与右键菜单之间通过自定义事件通信，避免 props 层层透传。
 
-import { useCallback, useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { isTauri } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
 import { useWorkspace } from "../../store/workspace";
-import { showMessage } from "../../lib/dialogs";
+import { openStandaloneFileEntry, openWorkspaceEntry } from "../../lib/openEntries";
 import { IconFileText, IconFolder } from "../icons";
 import { RecentFiles } from "./RecentFiles";
 import { Bookmarks } from "./Bookmarks";
@@ -24,8 +22,6 @@ export function Sidebar() {
   const rootPath = useWorkspace((s) => s.rootPath);
   const tree = useWorkspace((s) => s.tree);
   const workspaceLoading = useWorkspace((s) => s.workspaceLoading);
-  const openWorkspace = useWorkspace((s) => s.openWorkspace);
-  const openFileStandalone = useWorkspace((s) => s.openFileStandalone);
   const recentFiles = useWorkspace((s) => s.recentFiles);
   const bookmarks = useWorkspace((s) => s.bookmarks);
   const [menu, setMenu] = useState<MenuPayload | null>(null);
@@ -40,41 +36,6 @@ export function Sidebar() {
     return () => window.removeEventListener(TREE_MENU_EVENT, handler);
   }, []);
 
-  const handleOpenFolder = useCallback(async () => {
-    try {
-      if (!isTauri()) {
-        await openWorkspace("/mock-workspace");
-        return;
-      }
-      const selected = await open({ directory: true, multiple: false });
-      if (typeof selected === "string") {
-        await openWorkspace(selected);
-      }
-    } catch (e) {
-      await showMessage(`打开工作区失败：${e instanceof Error ? e.message : String(e)}`, { kind: "error" });
-    }
-  }, [openWorkspace]);
-
-  // 打开单个 md 文件（单文件模式）：不绑定文件夹，可继续打开散落在不同目录的 md 作为标签页
-  const handleOpenFile = useCallback(async () => {
-    try {
-      if (!isTauri()) {
-        await openFileStandalone("/mock-workspace/intro.md");
-        return;
-      }
-      const selected = await open({
-        directory: false,
-        multiple: false,
-        filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
-      });
-      if (typeof selected === "string") {
-        await openFileStandalone(selected);
-      }
-    } catch (e) {
-      await showMessage(`打开文件失败：${e instanceof Error ? e.message : String(e)}`, { kind: "error" });
-    }
-  }, [openFileStandalone]);
-
   return (
     <aside className="sidebar">
       <div className="sidebar-header">
@@ -84,7 +45,7 @@ export function Sidebar() {
         <div className="sidebar-actions">
           <button
             className="sidebar-btn-icon"
-            onClick={handleOpenFolder}
+            onClick={() => void openWorkspaceEntry()}
             title="打开文件夹"
             aria-label="打开文件夹"
           >
@@ -92,7 +53,7 @@ export function Sidebar() {
           </button>
           <button
             className="sidebar-btn-icon"
-            onClick={handleOpenFile}
+            onClick={() => void openStandaloneFileEntry()}
             title="打开 Markdown 文件"
             aria-label="打开 Markdown 文件"
           >

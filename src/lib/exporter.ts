@@ -406,6 +406,9 @@ export async function copyRichText(
   flushExportSourcePublisher();
   // 剪贴板内容会被粘进任意外部程序：既不能带编辑器控件（#373），也不能带 asset 运行时
   // 地址（#372）——外部程序里没有这个协议，图片会整片丢失。没有磁盘落点，故一律内联。
+  // #479 产品决策：剪贴板只写语义内容片段（root.innerHTML），不带 <style> / data-content-spacing /
+  // 行内间距，粘贴后的排版沿用目标程序自己的样式；需要与编辑器一致的档位请用导出 HTML/PDF/PNG。
+  // 该决策由 tests/e2e/content-spacing.spec.ts「剪贴板富文本是纯内容片段」锁定。
   const prepared = await prepareExportBody(getEditor, "inline");
   if (!prepared) return false;
   const html = prepared.root.innerHTML;
@@ -469,6 +472,9 @@ export async function exportPNG(
   // `<head>` 里已有的 `#inkling-theme`（`.editor-scroll .milkdown …` 后代选择器）天然命中它。
   const currentThemeId = document.documentElement.getAttribute("data-theme-id");
   if (currentThemeId) themeRoot.setAttribute("data-theme-id", currentThemeId);
+  // #479：把行段间距档位显式复刻到离屏容器（与 data-theme / data-theme-id 同口径，不依赖继承）
+  const currentSpacing = document.documentElement.getAttribute("data-content-spacing");
+  if (currentSpacing) themeRoot.setAttribute("data-content-spacing", currentSpacing);
   themeRoot.style.cssText =
     "position:fixed;left:-99999px;top:0;width:820px;box-sizing:border-box;";
 

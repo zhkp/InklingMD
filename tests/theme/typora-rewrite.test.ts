@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { rewriteWithReport, themePrefix } from "../../src/theme/typora/rewrite";
 import { EDITOR_PREFIX } from "../../src/theme/typora/selector";
 import { hashThemeCss, normalizeThemeCss } from "../../src/theme/typora/normalize";
+import {
+  classifyToken,
+  isRejectedToken,
+  loadTokenWhitelist,
+} from "../../src/theme/typora/tokens";
 import type { ThemeDiagnostic, ThemeRewriteContext } from "../../src/theme/typora/types";
 
 /** Windows 形态的 convertFileSrc 期望值基准（台账 #4 实测：`http://asset.localhost/<encodeURIComponent(path)>`） */
@@ -102,6 +107,65 @@ describe("#306 §C3（G8）：变量白名单拒绝 + 私有变量作用域收�
     const { css: out, diagnostics } = run(":root { --content-link: #f00; }");
     expect(out).toContain("--content-link: #f00");
     expect(diagnostics.some((d) => d.kind === "rejected-token")).toBe(false);
+  });
+
+  it("#479 垂直节奏 token 精确收归 base（拒绝集）优先于 --content- 前缀", () => {
+    const whitelist = loadTokenWhitelist();
+    const rejected = [
+      "--content-line-height",
+      "--content-paragraph-gap",
+      "--content-list-item-gap",
+      "--content-heading-h2-top",
+      "--content-spacing-balanced-line-height",
+      "--content-spacing-compact-paragraph-gap",
+      "--content-block-gap",
+    ];
+    for (const token of rejected) {
+      expect(classifyToken(token, whitelist), token).toBe("base");
+      expect(isRejectedToken(token, whitelist), token).toBe(true);
+    }
+    // 主题仍可覆盖的普通内容 token 不被误伤
+    expect(classifyToken("--content-link", whitelist)).toBe("content");
+    expect(isRejectedToken("--content-link", whitelist)).toBe(false);
+  });
+
+  it("#479 第三方主题声明垂直节奏 token → 剥离 + rejected-token 诊断（唯一权威是应用预设）", () => {
+    const spacingTokens = [
+      "--content-line-height",
+      "--content-paragraph-gap",
+      "--content-list-gap",
+      "--content-list-item-gap",
+      "--content-nested-list-gap",
+      "--content-block-gap",
+      "--content-quote-gap",
+      "--content-quote-padding-y",
+      "--content-quote-paragraph-gap",
+      "--content-rule-gap",
+      "--content-table-gap",
+      "--content-table-cell-padding-y",
+      "--content-heading-h1-top",
+      "--content-heading-h2-top",
+      "--content-heading-h3-top",
+      "--content-heading-h4-top",
+      "--content-heading-h5-top",
+      "--content-heading-h6-top",
+      "--content-spacing-relaxed-line-height",
+      "--content-spacing-balanced-line-height",
+      "--content-spacing-compact-line-height",
+    ];
+    const decls = spacingTokens.map((t) => `${t}: 1.4;`).join(" ");
+    const { css: out, diagnostics } = run(
+      `:root { ${decls} }\n#write p { line-height: var(--content-line-height); }`,
+    );
+    for (const token of spacingTokens) {
+      expect(out, `${token} 的声明必须被剥离`).not.toContain(`${token}:`);
+      expect(
+        diagnostics.some((d) => d.kind === "rejected-token" && d.target === token),
+        `${token} 必须产生 rejected-token 诊断`,
+      ).toBe(true);
+    }
+    // 引用式 var() 保留：运行时自然解析到应用预设值（拒绝赋值 + 引用兜底）
+    expect(out).toContain("var(--content-line-height)");
   });
 });
 
@@ -312,5 +376,270 @@ describe("#306 G1 + 作用域隔离：CM5 类与 Typora 窗口级 UI 规则被�
     const { css: out } = run("table { border-collapse: collapse } img { border-radius: 4px }");
     expect(out).toContain(`${EDITOR_PREFIX} table`);
     expect(out).toContain(`${EDITOR_PREFIX} img`);
+  });
+});
+
+describe("#477 代码块外壳隔离：.md-fences 结构声明丢弃、仅保留白名单 token", () => {
+  it("主体规则的结构声明全部丢弃并登记 isolated-shell，仅保留白名单 --code-block-* token", () => {
+    const { css: out, diagnostics } = run(`.md-fences {
+  border: none;
+  border-radius: 4px;
+  padding: 2px 4px 0;
+  margin: 15px 0;
+  background: #f7f6f3;
+  color: #ec5757;
+  font-family: monospace;
+  font-size: 0.975em;
+  font-weight: 500;
+  --code-block-bg: #fffdf9;
+  --code-block-border: #bfb096;
+}`);
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    expect(out).toContain("--code-block-bg: #fffdf9");
+    expect(out).toContain("--code-block-border: #bfb096");
+    for (const prop of [
+      "border",
+      "border-radius",
+      "padding",
+      "margin",
+      "background",
+      "color",
+      "font-family",
+      "font-size",
+      "font-weight",
+    ]) {
+      expect(out, `结构声明 ${prop} 不应出现在外壳规则里`).not.toMatch(
+        new RegExp(`^\\s*${prop}\\s*:`, "m"),
+      );
+    }
+    const isolated = diagnostics.filter((d) => d.kind === "isolated-shell");
+    expect(isolated).toHaveLength(9);
+    expect(isolated.every((d) => d.reason.includes("#477"))).toBe(true);
+  });
+
+  it("混合列表 .md-fences, code, tt 只丢弃外壳分支，inline code 样式完整保留", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences, code, tt {
+  border: none;
+  border-radius: 4px;
+  padding: 2px 4px;
+  background-color: #f7f6f3;
+  color: #ec5757;
+}`,
+    );
+    expect(out).not.toContain(".code-block");
+    expect(out).toContain(`${EDITOR_PREFIX} code`);
+    expect(out).toContain("border-radius: 4px");
+    expect(out).toContain("background-color: #f7f6f3");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(5);
+  });
+
+  it("外壳伪元素规则整条丢弃（lapis .md-fences:before 不再撑出空行）", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences:before {
+  content: ' ';
+  display: block;
+  width: 100%;
+  margin-bottom: -7px;
+}`,
+    );
+    expect(out.trim()).toBe("");
+    expect(
+      diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+    ).toBe(true);
+  });
+
+  it("外壳规则里的越权 token 赋值仍按 G8 拒绝；剩余无可用声明时整条规则移除", () => {
+    const { css: out, diagnostics } = run(".md-fences { --text: #fff; border: none; }");
+    expect(out.trim()).toBe("");
+    expect(
+      diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--text"),
+    ).toBe(true);
+  });
+
+  it("外壳伪类规则（:hover）同样只保留 token，结构声明丢弃", () => {
+    const { css: out } = run(
+      ".md-fences:hover { box-shadow: 0 0 10px red; border-color: red; --code-block-focus: #0d6e63; }",
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block:hover`);
+    expect(out).toContain("--code-block-focus: #0d6e63");
+    expect(out).not.toContain("box-shadow");
+    expect(out).not.toContain("border-color");
+  });
+
+  it("第三方主题直写 .code-block / :is(.md-fences:before) 同样被隔离", () => {
+    const { css: out, diagnostics } = run(
+      `.code-block { border: none; background: red; --code-block-bg: #fefcf7; }
+:is(.md-fences:before, code) { content: " "; display: block; }`,
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).not.toMatch(/^\s*(border|background|content|display)\s*:/m);
+    expect(out).not.toContain(":before");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+  });
+
+  it("混合列表含白名单 --code-block-* token：外壳分支单前缀且同一源声明不重复处置/诊断", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences, code { --code-block-bg: #fffdf9 !important; --text: #fff; border: none; }`,
+    );
+    expect(out).not.toContain(".editor-scroll .milkdown .editor-scroll .milkdown");
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block`);
+    // 同一源声明只诊断一次（G12 / G8 / #477）
+    expect(diagnostics.filter((d) => d.kind === "stripped-important")).toHaveLength(1);
+    expect(diagnostics.filter((d) => d.kind === "rejected-token")).toHaveLength(1);
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(1);
+
+    const shellStart = out.indexOf(`${EDITOR_PREFIX} .code-block`);
+    expect(shellStart).toBeGreaterThan(0);
+    const normalBlock = out.slice(0, shellStart);
+    const shellBlock = out.slice(shellStart);
+    // 正常分支（inline code）保留结构声明与合法 token，越权 token 已删
+    expect(normalBlock).toContain("--code-block-bg: #fffdf9");
+    expect(normalBlock).toMatch(/\bborder:\s*none;/);
+    expect(normalBlock).not.toContain("--text");
+    expect(normalBlock).not.toContain("!important");
+    // 外壳分支只保留白名单 --code-block-* token，不残留结构声明 / 越权 token
+    expect(shellBlock).toContain("--code-block-bg: #fffdf9");
+    expect(shellBlock).not.toMatch(/\bborder\s*:/);
+    expect(shellBlock).not.toContain("--text");
+  });
+
+  it("外壳主体只保留 --code-block-* 白名单 token；其他自定义属性被丢弃并登记", () => {
+    const shellOnly = run(
+      `.md-fences { --radius-md: 2px; --editor-bg: #000; --theme-private: red; --code-block-custom: red; --code-block-bg: #fffdf9; }
+.code-block { --editor-bg: #111; --code-block-border: #bfb096; }`,
+    );
+    expect(shellOnly.css).toContain("--code-block-bg: #fffdf9");
+    expect(shellOnly.css).toContain("--code-block-border: #bfb096");
+    expect(shellOnly.css).not.toContain("--radius-md");
+    expect(shellOnly.css).not.toContain("--editor-bg");
+    expect(shellOnly.css).not.toContain("--theme-private");
+    // 前缀像 --code-block-* 但不在白名单 content 列表的变量同样丢弃（白名单契约，不只是前缀）
+    expect(shellOnly.css).not.toContain("--code-block-custom");
+    expect(shellOnly.diagnostics.filter((d) => d.kind === "rejected-token")).toHaveLength(1);
+    expect(
+      shellOnly.diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--radius-md"),
+    ).toBe(true);
+    const shellOnlyIsolatedTargets = shellOnly.diagnostics
+      .filter((d) => d.kind === "isolated-shell")
+      .map((d) => d.target);
+    expect(shellOnlyIsolatedTargets).toHaveLength(4);
+    expect(shellOnlyIsolatedTargets).toEqual(
+      expect.arrayContaining([
+        "--editor-bg: #000",
+        "--theme-private: red",
+        "--code-block-custom: red",
+        "--editor-bg: #111",
+      ]),
+    );
+
+    const mixed = run(
+      `.md-fences, code { --editor-bg: #000; --theme-private: red; --code-block-custom: red; --radius-md: 2px; --code-block-bg: #fffdf9; border: none; }`,
+    );
+    expect(mixed.css).not.toContain("--radius-md");
+    const shellStart = mixed.css.indexOf(`${EDITOR_PREFIX} .code-block`);
+    expect(shellStart).toBeGreaterThan(0);
+    const normalBlock = mixed.css.slice(0, shellStart);
+    const shellBlock = mixed.css.slice(shellStart);
+    expect(normalBlock).toContain("--editor-bg: #000");
+    expect(normalBlock).toContain("--theme-private: red");
+    expect(normalBlock).toContain("--code-block-custom: red");
+    expect(normalBlock).toMatch(/\bborder:\s*none;/);
+    expect(shellBlock).not.toContain("--editor-bg");
+    expect(shellBlock).not.toContain("--theme-private");
+    expect(shellBlock).not.toContain("--code-block-custom");
+    expect(shellBlock).toContain("--code-block-bg: #fffdf9");
+    expect(shellBlock).not.toMatch(/\bborder\s*:/);
+    expect(
+      mixed.diagnostics.filter((d) => d.kind === "rejected-token"),
+    ).toHaveLength(1);
+    expect(
+      mixed.diagnostics.some((d) => d.kind === "rejected-token" && d.target === "--radius-md"),
+    ).toBe(true);
+    const mixedIsolatedTargets = mixed.diagnostics
+      .filter((d) => d.kind === "isolated-shell")
+      .map((d) => d.target);
+    expect(mixedIsolatedTargets).toHaveLength(4);
+    expect(mixedIsolatedTargets).toEqual(
+      expect.arrayContaining([
+        "border: none",
+        "--editor-bg: #000",
+        "--theme-private: red",
+        "--code-block-custom: red",
+      ]),
+    );
+  });
+
+  it("9 层嵌套 :is(.md-fences) 仍被隔离（不得漏出结构声明）", () => {
+    let nested = ".md-fences";
+    for (let i = 0; i < 9; i++) nested = `:is(${nested})`;
+    const { css: out, diagnostics } = run(
+      `${nested} { border: 2px solid red; background: #fff; --code-block-bg: #fefcf7; }`,
+    );
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).not.toMatch(/\bborder:\s*2px/);
+    expect(out).not.toMatch(/\bbackground:\s*#fff/);
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+  });
+
+  it("外壳内部布局节点（语言栏/工具栏/CM 宿主/复制按钮）结构声明丢弃、仅保留白名单 token", () => {
+    const { css: out, diagnostics } = run(
+      `.md-fences .md-lang { display: none; padding: 0; --code-block-bg: #fffdf9; }
+.code-block-toolbar { display: none; background: red; --code-block-toolbar-bg: #f0eade; }
+.code-block-cm { padding: 42px; --code-block-bg: #fffdf9; }
+.code-block-copy { display: none; }
+.code-block-copy::before { content: " "; display: block; }`,
+    );
+    expect(out).toContain(`${EDITOR_PREFIX} .code-block .code-block-lang`);
+    expect(out).toContain("--code-block-bg: #fffdf9");
+    expect(out).toContain("--code-block-toolbar-bg: #f0eade");
+    expect(out).not.toContain("display: none");
+    expect(out).not.toContain("padding: 0");
+    expect(out).not.toContain("padding: 42px");
+    expect(out).not.toContain("background: red");
+    expect(out).not.toContain("::before");
+    expect(out).not.toMatch(/\.code-block-copy\s*\{/);
+    const isolated = diagnostics.filter((d) => d.kind === "isolated-shell");
+    expect(isolated.map((d) => d.target)).toEqual(
+      expect.arrayContaining(["display: none", "padding: 0", "background: red", "padding: 42px"]),
+    );
+    expect(
+      diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("伪元素")),
+    ).toBe(true);
+  });
+
+  it("普通分支外壳排除为零特异性 :where(:not(...))，不抬高主题规则特异性", () => {
+    const { css: out } = run(
+      `div { color: rgb(255, 0, 0); }
+.md-math-block { color: rgb(0, 0, 255); }`,
+    );
+    expect(out).toContain(
+      `${EDITOR_PREFIX} div:where(:not(.code-block, .code-block-toolbar, .code-block-lang, .code-block-cm, .code-block-copy, .code-block-copy-icons, .code-block-copy-icon, .code-block-copy-live, .code-block-placeholder, .code-block *))`,
+    );
+    expect(out).not.toContain("div:not(");
+    expect(out).toContain(`${EDITOR_PREFIX} .math-display`);
+    expect(out).not.toContain(".math-display:where(:not(");
+  });
+
+  it(":nth-child(... of S) 命中 .md-fences 外壳时同样隔离；参数内 CM/UI 类整条丢弃", () => {
+    const { css: out, diagnostics } = run(
+      `:nth-child(2n+1 of .md-fences) { border: none; background: red; --code-block-bg: #fefcf7; }
+li:nth-child(1 of :is(.cm-s-inner, h1)) { color: red; }
+li:nth-child(1 of #typora-sidebar) { color: red; }`,
+    );
+    expect(out).toContain("--code-block-bg: #fefcf7");
+    expect(out).toContain(":nth-child(2n+1 of .code-block)");
+    expect(out).not.toMatch(/\bborder:\s*none/);
+    expect(out).not.toMatch(/\bbackground:\s*red/);
+    expect(out).not.toContain(".cm-s-inner");
+    expect(out).not.toContain("#typora-sidebar");
+    expect(diagnostics.filter((d) => d.kind === "isolated-shell")).toHaveLength(2);
+    expect(diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes(".cm-"))).toBe(
+      true,
+    );
+    expect(diagnostics.some((d) => d.kind === "dropped-selector" && d.reason.includes("#typora-sidebar"))).toBe(
+      true,
+    );
   });
 });

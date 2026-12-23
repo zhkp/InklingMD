@@ -15,6 +15,10 @@ export default defineConfig({
     include: ["tests/**/*.{test,spec}.{ts,tsx}"],
     // tests/perf 走独立 Playwright 配置与 npm run benchmark，不能被 Vitest 收走
     exclude: ["tests/e2e/**", "tests/perf/**", "node_modules/**"],
+    // #479：偏好层样式以 `preferences.css?raw` 原文导入（真实 Vite 构建/dev 同款路径）。
+    // Vitest 默认把 CSS 模块短路成空串（含 ?raw）→ 仅对这一个文件开启 CSS 管线，
+    // 让 `import preferencesCss from "./preferences.css?raw"` 能拿到真实文本（单测对账注入产物）。
+    css: { include: [/src[\\/]theme[\\/]preferences\.css/] },
     coverage: {
       provider: "v8",
       reporter: ["text", "html"],
