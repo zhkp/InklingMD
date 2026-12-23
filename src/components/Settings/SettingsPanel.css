@@ -284,6 +284,9 @@
 .spacing-trial {
   position: fixed;
   left: 50%;
+  /* 基础态就居中：入场动画没有 fill-mode，动画结束（或 reduced-motion 缩到 0.001ms）后
+     必须回到 translateX(-50%)，否则 left:50% 会把整条向右推半个宽度 */
+  transform: translateX(-50%);
   bottom: 1.4rem;
   z-index: 110;
   display: flex;

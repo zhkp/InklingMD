@@ -51,7 +51,7 @@ const CONDITION_AT_RULES = new Set(["media", "supports", "container"]);
 
 /** 明确丢弃的 at-rule（含登记原因）。 */
 const DROPPED_AT_RULES: Record<string, string> = {
-  layer: "主题自带 @layer 会注入到应用的层命名空间，破坏 base/theme/user 层序 → 丢弃",
+  layer: "主题自带 @layer 会注入到应用的层命名空间，破坏 base/theme/preferences/user 层序 → 丢弃",
   namespace: "@namespace 与单文件样式表注入模型不兼容（无作用域、无对应宿主）→ 丢弃",
   page: "@page 属打印页面外观（窗口级），本层不覆盖 → 丢弃",
   charset: "@charset 属表首限定 at-rule（第 0 步已剥表首形态），文件中部残留即非法 → 丢弃",

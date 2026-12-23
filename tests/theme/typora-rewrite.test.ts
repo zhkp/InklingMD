@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { rewriteWithReport, themePrefix } from "../../src/theme/typora/rewrite";
 import { EDITOR_PREFIX } from "../../src/theme/typora/selector";
 import { hashThemeCss, normalizeThemeCss } from "../../src/theme/typora/normalize";
+import {
+  classifyToken,
+  isRejectedToken,
+  loadTokenWhitelist,
+} from "../../src/theme/typora/tokens";
 import type { ThemeDiagnostic, ThemeRewriteContext } from "../../src/theme/typora/types";
 
 /** Windows 形态的 convertFileSrc 期望值基准（台账 #4 实测：`http://asset.localhost/<encodeURIComponent(path)>`） */
@@ -102,6 +107,65 @@ describe("#306 §C3（G8）：变量白名单拒绝 + 私有变量作用域收�
     const { css: out, diagnostics } = run(":root { --content-link: #f00; }");
     expect(out).toContain("--content-link: #f00");
     expect(diagnostics.some((d) => d.kind === "rejected-token")).toBe(false);
+  });
+
+  it("#479 垂直节奏 token 精确收归 base（拒绝集）优先于 --content- 前缀", () => {
+    const whitelist = loadTokenWhitelist();
+    const rejected = [
+      "--content-line-height",
+      "--content-paragraph-gap",
+      "--content-list-item-gap",
+      "--content-heading-h2-top",
+      "--content-spacing-balanced-line-height",
+      "--content-spacing-compact-paragraph-gap",
+      "--content-block-gap",
+    ];
+    for (const token of rejected) {
+      expect(classifyToken(token, whitelist), token).toBe("base");
+      expect(isRejectedToken(token, whitelist), token).toBe(true);
+    }
+    // 主题仍可覆盖的普通内容 token 不被误伤
+    expect(classifyToken("--content-link", whitelist)).toBe("content");
+    expect(isRejectedToken("--content-link", whitelist)).toBe(false);
+  });
+
+  it("#479 第三方主题声明垂直节奏 token → 剥离 + rejected-token 诊断（唯一权威是应用预设）", () => {
+    const spacingTokens = [
+      "--content-line-height",
+      "--content-paragraph-gap",
+      "--content-list-gap",
+      "--content-list-item-gap",
+      "--content-nested-list-gap",
+      "--content-block-gap",
+      "--content-quote-gap",
+      "--content-quote-padding-y",
+      "--content-quote-paragraph-gap",
+      "--content-rule-gap",
+      "--content-table-gap",
+      "--content-table-cell-padding-y",
+      "--content-heading-h1-top",
+      "--content-heading-h2-top",
+      "--content-heading-h3-top",
+      "--content-heading-h4-top",
+      "--content-heading-h5-top",
+      "--content-heading-h6-top",
+      "--content-spacing-relaxed-line-height",
+      "--content-spacing-balanced-line-height",
+      "--content-spacing-compact-line-height",
+    ];
+    const decls = spacingTokens.map((t) => `${t}: 1.4;`).join(" ");
+    const { css: out, diagnostics } = run(
+      `:root { ${decls} }\n#write p { line-height: var(--content-line-height); }`,
+    );
+    for (const token of spacingTokens) {
+      expect(out, `${token} 的声明必须被剥离`).not.toContain(`${token}:`);
+      expect(
+        diagnostics.some((d) => d.kind === "rejected-token" && d.target === token),
+        `${token} 必须产生 rejected-token 诊断`,
+      ).toBe(true);
+    }
+    // 引用式 var() 保留：运行时自然解析到应用预设值（拒绝赋值 + 引用兜底）
+    expect(out).toContain("var(--content-line-height)");
   });
 });
 

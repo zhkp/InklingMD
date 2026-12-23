@@ -5,7 +5,7 @@
 //   <head> 首位注入一个**未分层** <style>，所以「未分层 = 0」在 CM 场景下不可达 ——
 //   口径改为「应用源必须 100% 在层内；未分层规则只允许来自 registry 登记的运行时
 //   注入源（runtimeStyleSources）」，并在挂载了三个 CM 宿主的状态下生效；
-// - S12：层序 statement 为 base,theme,user（首个出现决定层序，N1）。
+// - S12：层序 statement 为 base,theme,preferences,user（首个出现决定层序，N1）。
 // S7/S8/S14/S12 行为层断言依赖 #225/#306 的 <style id=inkling-theme> 与
 // 映射产物，在 describe.skip 中显式登记，待对应 PR 激活。
 // CM 宿主外观 != 应用 CSS 的行为级断言见 theme-cm-host.spec.ts（S17）。

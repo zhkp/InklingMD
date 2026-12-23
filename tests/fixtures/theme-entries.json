@@ -2,7 +2,8 @@
   "//": "#224 主题样式断言入口清单（唯一真值源）。新增/删除 CSS 入口必须同步登记，否则 S13/未登记守卫失败。",
   "tokenDefinitionFiles": [
     "src/App.css",
-    "src/components/**/*.css"
+    "src/components/**/*.css",
+    "src/theme/preferences.css"
   ],
   "themeBlocks": {
     "file": "src/App.css",
@@ -66,7 +67,7 @@
     "layerStatement": {
       "file": "index.html",
       "elementId": "inkling-layer-statement",
-      "order": ["base", "theme", "user"]
+      "order": ["base", "theme", "preferences", "user"]
     },
     "base": [
       { "entry": "src/App.css", "wrap": "source" },

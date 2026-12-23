@@ -697,7 +697,7 @@ tag 运行若因故只走到两轮（例如确认轮候选为空、或 retest2 j
 
 ## 样式改动与主题断言（Theme Epic #223/#224，S1–S17）
 
-所有样式都在级联层 `@layer base, theme, user` 内（层序声明在 [index.html](./index.html) 内联，是唯一落点）。改样式前先按下表选择防线：
+所有样式都在级联层 `@layer base, theme, preferences, user` 内（层序声明在 [index.html](./index.html) 内联，是唯一落点；`preferences` 是 #479 引入的应用偏好层，承载行段间距预设，由 `src/theme/inject.ts` 在主题样式之后以 `<style id="inkling-preferences">` 注入并自带 `@layer theme, preferences, user;` 顺序声明）。改样式前先按下表选择防线：
 
 | 改动性质 | 必需防线 | 理由 |
 |---|---|---|
@@ -710,8 +710,8 @@ tag 运行若因故只走到两轮（例如确认轮候选为空、或 retest2 j
 硬规则（#224 关闭标准）：
 
 1. **任何样式改动至少留一条机器可验证断言**；确实无法机器验证的，必须在 PR 描述中显式声明人工核对步骤，观感类差异不得静默合入。
-2. **新增/删除 CSS 入口**必须同步登记 [tests/fixtures/theme-entries.json](./tests/fixtures/theme-entries.json)，未登记守卫会失败；所有应用样式必须在 `@layer base` 内（源码包裹或 `vite.config.ts` 的 `themeBaseLayerPlugin`）。唯一的未分层例外是**无法入层的第三方运行时注入源**，必须登记进同一清单的 `runtimeStyleSources`（当前：CodeMirror style-mod、mermaid 的 SVG 内 `<style>`），由 S13-CM 断言守住；应用自身样式一律不得出现未分层规则。
-3. **零散落硬编码色**：清单内文件剥注释后，`#hex` / `rgba()` 只允许出现在 `--token: <值>` 定义行（S9）；存量色值统一走语义 token，新增组件样式不得直接写色值。token 命名沿用现有名（不改名），新增外壳/内容 token 分别用 `--shell-*` / `--content-*` 前缀，白名单见 [src/theme/token-whitelist.json](./src/theme/token-whitelist.json)（与 App.css 自动对账）。
+2. **新增/删除 CSS 入口**必须同步登记 [tests/fixtures/theme-entries.json](./tests/fixtures/theme-entries.json)，未登记守卫会失败；所有应用样式必须在层内：静态 CSS 资产在 `@layer base` 内（源码包裹或 `vite.config.ts` 的 `themeBaseLayerPlugin`），`src/theme/preferences.css` 以 `?raw` 读入、由 `src/theme/inject.ts` 包进 `@layer preferences` 在运行时注入（不进构建产物 CSS 资产）。唯一的未分层例外是**无法入层的第三方运行时注入源**，必须登记进同一清单的 `runtimeStyleSources`（当前：CodeMirror style-mod、mermaid 的 SVG 内 `<style>`），由 S13-CM 断言守住；应用自身样式一律不得出现未分层规则。
+3. **零散落硬编码色**：清单内文件剥注释后，`#hex` / `rgba()` 只允许出现在 `--token: <值>` 定义行（S9）；存量色值统一走语义 token，新增组件样式不得直接写色值。token 命名沿用现有名（不改名），新增外壳/内容 token 分别用 `--shell-*` / `--content-*` 前缀，白名单见 [src/theme/token-whitelist.json](./src/theme/token-whitelist.json)（与 App.css / preferences.css 自动对账）。**精确登记在 `base` 桶的 token 优先于 `--content-` 前缀**：像 #479 行段间距这类应用偏好 token 必须收归 `base`（拒绝集），第三方主题声明会被兼容层剥离并记 `rejected-token` 诊断。
 4. 主题/自定义 CSS 注入 `<style>` 必须 `textContent` 或 CSSOM，**禁止 innerHTML/字符串拼接**（S15，函数级断言）。**CSP 口径（#310 阻塞项 2）**：release 下 `style-src` 必须停留在 `'unsafe-inline'` 模式 —— 只要 `index.html` 里存在内联 `<style>`（层序声明），Tauri codegen 就会给它注入 nonce 占位符、运行期把 `'nonce-…'` 追加进 `style-src`，而 CSP3 规定指令含 nonce 时 `'unsafe-inline'` 失效，会让 CodeMirror / 自定义 CSS / mermaid 的运行时 `<style>` 全部被拦（且 dev/E2E 无 CSP 测不出）。因此 `src-tauri/tauri.conf.json` 用 `security.dangerousDisableAssetCspModification: ["style-src"]` 显式关闭该指令的自动修改，S10 断言锁定；script-src 的注入保持默认开启。
 5. **CodeMirror 宿主外观不得写在应用 CSS**：`.cm-*` 选择器在 `@layer base` 内必然被运行时注入样式压掉，一切 CM 外观只允许由 `EditorView.theme` 交付（S17）。其中「原先由 App.css 靠特异性胜出」的属性必须用 `&.cm-editor …` 提升到 0-3-0，不能依赖 style-mod 的模块挂载顺序（高亮主题 oneDark 等会晚于宿主主题挂载）。被搬走的 token（`--editor-font`、`--content-frontmatter-gutter-border` 等）必须继续被 CM 主题消费，否则会变成死 token（S17 反向断言）。
 6. CI 门禁三段固定为：① 静态/单测（`pnpm test`）→ ② E2E（`pnpm e2e`，dev server）→ ③ 清空 dist 后构建 + S16（`pnpm check:build-layers`）；不得对陈旧 `dist/` 断言。

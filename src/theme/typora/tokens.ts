@@ -2,7 +2,9 @@
  * #306 §C3（G4 + G8）：主题变量的白名单处置。
  *
  * 裁决回顾（P0-5）：
- * - **拒绝集 = 白名单里的 `--shell-*`（含 `--shell-` 前缀）与基础变量**；`--content-*` 允许覆盖；
+ * - **拒绝集 = 白名单里的 `--shell-*`（含 `--shell-` 前缀）与基础变量**；`--content-*` 默认允许覆盖，
+ *   但**精确登记在 `base` 桶里的 token 优先于 `--content-` 前缀**（#479：行段间距垂直节奏
+ *   token 全部收归拒绝集——预设是跨所有预装/第三方主题的唯一权威，主题不得改写）；
  * - 主题**私有**变量**原样保留、不改名、不删除**，只做**作用域收敛**
  *   （`:root { --x }` → `.editor-scroll .milkdown`，由选择器阶段完成）；
  * - N6 碰撞扫描已完成（6 款基线主题 ∩ 白名单 = **零碰撞**，见兼容性矩阵 D8）→ 默认拒绝即可，
@@ -45,12 +47,16 @@ export function loadTokenWhitelist(): TokenWhitelist {
 
 export type TokenLayer = "base" | "shell" | "content" | "private";
 
-/** 三层归属判定（前缀优先，其次枚举列表）。 */
+/**
+ * 三层归属判定：**精确枚举优先**（base / shell 拒绝集），其次前缀默认，最后 content 枚举。
+ * 精确优先让个别 `--content-*`（#479 垂直节奏）也能被收回归拒绝集，不再被前缀规则强制归为
+ * 「允许主题覆盖」。
+ */
 export function classifyToken(token: string, whitelist: TokenWhitelist): TokenLayer {
-  if ((whitelist.shellPrefixes ?? []).some((p) => token.startsWith(p))) return "shell";
-  if ((whitelist.contentPrefixes ?? []).some((p) => token.startsWith(p))) return "content";
   if (whitelist.base.includes(token)) return "base";
   if (whitelist.shell.includes(token)) return "shell";
+  if ((whitelist.shellPrefixes ?? []).some((p) => token.startsWith(p))) return "shell";
+  if ((whitelist.contentPrefixes ?? []).some((p) => token.startsWith(p))) return "content";
   if (whitelist.content.includes(token)) return "content";
   return "private";
 }
