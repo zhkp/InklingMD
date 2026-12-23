@@ -347,17 +347,19 @@ mod windows_impl {
         }
     }
 
-    /// 结束一次按下；返回它是否确实来自本窗口的按下。释放捕获会同步送出
-    /// WM_CAPTURECHANGED，所以必须先离开状态锁再调用。
-    fn end_press(parent: isize) -> bool {
-        let (was_pressed, reporter, hover) = {
+    /// 结束当前按下并释放鼠标捕获；`hover` 是结束后对外呈现的悬停态。
+    /// 返回它是否确实来自本窗口的按下。释放捕获会同步送出 WM_CAPTURECHANGED，
+    /// 所以必须先离开状态锁再调用。
+    fn end_press(parent: isize, hover: bool) -> bool {
+        let (was_pressed, reporter) = {
             let mut state = lock_state();
             match state.overlays.get_mut(&parent) {
                 Some(entry) if entry.pressed => {
                     entry.pressed = false;
-                    (true, entry.reporter.clone(), entry.hover)
+                    entry.hover = hover;
+                    (true, entry.reporter.clone())
                 }
-                _ => (false, None, false),
+                _ => (false, None),
             }
         };
         if was_pressed {
@@ -424,11 +426,13 @@ mod windows_impl {
             // 客户区消息（WM_LBUTTONUP）到达，两者都要收尾并执行动作。
             WM_NCLBUTTONUP | WM_LBUTTONUP => {
                 let parent = parent_hwnd(hwnd);
-                let was_pressed = end_press(parent);
                 let client_coords = message == WM_LBUTTONUP;
                 let inside = point_in_window(hwnd, lparam, client_coords);
-                // 捕获期间拖出按钮再抬起：没有 WM_NCMOUSELEAVE，这里按抬起点对齐悬停态。
-                update_pointer(parent, Some(inside), Some(false));
+                let was_pressed = end_press(parent, inside);
+                if !was_pressed {
+                    // 捕获期间拖出按钮再抬起（或未在本窗口按下）：按抬起点对齐悬停态。
+                    update_pointer(parent, Some(inside), Some(false));
+                }
                 if was_pressed && inside {
                     toggle_maximize(parent);
                 }
@@ -446,8 +450,13 @@ mod windows_impl {
                 return LRESULT(0);
             }
             WM_NCMOUSELEAVE => {
-                // 指针离开按钮：取消悬停与按下（捕获期间拖出按钮再抬起不应触发动作）。
-                update_pointer(parent_hwnd(hwnd), Some(false), Some(false));
+                // 指针离开按钮：清悬停；若仍持有按下（已 SetCapture）必须同时释放捕获——
+                // 否则后续抬起的 end_press 会因 pressed 已被清掉而跳过 ReleaseCapture，
+                // 覆盖窗口会继续独占鼠标，标题栏其它位置也收不到点击。
+                let parent = parent_hwnd(hwnd);
+                if !end_press(parent, false) {
+                    update_pointer(parent, Some(false), None);
+                }
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED => {
@@ -551,6 +560,7 @@ mod windows_impl {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
         use windows::Win32::UI::WindowsAndMessaging::{
             DestroyWindow, SW_SHOWNOACTIVATE, WS_OVERLAPPEDWINDOW,
         };
@@ -725,6 +735,52 @@ mod windows_impl {
                     Some(screen_point_lparam(overlay)),
                 );
                 assert!(!IsZoomed(parent.0).as_bool(), "再次点击应还原");
+            }
+        }
+
+        #[test]
+        fn leaving_while_pressed_releases_mouse_capture_and_cancels_click() {
+            let parent = create_test_window();
+            let reporter: PointerReporter = Arc::new(|_, _| {});
+            unsafe {
+                apply_maximize_rect(
+                    key(&parent),
+                    Some(PhysicalRect {
+                        left: 10,
+                        top: 10,
+                        right: 50,
+                        bottom: 40,
+                    }),
+                    reporter,
+                )
+                .unwrap();
+                let overlay = HWND(lock_state().overlays.get(&key(&parent)).unwrap().overlay as _);
+                SendMessageW(
+                    overlay,
+                    WM_NCLBUTTONDOWN,
+                    Some(WPARAM(HTMAXBUTTON as usize)),
+                    Some(LPARAM(0)),
+                );
+                assert_eq!(GetCapture(), overlay, "按下后覆盖窗口应持有鼠标捕获");
+
+                SendMessageW(overlay, WM_NCMOUSELEAVE, Some(WPARAM(0)), Some(LPARAM(0)));
+                assert_ne!(GetCapture(), overlay, "指针离开时必须释放鼠标捕获");
+                assert!(
+                    !lock_state().overlays.get(&key(&parent)).unwrap().pressed,
+                    "离开后按下态必须清掉"
+                );
+
+                // 离开已取消按下：之后的抬起即使落在按钮内也不应触发最大化。
+                SendMessageW(
+                    overlay,
+                    WM_NCLBUTTONUP,
+                    Some(WPARAM(HTMAXBUTTON as usize)),
+                    Some(screen_point_lparam(overlay)),
+                );
+                assert!(
+                    !IsZoomed(parent.0).as_bool(),
+                    "离开取消后抬起不应最大化窗口"
+                );
             }
         }
 
