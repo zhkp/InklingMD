@@ -75,6 +75,7 @@
 
 /* 窗口控制：圆角胶囊；hover / 按下 120ms 淡入，关闭悬停为红色 */
 .titlebar-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -91,11 +92,49 @@
     background-color 120ms var(--ease),
     color 120ms var(--ease);
 }
-.titlebar-btn:hover {
+
+/* #481：自绘提示气泡取代原生 title 提示——原生提示在命中窗口接管最大化按钮后
+   会消失，导致三个按钮提示不一致；气泡用主题前景 / 底色反色，随悬停 / 键盘焦点
+   延迟出现，按下时立刻收起，避免和 Win11 贴靠布局面板同时抢注意力 */
+.titlebar-btn::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translate(-50%, -2px);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--sidebar-bg);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity 120ms var(--ease),
+    transform 120ms var(--ease);
+  z-index: 50;
+}
+.titlebar-btn:hover::after,
+.titlebar-btn.is-hover::after,
+.titlebar-btn:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-delay: 500ms;
+}
+.titlebar-btn:active::after,
+.titlebar-btn.is-pressed::after {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+.titlebar-btn:hover,
+.titlebar-btn.is-hover {
   background: var(--row-hover-bg);
   color: var(--text);
 }
-.titlebar-btn:active {
+.titlebar-btn:active,
+.titlebar-btn.is-pressed {
   background: var(--row-active-bg);
   color: var(--text);
 }

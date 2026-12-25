@@ -233,7 +233,7 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
             <IconTable size={15} /> 表格
           </button>
           {pickerOpen && (
-            <div className="table-picker" ref={pickerRef}>
+            <div className="table-picker" ref={pickerRef} data-titlebar-overlay="">
               <div className="picker-grid">
                 {Array.from({ length: GRID }).map((_, r) =>
                   Array.from({ length: GRID }).map((__, c) => (

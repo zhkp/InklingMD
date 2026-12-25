@@ -157,7 +157,7 @@ export function ConflictDialog() {
   if (showDiff && diff) {
     const changed = diff.filter((l) => l.op !== "equal");
     return (
-      <div className="conflict-overlay" ref={overlayRef} role="dialog" aria-modal="true" aria-label="文件冲突差异对比">
+      <div className="conflict-overlay" data-titlebar-overlay="" ref={overlayRef} role="dialog" aria-modal="true" aria-label="文件冲突差异对比">
         <div className="conflict-dialog conflict-dialog-diff">
           <div className="conflict-header">
             <span className="conflict-title">
@@ -207,7 +207,7 @@ export function ConflictDialog() {
   }
 
   return (
-    <div className="conflict-overlay" ref={overlayRef} role="dialog" aria-modal="true" aria-label="文件冲突">
+    <div className="conflict-overlay" data-titlebar-overlay="" ref={overlayRef} role="dialog" aria-modal="true" aria-label="文件冲突">
       <div className="conflict-dialog">
         <div className="conflict-header">
           <span className="conflict-title">

@@ -282,7 +282,7 @@ export function TabContextMenu({ tab, x, y, onClose }: TabContextMenuProps) {
   };
 
   return (
-    <div className="tab-context-backdrop">
+    <div className="tab-context-backdrop" data-titlebar-overlay="">
       <div
         ref={ref}
         className="tab-context-menu"

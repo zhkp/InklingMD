@@ -504,11 +504,16 @@ export function slashMenuPlugin(): Plugin {
     const h = ensureHandle(onPick, onHover);
     renderPopup(h, commands, selectedIndex, onPick, onHover);
     positionPopup(h, view);
+    // 打开期间停用 Windows 标题栏原生命中窗口，让标题栏按钮与最小化/关闭一样经 DOM 接收点击。
+    h.dom.setAttribute("data-titlebar-overlay", "");
     h.dom.style.display = "block";
   };
 
   const hidePopup = () => {
-    if (handle) handle.dom.style.display = "none";
+    if (handle) {
+      handle.dom.removeAttribute("data-titlebar-overlay");
+      handle.dom.style.display = "none";
+    }
   };
 
   return new Plugin<SlashState>({

@@ -56,6 +56,7 @@ describe("#184 图片右键菜单", () => {
     openMenu(v);
 
     expect(menus()).toHaveLength(1);
+    expect(menus()[0]).toHaveAttribute("data-titlebar-overlay", "");
     const items = [...menus()[0].querySelectorAll(".image-context-item")].map(
       (b) => b.textContent,
     );

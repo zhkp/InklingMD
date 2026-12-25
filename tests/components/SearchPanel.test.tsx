@@ -63,6 +63,8 @@ describe("SearchPanel", () => {
     const { editor } = makeFakeEditor();
     render(<SearchPanel getEditor={() => editor as any} onClose={() => {}} showReplace={false} onShowReplaceChange={() => {}} />);
     expect(screen.getByPlaceholderText("查找")).toBeInTheDocument();
+    // 查找面板定位在标题栏右上角，必须带浮层标记以停用原生命中窗口
+    expect(document.querySelector(".search-panel")).toHaveAttribute("data-titlebar-overlay", "");
   });
 
   it("showReplace=false 不显示替换框，点击展开按钮调用 onShowReplaceChange", () => {
