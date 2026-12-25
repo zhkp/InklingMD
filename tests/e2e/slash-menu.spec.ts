@@ -24,6 +24,8 @@ test.describe("斜杠菜单", () => {
 
   test("S1 输入 / 弹出菜单且项数齐全", async ({ page }) => {
     await triggerSlash(page);
+    // 打开期间带标题栏浮层标记，停用 Windows 原生命中窗口
+    await expect(page.locator(".slash-popup")).toHaveAttribute("data-titlebar-overlay", "");
     const items = page.locator(".slash-list .slash-item");
     // 至少 13 项（标题1-3、列表、引用、代码、分割线、表格、公式、Mermaid、提示框、目录、frontmatter）
     expect(await items.count()).toBeGreaterThanOrEqual(13);
@@ -62,6 +64,8 @@ test.describe("斜杠菜单", () => {
     await triggerSlash(page);
     await page.keyboard.press("Escape");
     await expect(page.locator(".slash-popup")).toBeHidden();
+    // 关闭后必须移除浮层标记，恢复标题栏原生命中窗口
+    expect(await page.locator(".slash-popup").getAttribute("data-titlebar-overlay")).toBeNull();
   });
 
   test("S6 /table 插入表格", async ({ page }) => {

@@ -17,12 +17,18 @@
  */
 import { splitLeadingImports } from "../theme/inject";
 import { BUILTIN_LIGHT_ID, DEFAULT_THEME_ID } from "../theme/registry";
+import {
+  normalizeContentSpacing,
+  type ContentSpacing,
+} from "../theme/content-spacing";
 
 export interface ExportThemeDescriptor {
   /** 当前主题身份（写入 `data-theme-id`，供诊断/元数据；选择器锚点仍是 `data-theme`） */
   themeId: string;
   /** `data-theme` 取值（light / dark，与页面一致） */
   mode: "light" | "dark";
+  /** 当前行段间距档位，独立文档保持相同垂直节奏 */
+  contentSpacing: ContentSpacing;
 }
 
 /** 当前主题描述符（从文档根属性读取；缺失时回落默认主题，保证导出永不“无主题”） */
@@ -30,11 +36,12 @@ export function currentThemeDescriptor(doc: Document = document): ExportThemeDes
   const root = doc.documentElement;
   const themeId = root.getAttribute("data-theme-id") ?? DEFAULT_THEME_ID ?? BUILTIN_LIGHT_ID;
   const mode = root.getAttribute("data-theme") === "dark" ? "dark" : "light";
-  return { themeId, mode };
+  const contentSpacing = normalizeContentSpacing(root.getAttribute("data-content-spacing"));
+  return { themeId, mode, contentSpacing };
 }
 
 /** 应用自身的层序声明（与 `index.html` 逐字一致：唯一落点，不另立口径） */
-export const LAYER_STATEMENT = "@layer base, theme, user;";
+export const LAYER_STATEMENT = "@layer base, theme, preferences, user;";
 
 /**
  * 独立文档的「纸张骨架」：**只写结构属性**，且放在所有层之外（未分层优先级最高）。
@@ -124,7 +131,7 @@ export function buildThemedStandaloneHTML(
 ): string {
   const css = buildExportCss(sheets);
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-theme="${descriptor.mode}" data-theme-id="${escape(descriptor.themeId)}">
+<html lang="zh-CN" data-theme="${descriptor.mode}" data-theme-id="${escape(descriptor.themeId)}" data-content-spacing="${descriptor.contentSpacing}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">

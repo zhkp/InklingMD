@@ -15,3 +15,6 @@ src-tauri/icons/**/*.xml -text
 brand/*.svg -text
 public/favicon.svg -text
 public/logo.svg -text
+
+# 随包字体的 OFL 许可副本（#478）：与 docs/licenses/fraunces-OFL.txt 归档逐字节一致，禁换行归一化
+public/fonts/fraunces-OFL.txt -text

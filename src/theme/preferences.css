@@ -1,0 +1,228 @@
+/* #479 行段间距预设（宽松 / 适中 / 紧凑）——应用偏好的垂直节奏唯一权威。
+ *
+ * 本文件由 `src/theme/inject.ts` 以 `?raw` 读入，在主题样式之后包进 `@layer preferences { … }`
+ * 注入 `<style id="inkling-preferences">`（不进入 App.css 静态样式表）：
+ * - 若与 `@layer base` 同表先解析，index.html 的层序 statement 失效时自然顺序会变成
+ *   base → preferences → theme（theme 反压 preferences）。独立样式在微任务里晚于主题注入，
+ *   且自带 `@layer theme, preferences, user;` 声明，statement 被 CSP 拦 / 误删时仍然正确（N8）。
+ * - `[data-content-spacing]` 不限 html：偏好设置里嵌套的样张小书页也能各自取到对应档位 token。
+ * - 只写语义 token 与数值，不写硬编码颜色（S9）。
+ */
+:root,
+[data-content-spacing="balanced"] {
+  --content-spacing-relaxed-line-height: 1.86;
+  --content-spacing-relaxed-paragraph-gap: 0.95rem;
+  --content-spacing-balanced-line-height: 1.72;
+  --content-spacing-balanced-paragraph-gap: 0.72rem;
+  --content-spacing-compact-line-height: 1.6;
+  --content-spacing-compact-paragraph-gap: 0.5rem;
+  --content-line-height: var(--content-spacing-balanced-line-height);
+  --content-paragraph-gap: var(--content-spacing-balanced-paragraph-gap);
+  --content-list-gap: 0.72rem;
+  --content-list-item-gap: 0.22rem;
+  --content-nested-list-gap: 0.16rem;
+  --content-block-gap: 0.85rem;
+  --content-quote-gap: 1.15rem;
+  --content-quote-padding-y: 0.65rem;
+  --content-quote-paragraph-gap: 0.28rem;
+  --content-rule-gap: 1.75rem;
+  --content-table-gap: 0.85rem;
+  --content-table-cell-padding-y: 0.48rem;
+  --content-heading-h1-padding-bottom: 0.7rem;
+  --content-heading-h1-top: 0.35rem;
+  --content-heading-h1-bottom: 1.35rem;
+  --content-heading-h2-top: 1.85rem;
+  --content-heading-h2-bottom: 0.7rem;
+  --content-heading-h3-top: 1.5rem;
+  --content-heading-h3-bottom: 0.45rem;
+  --content-heading-h4-top: 1.2rem;
+  --content-heading-h4-bottom: 0.3rem;
+  --content-heading-h5-top: 1.05rem;
+  --content-heading-h5-bottom: 0.28rem;
+  --content-heading-h6-top: 0.95rem;
+  --content-heading-h6-bottom: 0.22rem;
+}
+
+[data-content-spacing="relaxed"] {
+  --content-line-height: var(--content-spacing-relaxed-line-height);
+  --content-paragraph-gap: var(--content-spacing-relaxed-paragraph-gap);
+  --content-list-gap: 0.95rem;
+  --content-list-item-gap: 0.32rem;
+  --content-nested-list-gap: 0.24rem;
+  --content-block-gap: 1.05rem;
+  --content-quote-gap: 1.45rem;
+  --content-quote-padding-y: 0.75rem;
+  --content-quote-paragraph-gap: 0.35rem;
+  --content-rule-gap: 2.2rem;
+  --content-table-gap: 1.05rem;
+  --content-table-cell-padding-y: 0.58rem;
+  --content-heading-h1-padding-bottom: 0.8rem;
+  --content-heading-h1-top: 0.5rem;
+  --content-heading-h1-bottom: 1.7rem;
+  --content-heading-h2-top: 2.3rem;
+  --content-heading-h2-bottom: 0.9rem;
+  --content-heading-h3-top: 1.85rem;
+  --content-heading-h3-bottom: 0.55rem;
+  --content-heading-h4-top: 1.5rem;
+  --content-heading-h4-bottom: 0.4rem;
+  --content-heading-h5-top: 1.3rem;
+  --content-heading-h5-bottom: 0.35rem;
+  --content-heading-h6-top: 1.2rem;
+  --content-heading-h6-bottom: 0.3rem;
+}
+
+[data-content-spacing="compact"] {
+  --content-line-height: var(--content-spacing-compact-line-height);
+  --content-paragraph-gap: var(--content-spacing-compact-paragraph-gap);
+  --content-list-gap: 0.5rem;
+  --content-list-item-gap: 0.14rem;
+  --content-nested-list-gap: 0.1rem;
+  --content-block-gap: 0.6rem;
+  --content-quote-gap: 0.82rem;
+  --content-quote-padding-y: 0.5rem;
+  --content-quote-paragraph-gap: 0.2rem;
+  --content-rule-gap: 1.3rem;
+  --content-table-gap: 0.6rem;
+  --content-table-cell-padding-y: 0.38rem;
+  --content-heading-h1-padding-bottom: 0.58rem;
+  --content-heading-h1-top: 0.25rem;
+  --content-heading-h1-bottom: 1.05rem;
+  --content-heading-h2-top: 1.45rem;
+  --content-heading-h2-bottom: 0.5rem;
+  --content-heading-h3-top: 1.15rem;
+  --content-heading-h3-bottom: 0.35rem;
+  --content-heading-h4-top: 0.95rem;
+  --content-heading-h4-bottom: 0.22rem;
+  --content-heading-h5-top: 0.82rem;
+  --content-heading-h5-bottom: 0.2rem;
+  --content-heading-h6-top: 0.72rem;
+  --content-heading-h6-bottom: 0.18rem;
+}
+
+/* 容器行高同样归档位掌管：主题把 body / #write 行高收敛为 .editor-scroll .milkdown 后
+   落在 @layer theme，若这里不声明就会随主题漂移；声明后 callout-header / toc-label /
+   frontmatter-label 等继承型元素也随档位一致。 */
+.editor-scroll .milkdown {
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown p {
+  margin-block: var(--content-paragraph-gap);
+  line-height: var(--content-line-height);
+}
+/* 单元格与列表项内的段落不参与正文段距：
+   - 真实 GFM 表格单元格内是 p（base 层 td p / th p 归零会被上面的通用 p 规则盖掉，需在本层重申）；
+   - 真实 Milkdown 列表项首子节点也是 p（list_item: paragraph block*），列表节奏由 li 的
+     --content-list-item-gap 掌管，而不是在 li 内再叠加 --content-paragraph-gap。 */
+.editor-scroll .milkdown td p,
+.editor-scroll .milkdown th p,
+.editor-scroll .milkdown li > p {
+  margin-block: 0;
+}
+/* 松列表：同一 li 内多个段落仍保留段间呼吸，不贴成一行 */
+.editor-scroll .milkdown li > p + p {
+  margin-top: var(--content-list-item-gap);
+}
+.editor-scroll .milkdown ul,
+.editor-scroll .milkdown ol {
+  margin-block: var(--content-list-gap);
+}
+.editor-scroll .milkdown li {
+  margin-block: var(--content-list-item-gap);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown li > ul,
+.editor-scroll .milkdown li > ol {
+  margin-block: var(--content-nested-list-gap);
+}
+.editor-scroll .milkdown blockquote {
+  margin-block: var(--content-quote-gap);
+  padding-block: var(--content-quote-padding-y);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown blockquote p {
+  margin-block: var(--content-quote-paragraph-gap);
+}
+.editor-scroll .milkdown hr {
+  margin-block: var(--content-rule-gap);
+}
+.editor-scroll .milkdown table {
+  margin-block: var(--content-table-gap);
+  line-height: var(--content-line-height);
+}
+.editor-scroll .milkdown th,
+.editor-scroll .milkdown td {
+  padding-block: var(--content-table-cell-padding-y);
+}
+.editor-scroll .milkdown h1 {
+  margin-block: var(--content-heading-h1-top) var(--content-heading-h1-bottom);
+  padding-bottom: var(--content-heading-h1-padding-bottom);
+  line-height: 1.32;
+}
+.editor-scroll .milkdown h2 {
+  margin-block: var(--content-heading-h2-top) var(--content-heading-h2-bottom);
+  line-height: 1.4;
+}
+.editor-scroll .milkdown h3 {
+  margin-block: var(--content-heading-h3-top) var(--content-heading-h3-bottom);
+  line-height: 1.5;
+}
+.editor-scroll .milkdown h4 {
+  margin-block: var(--content-heading-h4-top) var(--content-heading-h4-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown h5 {
+  margin-block: var(--content-heading-h5-top) var(--content-heading-h5-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown h6 {
+  margin-block: var(--content-heading-h6-top) var(--content-heading-h6-bottom);
+  line-height: 1.8;
+}
+.editor-scroll .milkdown .code-block,
+.editor-scroll .milkdown .math-display,
+.editor-scroll .milkdown .mermaid-block,
+.editor-scroll .milkdown .callout-block,
+.editor-scroll .milkdown .toc-block,
+.editor-scroll .milkdown .frontmatter-block,
+.editor-scroll .milkdown dl {
+  margin-block: var(--content-block-gap);
+}
+
+/* base 层既有例外在更高层被通用 p / ul / li 规则压掉（层序优先于特异性），逐条重申： */
+.editor-scroll .milkdown .callout-content > :first-child {
+  margin-top: 0;
+}
+.editor-scroll .milkdown .callout-content > :last-child {
+  margin-bottom: 0;
+}
+.editor-scroll .milkdown .toc-list {
+  margin-block: 0;
+}
+.editor-scroll .milkdown .toc-list .toc-item {
+  margin-block: 0.15rem;
+  line-height: 1.5;
+}
+.editor-scroll .milkdown .toc-empty {
+  margin-block: 0;
+}
+/* 原始 HTML 内嵌引用（.html-inline blockquote）在 base 层是紧凑的内联样式：
+   0.5em 上下距、无纵向内边距；不被通用 blockquote 档位规则改写 */
+.editor-scroll .milkdown .html-inline blockquote {
+  margin-block: 0.5em;
+  padding-block: 0;
+}
+
+/* 文档首尾不产生多余空白：编辑态内容挂在 .ProseMirror 下，导出 HTML / PDF / PNG 的正文
+   直接挂在 .milkdown 下（没有 .ProseMirror 包裹），两种形态都要归零。 */
+.editor-scroll .milkdown .ProseMirror > :first-child {
+  margin-top: 0;
+}
+.editor-scroll .milkdown .ProseMirror > :last-child {
+  margin-bottom: 0;
+}
+.editor-scroll .milkdown > :first-child {
+  margin-top: 0;
+}
+.editor-scroll .milkdown > :last-child {
+  margin-bottom: 0;
+}

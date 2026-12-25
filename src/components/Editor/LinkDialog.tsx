@@ -79,7 +79,7 @@ export function LinkDialog({ getEditor, onClose }: LinkDialogProps) {
   };
 
   return (
-    <div className="link-dialog-backdrop" onClick={onClose}>
+    <div className="link-dialog-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div
         className="link-dialog-modal"
         role="dialog"

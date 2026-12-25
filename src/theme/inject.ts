@@ -4,24 +4,42 @@
  * 冻结口径（issue #225「设计补充」C1/§4.2 + 契约 G5/G6/G10/N3/N5/N8/N11-2）：
  * - 主题注入 `<style id="inkling-theme">`，内容包 `@layer theme { … }`；
  *   自定义 CSS 注入 `<style id="inkling-custom-theme">`，内容包 `@layer user { … }`（最高层，**不剥 `!important`**）；
- * - **N8**：主题 `<style>` 推迟到**一个微任务**注入 —— 静态 import 的模块图求值同步，微任务时
- *   `base` 层块（App.css / 组件 / vendor）已就绪 → 即使 `@layer` statement 被 CSP 拦 / 被误删 /
- *   被 Vite 重排，层序自然仍是 `base → theme → user`；`data-theme` 仍在模块顶层**同步写**（反 FOUC 不受影响）；
+ * - **N8**：主题 `<style>` 与偏好层 `<style id="inkling-preferences">` 都推迟到**一个微任务**注入 ——
+ *   静态 import 的模块图求值同步，微任务时 `base` 层块（App.css / 组件 / vendor）已就绪；
+ *   偏好层样式（`src/theme/preferences.css?raw`）在主题样式之后写入，并且自带
+ *   `@layer theme, preferences, user;` 顺序声明 → 即使 `@layer` statement 被 CSP 拦 / 被误删 /
+ *   被 Vite 重排，层序自然仍是 `base → theme → preferences → user`（theme 不会反压 preferences）；
+ *   `data-theme` 仍在模块顶层**同步写**（反 FOUC 不受影响）；
  * - **N5**：不引入 `#inkling-style-host` 与 `MutationObserver`；插入协议 = 注入到 `<head>` 末尾；
  * - **N11-2（安全）**：主题 CSS 是不可信输入 → **必须 `textContent`**（禁止 `innerHTML` / 字符串拼接进 HTML）。
  */
 import type { ThemeMode } from "./typora/metadata";
+// `?raw`：偏好层不进静态 CSS 资产，由本模块在主题样式之后包层注入（见 N8 注释）
+import preferencesCss from "./preferences.css?raw";
 
 /** 元素 id（与 `tests/fixtures/theme-entries.json` 的登记一致，S13/S15/S16 按此断言） */
 export const THEME_STYLE_ID = "inkling-theme";
+export const PREFERENCES_STYLE_ID = "inkling-preferences";
 export const USER_STYLE_ID = "inkling-custom-theme";
 export const LAYER_STATEMENT_ID = "inkling-layer-statement";
 
 export const THEME_LAYER = "theme";
+export const PREFERENCES_LAYER = "preferences";
 export const USER_LAYER = "user";
 
+/**
+ * 偏好层样式自带的层序声明（N8 回退）：若 index.html 的 `#inkling-layer-statement` 失效，
+ * 这里把 theme / preferences / user 依次钉在已出现的 base 之后，保证 preferences 仍压过 theme。
+ */
+export const PREFERENCES_LAYER_STATEMENT = "@layer theme, preferences, user;";
+
 /** 主题样式在 `<head>` 中的顺序观测量（S7 冒烟用） */
-export const INJECTION_ORDER = [LAYER_STATEMENT_ID, THEME_STYLE_ID, USER_STYLE_ID] as const;
+export const INJECTION_ORDER = [
+  LAYER_STATEMENT_ID,
+  THEME_STYLE_ID,
+  PREFERENCES_STYLE_ID,
+  USER_STYLE_ID,
+] as const;
 
 /** 同一次同步写落盘：`themeId` 权威、`data-theme` 派生（§3.2/C3） */
 export function writeThemeAttributes(themeId: string, mode: ThemeMode): void {
@@ -104,7 +122,12 @@ function writeStyle(id: string, css: string | null): void {
   if (style.parentNode !== document.head) document.head.appendChild(style);
 }
 
-// ── 主题样式（微任务注入，N8） ───────────────────────────────────────────────
+// ── 主题样式 + 偏好层样式（微任务注入，N8） ───────────────────────────────────
+
+/** 偏好层样式全文（纯函数，便于单测断言同源产物） */
+export function buildPreferencesCss(): string {
+  return `${PREFERENCES_LAYER_STATEMENT}\n${wrapInLayer(preferencesCss, PREFERENCES_LAYER)}`;
+}
 
 let pendingThemeCss: string | null = null;
 let themeFlushScheduled = false;
@@ -113,6 +136,8 @@ function flushThemeCss(): void {
   themeFlushScheduled = false;
   const css = pendingThemeCss;
   writeStyle(THEME_STYLE_ID, css === null ? null : wrapInLayer(css, THEME_LAYER));
+  // 偏好层必须在主题样式之后写入（微任务里顺序执行 → DOM 顺序 theme < preferences）
+  writeStyle(PREFERENCES_STYLE_ID, buildPreferencesCss());
 }
 
 /**
@@ -124,6 +149,22 @@ export function injectThemeCss(css: string | null): void {
   if (themeFlushScheduled) return;
   themeFlushScheduled = true;
   queueMicrotask(flushThemeCss);
+}
+
+/**
+ * 确保偏好层样式进入注入队列：即使当前是内置基线（没有任何主题样式），
+ * 启动时也必须把 `@layer preferences` 落盘，否则行段间距 token 全部缺失。
+ */
+export function ensurePreferencesLayer(): void {
+  if (themeFlushScheduled) return;
+  themeFlushScheduled = true;
+  queueMicrotask(flushThemeCss);
+}
+
+/** 已注入的偏好层 CSS（含层序声明与 layer 包裹；断言/调试用） */
+export function readInjectedPreferencesCss(): string | null {
+  if (typeof document === "undefined") return null;
+  return document.getElementById(PREFERENCES_STYLE_ID)?.textContent ?? null;
 }
 
 /** 同步冲刷待注入的主题样式（E2E / 单测需要确定性时序时使用；产品路径不需要） */

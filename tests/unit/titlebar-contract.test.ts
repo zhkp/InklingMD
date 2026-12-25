@@ -77,6 +77,100 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     expect(read("src/components/TitleBar/TitleBar.tsx")).toContain('import "./TitleBar.css"');
   });
 
+  it("#481 Windows Snap Layout 由覆盖在最大化按钮上的原生命中窗口应答，且仅对 Windows 启用", () => {
+    const rust = read("src-tauri/src/titlebar.rs");
+    // 顶层窗口的 WM_NCHITTEST 会被 WebView2 子窗口抢先应答（返回 HTCLIENT），
+    // Windows 11 永远看不到 HTMAXBUTTON —— 必须由独立的透明子窗口负责命中并转发鼠标语义。
+    expect(rust).not.toContain("SetWindowSubclass");
+    expect(rust).not.toContain("WS_EX_LAYERED");
+    expect(rust).toContain("CreateWindowExW");
+    expect(rust).toContain("WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS");
+    expect(rust).toContain("WM_NCHITTEST");
+    expect(rust).toContain("HTMAXBUTTON");
+    expect(rust).toContain("WM_NCLBUTTONDOWN");
+    expect(rust).toContain("WM_NCLBUTTONUP");
+    expect(rust).toContain("WM_NCMOUSEMOVE");
+    expect(rust).toContain("WM_NCMOUSELEAVE");
+    expect(rust).toContain("TrackMouseEvent");
+    expect(rust).toContain("WM_NCDESTROY");
+    expect(rust).toContain("GetSystemMenu");
+    expect(rust).toContain("TrackPopupMenuEx");
+    expect(rust).toContain('#[cfg(target_os = "windows")]');
+    // 子窗口接管鼠标后前端收不到 :hover/:active，悬停/按下状态必须回传
+    expect(rust).toContain('"titlebar-maximize-pointer"');
+
+    const frontend = read("src/components/TitleBar/TitleBar.tsx");
+    expect(frontend).toContain("set_titlebar_maximize_rect");
+    expect(frontend).toContain("show_titlebar_system_menu");
+    expect(frontend).toContain("scaleFactor()");
+    expect(frontend).toContain("onScaleChanged");
+    expect(frontend).toContain('"titlebar-maximize-pointer"');
+    expect(frontend).toContain("is-hover");
+    expect(frontend).toContain("is-pressed");
+    // 评审阻塞项：事件监听必须绑定当前窗口，不得使用无 target 的全局 listen
+    expect(frontend).not.toMatch(/from\s*["']@tauri-apps\/api\/event["']/);
+    expect(frontend).toMatch(/win\s*\.listen<MaximizePointerState>\(/);
+    // 评审阻塞项：DOM 遮挡 / 浮层打开时清空原生命中区域，并随运行时浮层开关恢复
+    expect(frontend).toContain("elementFromPoint");
+    expect(frontend).toContain("MutationObserver");
+    expect(frontend).toContain("data-titlebar-overlay");
+    expect(read("src/components/Editor/image-node-view.ts")).toContain(
+      'menu.setAttribute("data-titlebar-overlay", "")',
+    );
+    expect(read("src/components/Editor/slash-menu.ts")).toContain(
+      'h.dom.setAttribute("data-titlebar-overlay", "")',
+    );
+    expect(read("src/components/Editor/slash-menu.ts")).toContain(
+      'handle.dom.removeAttribute("data-titlebar-overlay")',
+    );
+    // 所有模态 / 下拉 / 右键菜单 / 瞬态选择器根节点都携带浮层标记，保证运行时统一停用原生命中窗口；
+    // 按出现次数断言，避免多分支组件（如 ConflictDialog 的差异视图/普通视图）漏标其中之一。
+    const overlayFiles: ReadonlyArray<readonly [string, number]> = [
+      ["src/components/Settings/SettingsPanel.tsx", 1],
+      ["src/components/Recovery/RecoveryPanel.tsx", 1],
+      ["src/components/GlobalSearch/GlobalSearchPanel.tsx", 1],
+      ["src/components/QuickOpen/QuickOpenPanel.tsx", 1],
+      ["src/components/Shortcuts/ShortcutsHelp.tsx", 1],
+      ["src/components/Shortcuts/ShortcutsCustomize.tsx", 1],
+      ["src/components/Editor/LinkDialog.tsx", 1],
+      ["src/components/FileConflict/ConflictDialog.tsx", 2],
+      ["src/components/Sidebar/TreeContextMenu.tsx", 1],
+      ["src/components/Tabs/TabContextMenu.tsx", 1],
+      ["src/components/Layout/PanelResizer.tsx", 1],
+      ["src/components/Topbar/ExportMenu.tsx", 1],
+      ["src/components/Topbar/ThemeMenu.tsx", 1],
+      ["src/components/Topbar/MoreMenu.tsx", 1],
+      ["src/components/Editor/TableToolbar.tsx", 1],
+      ["src/components/Editor/SearchPanel.tsx", 1],
+    ];
+    for (const [overlayFile, expected] of overlayFiles) {
+      const markerCount = read(overlayFile).split('data-titlebar-overlay=""').length - 1;
+      expect(markerCount, `${overlayFile} 浮层标记数量不符`).toBe(expected);
+    }
+    // 原生命中窗口接管最大化按钮后原生 title 提示会消失：统一改为自绘 data-tip 气泡
+    expect(frontend).toContain("data-tip");
+    expect(frontend).not.toContain('title="');
+
+    const css = read("src/components/TitleBar/TitleBar.css");
+    expect(css).toMatch(
+      /\.titlebar-btn:hover,\s*\.titlebar-btn\.is-hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
+    expect(css).toMatch(
+      /\.titlebar-btn:active,\s*\.titlebar-btn\.is-pressed\s*\{[^}]*background:\s*var\(--row-active-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
+    // 自绘提示气泡：文案来自 data-tip，反色取主题前景 / 底值，仅悬停 / 按下 / 焦点触发
+    expect(css).toContain("content: attr(data-tip)");
+    expect(css).toMatch(/\.titlebar-btn::after\s*\{[^}]*background:\s*var\(--text\)[^}]*color:\s*var\(--sidebar-bg\)/s);
+    expect(css).toMatch(/\.titlebar-btn:focus-visible::after/);
+
+    const lib = read("src-tauri/src/lib.rs");
+    expect(lib).toContain("titlebar::set_titlebar_maximize_rect");
+    expect(lib).toContain("titlebar::show_titlebar_system_menu");
+    const capabilities = read("src-tauri/capabilities/default.json");
+    expect(capabilities).toContain("allow-set-titlebar-maximize-rect");
+    expect(capabilities).toContain("allow-show-titlebar-system-menu");
+  });
+
   it("背景直接复用侧栏变量、无渐变、极淡中性分隔线；羽毛取强调色且无底托；标题与文件名标题同源", () => {
     const css = read("src/components/TitleBar/TitleBar.css");
     expect(css).toMatch(/\.app-titlebar\s*\{[^}]*height:\s*40px/s);
@@ -110,7 +204,9 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     // 按钮 120ms 淡入；正常态用次级文字色，关闭悬停为红色；不做失焦变暗
     expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*transition:[^}]*background-color 120ms/s);
     expect(css).toMatch(/\.titlebar-btn\s*\{[^}]*color:\s*var\(--text-muted\)/s);
-    expect(css).toMatch(/\.titlebar-btn:hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s);
+    expect(css).toMatch(
+      /\.titlebar-btn:hover,\s*\.titlebar-btn\.is-hover\s*\{[^}]*background:\s*var\(--row-hover-bg\)[^}]*color:\s*var\(--text\)/s,
+    );
     expect(css).toMatch(
       /\.titlebar-btn-close:hover,\s*\.titlebar-btn-close:active\s*\{[^}]*background:\s*var\(--shell-titlebar-close-hover-bg\)[^}]*color:\s*var\(--shell-titlebar-close-hover-fg\)/s,
     );

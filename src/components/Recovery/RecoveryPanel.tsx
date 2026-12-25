@@ -81,7 +81,7 @@ export function RecoveryPanel({
   };
 
   return (
-    <div className="settings-backdrop" onClick={onClose}>
+    <div className="settings-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="settings-header">
           <span className="settings-title">恢复未保存内容</span>

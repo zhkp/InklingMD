@@ -79,7 +79,7 @@ export function ShortcutsCustomize({ onClose }: { onClose: () => void }) {
   }, [capturing, getBinding, setBinding]);
 
   return (
-    <div className="sc-backdrop" onClick={onClose}>
+    <div className="sc-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div
         className="sc-modal"
         onClick={(e) => e.stopPropagation()}

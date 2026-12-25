@@ -92,7 +92,7 @@ export function ThemeMenu({ open, onOpenChange }: ThemeMenuProps) {
       </button>
       {open && (
         <>
-          <div className="export-backdrop" onClick={() => onOpenChange(false)} />
+          <div className="export-backdrop" data-titlebar-overlay="" onClick={() => onOpenChange(false)} />
           <div className="export-dropdown" role="menu" ref={menuRef} data-theme-menu="1">
             <div className="export-label" data-theme-group="builtin">
               内置

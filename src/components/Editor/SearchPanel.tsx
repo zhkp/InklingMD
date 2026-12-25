@@ -165,7 +165,7 @@ export function SearchPanel({ getEditor, onClose, showReplace, onShowReplaceChan
   };
 
   return (
-    <div className="search-panel">
+    <div className="search-panel" data-titlebar-overlay="">
       <div className="search-row">
         <button
           className="search-toggle-expand"

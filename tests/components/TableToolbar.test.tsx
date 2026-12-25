@@ -130,6 +130,17 @@ describe("TableToolbar", () => {
     expect(screen.getByTitle("删除整张表格")).toBeInTheDocument();
   });
 
+  it("表格网格选择器打开时带标题栏浮层标记，点击外部关闭后移除", () => {
+    const { editor } = makeFakeEditor();
+    render(<TableToolbar getEditor={() => editor as any} inTable={true} />);
+    fireEvent.click(screen.getByTitle("插入表格"));
+    const picker = document.querySelector(".table-picker");
+    expect(picker).not.toBeNull();
+    expect(picker).toHaveAttribute("data-titlebar-overlay", "");
+    fireEvent.mouseDown(document.body);
+    expect(document.querySelector(".table-picker")).toBeNull();
+  });
+
   it("点击「删列」按钮调用 deleteColumn（基于光标位置，无需先选列）", () => {
     const { editor, view } = makeFakeEditor();
     render(<TableToolbar getEditor={() => editor as any} inTable={true} />);

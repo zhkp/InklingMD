@@ -7,6 +7,12 @@ import { create } from "zustand";
 import { loadJSON, writeJSON } from "../lib/storage";
 import { registerStorageSync } from "./storageSyncRegistry";
 import { useUI } from "./ui";
+import {
+  DEFAULT_CONTENT_SPACING,
+  normalizeContentSpacing,
+  writeContentSpacingAttribute,
+  type ContentSpacing,
+} from "../theme/content-spacing";
 
 /** 代码块语法高亮主题 */
 export type CodeBlockTheme = "oneDark" | "light" | "none";
@@ -22,6 +28,8 @@ export interface SettingsState {
   formulaAutoNumber: boolean;
   /** 代码块语法高亮主题 */
   codeBlockTheme: CodeBlockTheme;
+  /** 正文、标题与块级内容的垂直节奏 */
+  contentSpacing: ContentSpacing;
   /** 专注模式：非当前段落弱化 */
   focusMode: boolean;
   /** 打字机模式：当前编辑行保持垂直居中 */
@@ -43,6 +51,8 @@ export interface SettingsState {
   setFormulaAutoNumber: (v: boolean) => void;
   /** 设置代码块主题 */
   setCodeBlockTheme: (v: CodeBlockTheme) => void;
+  /** 设置行段间距 */
+  setContentSpacing: (v: ContentSpacing) => void;
   /** 切换专注模式 */
   setFocusMode: (v: boolean) => void;
   /** 切换打字机模式 */
@@ -68,6 +78,7 @@ const STORAGE_KEY = "inkling-settings";
 interface PersistedSettings {
   formulaAutoNumber: boolean;
   codeBlockTheme: CodeBlockTheme;
+  contentSpacing: ContentSpacing;
   focusMode: boolean;
   typewriterMode: boolean;
   autoPair: boolean;
@@ -78,7 +89,9 @@ interface PersistedSettings {
 
 const DEFAULTS: PersistedSettings = {
   formulaAutoNumber: false,
-  codeBlockTheme: "oneDark",
+  // #477：默认暖纸底「纸页」，与暖纸应用主题 / notion 等暖色主题观感统一；已有显式持久化保持原值
+  codeBlockTheme: "light",
+  contentSpacing: DEFAULT_CONTENT_SPACING,
   focusMode: false,
   typewriterMode: false,
   autoPair: true,
@@ -96,6 +109,10 @@ export function clampZoom(v: number): number {
   if (!Number.isFinite(v)) return ZOOM_DEFAULT;
   const rounded = Math.round(v * 10) / 10;
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, rounded));
+}
+
+function isCodeBlockTheme(v: unknown): v is CodeBlockTheme {
+  return v === "oneDark" || v === "light" || v === "none";
 }
 
 function validateSettings(val: unknown): val is PersistedSettings {
@@ -118,11 +135,16 @@ function loadPersisted(): PersistedSettings {
   return {
     ...DEFAULTS,
     ...loaded,
+    // 已显式保存的合法选择保持原值；字段缺失 / 非法值回落默认「纸页」
+    codeBlockTheme: isCodeBlockTheme(loaded.codeBlockTheme) ? loaded.codeBlockTheme : DEFAULTS.codeBlockTheme,
+    contentSpacing: normalizeContentSpacing(loaded.contentSpacing),
     editorZoom: clampZoom(typeof loaded.editorZoom === "number" ? loaded.editorZoom : DEFAULTS.editorZoom),
   };
 }
 
 const initial = loadPersisted();
+// App 的静态依赖会在 React 首帧前求值；此处同步落根属性，避免排版档位闪烁。
+writeContentSpacingAttribute(initial.contentSpacing);
 
 /**
  * 把隐私设置投射到草稿通道：关闭写盘；开启时清掉当前窗口已落盘的副本。
@@ -167,7 +189,10 @@ export const useSettings = create<SettingsState>((set, get) => {
         const merged = { ...DEFAULTS, ...parsed };
         set({
           formulaAutoNumber: merged.formulaAutoNumber,
-          codeBlockTheme: merged.codeBlockTheme,
+          codeBlockTheme: isCodeBlockTheme(merged.codeBlockTheme)
+            ? merged.codeBlockTheme
+            : DEFAULTS.codeBlockTheme,
+          contentSpacing: normalizeContentSpacing(merged.contentSpacing),
           focusMode: merged.focusMode,
           typewriterMode: merged.typewriterMode,
           autoPair: merged.autoPair,
@@ -187,6 +212,7 @@ export const useSettings = create<SettingsState>((set, get) => {
   return {
     formulaAutoNumber: initial.formulaAutoNumber,
     codeBlockTheme: initial.codeBlockTheme,
+    contentSpacing: initial.contentSpacing,
     focusMode: initial.focusMode,
     typewriterMode: initial.typewriterMode,
     autoPair: initial.autoPair,
@@ -200,6 +226,10 @@ export const useSettings = create<SettingsState>((set, get) => {
     },
     setCodeBlockTheme: (v) => {
       set({ codeBlockTheme: v });
+      persist(snapshot(get()));
+    },
+    setContentSpacing: (v) => {
+      set({ contentSpacing: v });
       persist(snapshot(get()));
     },
     setFocusMode: (v) => {
@@ -246,10 +276,17 @@ export const useSettings = create<SettingsState>((set, get) => {
   };
 });
 
+useSettings.subscribe((state, previous) => {
+  if (state.contentSpacing !== previous.contentSpacing) {
+    writeContentSpacingAttribute(state.contentSpacing);
+  }
+});
+
 function snapshot(s: SettingsState): PersistedSettings {
   return {
     formulaAutoNumber: s.formulaAutoNumber,
     codeBlockTheme: s.codeBlockTheme,
+    contentSpacing: s.contentSpacing,
     focusMode: s.focusMode,
     typewriterMode: s.typewriterMode,
     autoPair: s.autoPair,

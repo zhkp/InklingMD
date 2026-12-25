@@ -60,7 +60,7 @@ test("favicon、ICO 回退与 Apple touch icon 均可加载，不再引用 Vite"
 });
 
 for (const mode of ["light", "dark"] as const) {
-  test(`空状态在 ${mode} 主题显示完整 Logo，文案布局与打开侧边栏行为不变`, async ({ page }) => {
+  test(`空状态在 ${mode} 主题以品牌字标为主视觉，文案布局与打开侧边栏行为不变`, async ({ page }) => {
     await page.addInitScript((themeMode) => {
       localStorage.setItem("inkling-theme", `builtin:${themeMode}`);
       localStorage.setItem(
@@ -73,26 +73,60 @@ for (const mode of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
     const emptyState = page.locator(".empty-state");
     await expect(emptyState).toBeVisible();
-    const logo = emptyState.locator("img.empty-state-logo");
-    await expect(logo).toHaveAttribute("src", "/logo.svg");
-    await expect(logo).toHaveAttribute("alt", "");
-    await expect(logo).toHaveCSS("display", "block");
-    await expect(logo).toHaveCSS("filter", "none");
-    await expect
-      .poll(() => logo.evaluate((image) => (image as HTMLImageElement).naturalWidth))
-      .toBeGreaterThan(0);
-    const logoBox = await logo.boundingBox();
-    expect(logoBox?.width).toBeCloseTo(72, 3);
-    expect(logoBox?.height).toBeCloseTo(72, 3);
+    // 欢迎页不放 Logo 图标：主视觉是放大后的品牌字标
+    await expect(emptyState.locator("img")).toHaveCount(0);
 
     const title = emptyState.getByRole("heading", { name: "InklingMD" });
     const description = emptyState.locator("p");
     await expect(title).toBeVisible();
-    await expect(description).toHaveText(
-      "从左侧侧边栏「打开」文件夹，或「打开文件」直接打开一个 .md 开始编辑",
+    const wordmark = await title.evaluate(async (element) => {
+      await document.fonts.ready;
+      const style = getComputedStyle(element);
+      return {
+        fontFamily: style.fontFamily,
+        fontSize: Number.parseFloat(style.fontSize),
+        frauncesLoaded: document.fonts.check('600 72px "Fraunces"', "InklingMD"),
+      };
+    });
+    expect(wordmark.fontFamily).toContain("Fraunces");
+    expect(wordmark.frauncesLoaded, "随包 Fraunces 字标字体应已加载，而不是回退到系统衬线").toBe(true);
+    expect(wordmark.fontSize, "字标应放大为主视觉（≥ 48px）").toBeGreaterThanOrEqual(48);
+    await expect(title).toHaveText("InklingMD");
+    // 强调色落在「MD」后缀上（与主按钮同一个 --accent token），不再有装饰短线
+    const accent = title.locator(".empty-state-wordmark-accent");
+    await expect(accent).toHaveText("MD");
+    const accentColor = await accent.evaluate((element) => getComputedStyle(element).color);
+    const primaryBg = await emptyState
+      .getByRole("button", { name: "打开文件夹", exact: true })
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(accentColor).toBe(primaryBg);
+    const headingAfter = await title.evaluate(
+      (element) => getComputedStyle(element, "::after").content,
     );
+    expect(headingAfter).toBe("none");
+    await expect(description).toHaveText(
+      "打开文件夹或 Markdown 文件，在安静的纸面上开始书写",
+    );
+    await expect(emptyState).toHaveCSS("background-image", "none");
+    const aura = await emptyState.evaluate((element) => {
+      const style = getComputedStyle(element, "::before");
+      return {
+        backgroundImage: style.backgroundImage,
+        pointerEvents: style.pointerEvents,
+        animationName: style.animationName,
+      };
+    });
+    expect(aura.backgroundImage).toContain("radial-gradient");
+    expect(aura.backgroundImage).toMatch(/(?:transparent|rgba\(0, 0, 0, 0\)) 70%\)$/);
+    expect(aura.pointerEvents).toBe("none");
+    expect(aura.animationName).toBe("empty-aura-breathe");
+    await expect(emptyState.getByRole("button", { name: "打开文件夹", exact: true })).toBeVisible();
+    await expect(emptyState.getByRole("button", { name: "打开文件", exact: true })).toBeVisible();
     const titleBox = await title.boundingBox();
-    expect(logoBox && titleBox && logoBox.y + logoBox.height <= titleBox.y).toBe(true);
+    const descriptionBox = await description.boundingBox();
+    expect(titleBox && descriptionBox && titleBox.y + titleBox.height <= descriptionBox.y).toBe(
+      true,
+    );
 
     const openSidebar = emptyState.getByRole("button", { name: "打开侧边栏" });
     await expect(openSidebar).toBeVisible();
@@ -101,3 +135,99 @@ for (const mode of ["light", "dark"] as const) {
     await expect(openSidebar).toHaveCount(0);
   });
 }
+
+// #478 评审阻塞项：欢迎页强调色四处（MD 后缀 / 主按钮底色 / 光晕渐变 / 主按钮投影）
+// 必须在自研内置主题下同步跟随主题 --accent，不允许光晕与投影仍停留在基线青瓷绿。
+const SELF_THEME_ACCENTS = [
+  { id: "builtin:tech", accent: "rgb(11, 107, 203)" },
+  { id: "builtin:tech-dark", accent: "rgb(76, 194, 255)" },
+  { id: "builtin:sepia", accent: "rgb(162, 84, 42)" },
+  { id: "builtin:contrast", accent: "rgb(0, 51, 204)" },
+] as const;
+
+for (const theme of SELF_THEME_ACCENTS) {
+  test(`${theme.id} 主题下空状态字标 / 主按钮 / 光晕 / 投影同用主题强调色`, async ({ page }) => {
+    await page.addInitScript((themeId) => {
+      localStorage.setItem("inkling-theme", themeId);
+      localStorage.setItem(
+        "inkling-ui",
+        JSON.stringify({ sidebarVisible: true, outlineVisible: true }),
+      );
+    }, theme.id);
+    await page.goto("/");
+    await expect(page.locator("html")).toHaveAttribute("data-theme-id", theme.id);
+    const emptyState = page.locator(".empty-state");
+    await expect(emptyState).toBeVisible();
+
+    const accent = theme.accent;
+    // "rgb(r, g, b)" → "rgba(r, g, b, "（计算样式里半透明色以 rgba 呈现的前缀）
+    const accentRgbaPrefix = accent.replace("rgb(", "rgba(").replace(")", ", ");
+    const mdColor = emptyState.locator(".empty-state-wordmark-accent");
+    const primary = emptyState.getByRole("button", { name: "打开文件夹", exact: true });
+    await expect
+      .poll(() => mdColor.evaluate((element) => getComputedStyle(element).color))
+      .toBe(accent);
+    expect(await primary.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
+      accent,
+    );
+    const aura = await emptyState.evaluate(
+      (element) => getComputedStyle(element, "::before").backgroundImage,
+    );
+    const shadow = await primary.evaluate((element) => getComputedStyle(element).boxShadow);
+    expect(aura).toContain(accentRgbaPrefix);
+    expect(shadow).toContain(accentRgbaPrefix);
+    for (const celadon of ["13, 110, 99", "99, 210, 190"]) {
+      expect(aura).not.toContain(celadon);
+      expect(shadow).not.toContain(celadon);
+    }
+  });
+}
+
+test("空状态主动作复用浏览器 mock 的文件夹与单文件打开流程", async ({ page }) => {
+  await page.goto("/");
+  const emptyState = page.locator(".empty-state");
+
+  await emptyState.getByRole("button", { name: "打开文件夹", exact: true }).click();
+  await expect(page.locator(".sidebar-title")).toHaveText("mock-workspace");
+  await expect(emptyState).toBeVisible();
+
+  await emptyState.getByRole("button", { name: "打开文件", exact: true }).click();
+  await expect(page.locator(".topbar-file")).toHaveText("intro.md");
+  await expect(emptyState).toHaveCount(0);
+});
+
+test("侧边栏隐藏时从空状态打开文件夹会自动显示侧边栏", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "inkling-ui",
+      JSON.stringify({ sidebarVisible: false, outlineVisible: true }),
+    );
+  });
+  await page.goto("/");
+
+  await page
+    .locator(".empty-state")
+    .getByRole("button", { name: "打开文件夹", exact: true })
+    .click();
+
+  await expect(page.locator(".sidebar")).toBeVisible();
+  await expect(page.locator(".sidebar-title")).toHaveText("mock-workspace");
+  await expect(page.locator(".sidebar-tree").getByText("mock-workspace")).toBeVisible();
+});
+
+test("减少动态时空状态光晕静止且没有容器背景", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const emptyState = page.locator(".empty-state");
+  const aura = await emptyState.evaluate((element) => {
+    const style = getComputedStyle(element, "::before");
+    return {
+      animationDuration: style.animationDuration,
+      animationIterationCount: style.animationIterationCount,
+    };
+  });
+
+  await expect(emptyState).toHaveCSS("background-image", "none");
+  expect(Number.parseFloat(aura.animationDuration)).toBeLessThanOrEqual(0.001);
+  expect(aura.animationIterationCount).toBe("1");
+});
