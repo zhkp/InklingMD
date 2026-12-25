@@ -52,7 +52,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
       </button>
       {open && (
         <>
-          <div className="export-backdrop" onClick={() => onOpenChange(false)} />
+          <div className="export-backdrop" data-titlebar-overlay="" onClick={() => onOpenChange(false)} />
           <div className="export-dropdown" role="menu" ref={menuRef}>
             <button
               className="export-item" role="menuitem"

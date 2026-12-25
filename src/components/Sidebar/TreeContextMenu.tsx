@@ -125,7 +125,7 @@ export function TreeContextMenu({
   const isMdFile = !node.is_dir && isMarkdown(node.name);
 
   return (
-    <div className="tree-context-backdrop">
+    <div className="tree-context-backdrop" data-titlebar-overlay="">
       <div
         ref={ref}
         className="tree-context-menu"

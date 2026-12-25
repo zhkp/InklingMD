@@ -159,6 +159,7 @@ function PanelResizerMenu({ x, y, label, onResetWidth, onResetBoth, onClose }: P
     <>
       <div
         className="panel-resizer-menu-backdrop"
+        data-titlebar-overlay=""
         onMouseDown={(e) => {
           // 阻止默认聚焦/选中：关闭发生在 click 阶段，避免 mouseup/click 穿透到下层编辑器
           e.preventDefault();

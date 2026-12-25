@@ -121,7 +121,7 @@ export function ShortcutsHelp({ onClose, onCustomize }: ShortcutsHelpProps) {
   const allGroups = [...STATIC_GROUPS, appGroup];
 
   return (
-    <div className="shortcuts-backdrop" onClick={onClose}>
+    <div className="shortcuts-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div
         className="shortcuts-modal"
         onClick={(e) => e.stopPropagation()}

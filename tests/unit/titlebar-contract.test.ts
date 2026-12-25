@@ -107,6 +107,46 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
     expect(frontend).toContain('"titlebar-maximize-pointer"');
     expect(frontend).toContain("is-hover");
     expect(frontend).toContain("is-pressed");
+    // 评审阻塞项：事件监听必须绑定当前窗口，不得使用无 target 的全局 listen
+    expect(frontend).not.toMatch(/from\s*["']@tauri-apps\/api\/event["']/);
+    expect(frontend).toMatch(/win\s*\.listen<MaximizePointerState>\(/);
+    // 评审阻塞项：DOM 遮挡 / 浮层打开时清空原生命中区域，并随运行时浮层开关恢复
+    expect(frontend).toContain("elementFromPoint");
+    expect(frontend).toContain("MutationObserver");
+    expect(frontend).toContain("data-titlebar-overlay");
+    expect(read("src/components/Editor/image-node-view.ts")).toContain(
+      'menu.setAttribute("data-titlebar-overlay", "")',
+    );
+    expect(read("src/components/Editor/slash-menu.ts")).toContain(
+      'h.dom.setAttribute("data-titlebar-overlay", "")',
+    );
+    expect(read("src/components/Editor/slash-menu.ts")).toContain(
+      'handle.dom.removeAttribute("data-titlebar-overlay")',
+    );
+    // 所有模态 / 下拉 / 右键菜单 / 瞬态选择器根节点都携带浮层标记，保证运行时统一停用原生命中窗口；
+    // 按出现次数断言，避免多分支组件（如 ConflictDialog 的差异视图/普通视图）漏标其中之一。
+    const overlayFiles: ReadonlyArray<readonly [string, number]> = [
+      ["src/components/Settings/SettingsPanel.tsx", 1],
+      ["src/components/Recovery/RecoveryPanel.tsx", 1],
+      ["src/components/GlobalSearch/GlobalSearchPanel.tsx", 1],
+      ["src/components/QuickOpen/QuickOpenPanel.tsx", 1],
+      ["src/components/Shortcuts/ShortcutsHelp.tsx", 1],
+      ["src/components/Shortcuts/ShortcutsCustomize.tsx", 1],
+      ["src/components/Editor/LinkDialog.tsx", 1],
+      ["src/components/FileConflict/ConflictDialog.tsx", 2],
+      ["src/components/Sidebar/TreeContextMenu.tsx", 1],
+      ["src/components/Tabs/TabContextMenu.tsx", 1],
+      ["src/components/Layout/PanelResizer.tsx", 1],
+      ["src/components/Topbar/ExportMenu.tsx", 1],
+      ["src/components/Topbar/ThemeMenu.tsx", 1],
+      ["src/components/Topbar/MoreMenu.tsx", 1],
+      ["src/components/Editor/TableToolbar.tsx", 1],
+      ["src/components/Editor/SearchPanel.tsx", 1],
+    ];
+    for (const [overlayFile, expected] of overlayFiles) {
+      const markerCount = read(overlayFile).split('data-titlebar-overlay=""').length - 1;
+      expect(markerCount, `${overlayFile} 浮层标记数量不符`).toBe(expected);
+    }
     // 原生命中窗口接管最大化按钮后原生 title 提示会消失：统一改为自绘 data-tip 气泡
     expect(frontend).toContain("data-tip");
     expect(frontend).not.toContain('title="');

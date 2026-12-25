@@ -846,6 +846,27 @@ mod windows_impl {
                     vec![(true, false), (false, false)],
                     "隐藏时必须把悬停状态复位给前端"
                 );
+
+                // 浮层关闭后重新上报矩形：覆盖窗口必须恢复可见并继续应答命中测试。
+                apply_maximize_rect(
+                    key(&parent),
+                    Some(PhysicalRect {
+                        left: 10,
+                        top: 10,
+                        right: 50,
+                        bottom: 40,
+                    }),
+                    Arc::new(|_, _| {}),
+                )
+                .unwrap();
+                assert!(
+                    windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(overlay).as_bool(),
+                    "重新上报矩形后覆盖窗口必须恢复可见"
+                );
+                assert_eq!(
+                    SendMessageW(overlay, WM_NCHITTEST, None, Some(LPARAM(0))).0,
+                    HTMAXBUTTON as isize
+                );
             }
         }
     }

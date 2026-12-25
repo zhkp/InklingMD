@@ -248,7 +248,7 @@ export function QuickOpenPanel({ onClose }: QuickOpenPanelProps) {
   const hiddenByLimit = ranked.length - visible.length;
 
   return (
-    <div className="qo-backdrop" onClick={onClose}>
+    <div className="qo-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div
         className="qo-modal"
         ref={panelRef}

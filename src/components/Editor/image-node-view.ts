@@ -295,6 +295,8 @@ export class ImageNodeView implements NodeView {
 
     const menu = document.createElement("div");
     menu.className = "image-context-menu";
+    // 菜单打开期间停用 Windows 标题栏原生命中窗口，保证点击标题栏按钮仍先关闭菜单。
+    menu.setAttribute("data-titlebar-overlay", "");
 
     const makeItem = (label: string, onClick: () => void) => {
       const btn = document.createElement("button");

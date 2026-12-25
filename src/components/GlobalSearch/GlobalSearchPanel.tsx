@@ -282,7 +282,7 @@ export function GlobalSearchPanel({ getEditor, onClose }: GlobalSearchPanelProps
   };
 
   return (
-    <div className="gs-backdrop" onClick={onClose}>
+    <div className="gs-backdrop" data-titlebar-overlay="" onClick={onClose}>
       <div className="gs-modal" onClick={(e) => e.stopPropagation()} role="dialog">
         <div className="gs-header">
           <input

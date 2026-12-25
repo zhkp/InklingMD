@@ -38,7 +38,7 @@ export function MoreMenu({
       </button>
       {open && (
         <>
-          <div className="export-backdrop" onClick={() => onOpenChange(false)} />
+          <div className="export-backdrop" data-titlebar-overlay="" onClick={() => onOpenChange(false)} />
           <div className="export-dropdown" role="menu" ref={menuRef}>
             <button
               className={`export-item${zenMode ? " export-item-active" : ""}`}
