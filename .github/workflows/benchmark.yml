@@ -70,7 +70,7 @@ jobs:
   benchmark:
     runs-on: ubuntu-latest
     # PR advisory 不再用 job 级 continue-on-error（它会把 check 留成红叉）；
-    # 测量步骤记录原始退出码，tag 按原码失败，PR 由 workflow-exit.mjs 转为成功并在 Summary 披露。
+    # 测量步骤记录原始退出码到 GITHUB_OUTPUT，tag 由 workflow-exit.mjs 按原码失败，非 tag 转为成功并另在 Summary 披露。
     outputs:
       # 有疑似回归时把复测交给下面独立的 retest job（新 runner），见 jobs.retest 的说明
       suspects: ${{ steps.verdict.outputs.suspects }}
@@ -408,7 +408,7 @@ jobs:
     needs: retest
     if: needs.retest.outputs.suspects2 == 'true'
     runs-on: ubuntu-latest
-    # 与前两个 job 同规则：final 原始退出码写入 Summary，tag 必须显式失败。
+    # 与前两个 job 同规则：final 原始退出码写入 GITHUB_OUTPUT（非 tag 另写入 Summary），tag 必须显式失败。
     steps:
       - name: Checkout
         uses: actions/checkout@v5

@@ -289,6 +289,12 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
     判定**（`RELATIVE_DISCLOSED_BY_SCENARIO` 对 `tab-switch` 只剩 `longTaskCount` / `longTaskMs`），
     验证指标仍为 `fpsRecoveryMs`。
     披露是场景级的：同名标量在其他场景（如 `input-source`）照常判定。
+  - **headless CI 的 scroll 相对披露（#483）**：仅当 `env` 为 `ci-*` / `prod-ci-*` 且
+    `mode=headless` 时，`scroll` 场景的 `frameMs.p95` 与 `jankRatePct` 降为披露
+    （照常进基线记趋势，不产 FAIL、不进复测 / 确认轮）；`frameMs` 中位主指标仍完整参与
+    三轮判定，非 headless-CI（`local` / headed / uncapped）保留 `frameMs.p95` 相对判定。
+    依据：#483 实测共享 runner 并发下 scroll 尾部帧间隔 3σ≈6ms 仍可被三轮同时拖超阈值，
+    而 `frameMs` 中位无同步恶化；披露行不计入 `判定覆盖` 的已比较场景。
   - **披露指标 `fpsRecoveryMs`**（仅 `tab-switch` 采集）：切换后帧率恢复时长——点击后按
     500ms 窗口数帧，找到第一个达到 45fps 且维持 1s 以上的时刻；30s 上限内未恢复记 `-1`
     （渲染为「未恢复」）。它直接回答「用户切回去之后，多久才重新变顺滑」，补上

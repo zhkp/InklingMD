@@ -486,8 +486,7 @@ function relativeDisclosedFor(raw) {
 
 /**
  * 场景级披露口径：返回该指标在本场景的披露文案；未披露返回 null。
- * `metric` 可以是基础指标名或带 `.p95` 的指标名：先按完整名匹配，再回退到基础指标名
- * （tab-switch 的 longTask* 因此 `.p95` 行与中位行取同一文案）。
+ * `metric` 可以是基础指标名或带 `.p95` 的指标名：先按完整名匹配，未命中时回退到基础指标名。
  * 例外：headless CI 的 scroll 场景只豁免 frameMs.p95 与 jankRatePct，frameMs 中位主指标仍参与三轮判定。
  */
 function relativeDisclosureFor(raw, metric) {
@@ -788,10 +787,13 @@ function withHistory(stats, previous, source) {
  */
 function coverageState(result) {
   if (result.baselineState !== "OK") return result.baselineState;
-  // 只统计**相对**行：绝对行（单次长任务 / 帧预算 p95 / 掉帧率）不依赖基线，它的存在不能说明"比较过了"。
-  // 否则 PERF_ABSOLUTE=1 / headed / uncapped + 「元数据可比但没有可用指标」的基线时，
-  // 绝对行会让覆盖虚报为 OK、EMPTY_BASELINE 不触发——同一族假绿灯的最后一角。
-  return result.metrics.some((m) => m.absolute !== true) ? "OK" : "EMPTY_BASELINE";
+  // 只统计**相对**且**实际参与判定**的行：绝对行（单次长任务 / 帧预算 p95 / 掉帧率）不依赖基线，
+  // 披露行（场景级披露 / headless CI 滚动 p95 与掉帧率）也绝不判 FAIL；只有它们时该场景等于「没比」。
+  // 否则 PERF_ABSOLUTE=1 或基线仅含披露指标时，绝对行/披露行会让覆盖虚报为 OK、EMPTY_BASELINE 不触发，
+  // 重演本守卫要消灭的假绿灯（#483 评审）。
+  return result.metrics.some((m) => m.absolute !== true && m.disclosure !== true)
+    ? "OK"
+    : "EMPTY_BASELINE";
 }
 
 /**
@@ -1612,7 +1614,8 @@ function main() {
   lines.push(
     "- 披露指标（进基线记趋势、不参与判定）：fpsRecoveryMs（tab-switch 切换后帧率恢复时长；-1 = 超上限未恢复、-2 = 采样超时未测到）；" +
       "tab-switch 的 longTaskCount/longTaskMs（与 switchMs 帧率同一现象重复计量；验证指标为 fpsRecoveryMs）——switchMs（含 .p95）本身已恢复相对判定（基线已按 chunk=250 水合口径重播种）；" +
-      "scroll 帧预算（帧间隔 p95 / 掉帧率）CI/headless 只披露（无 GPU 属环境能力，非代码质量目标）、真机 headed/uncapped 判定",
+      "scroll 帧预算（帧间隔 p95 / 掉帧率）CI/headless 只披露（无 GPU 属环境能力，非代码质量目标）、真机 headed/uncapped 判定；" +
+      "headless CI 的 scroll 相对指标 frameMs.p95 / jankRatePct 同样只披露，frameMs 中位主指标仍走三轮判定（#483）",
   );
   // 名单**从 PRIMARY_METRICS 派生**，不硬编码：之前写死的名单里有一个不存在的 inputMs
   // （把 inputSyncMs / inputPaintMs 两个主指标写成了一个并不存在的名字），

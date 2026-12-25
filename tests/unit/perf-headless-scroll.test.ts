@@ -21,11 +21,16 @@ afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-function writeBaseline(env: "ci-ubuntu" | "local"): void {
+function writeBaseline(env: "ci-ubuntu" | "local", onlyJank = false): void {
   const prefix = env === "local" ? "local/" : "";
   const dir = join(perf.baselineDir, `${prefix}quick`, "headless", "r2");
   mkdirSync(dir, { recursive: true });
   const history = [23.8, 24.1, 24.3, 24.5, 24, 24.4, 24.2, 24.3];
+  const metrics = {
+    frameMs: { median: 24.3, p95: 24.3, max: 25, n: 30, history, historyP95: history },
+    jankRatePct: { median: 8, p95: null, max: null, n: null, scalar: true, history: [7, 8, 7.5, 8.2, 7.8, 8.1, 7.9, 8] },
+    probeMs: { median: 40, p95: null, max: null, n: null, scalar: true, history: [35, 40, 38, 42, 39, 41, 36, 40] },
+  };
   writeFileSync(
     join(dir, `${ID}.json`),
     JSON.stringify({
@@ -38,11 +43,8 @@ function writeBaseline(env: "ci-ubuntu" | "local"): void {
       tier: "M",
       kind: "rich",
       fixture: FIXTURE,
-      metrics: {
-        frameMs: { median: 24.3, p95: 24.3, max: 25, n: 30, history, historyP95: history },
-        jankRatePct: { median: 8, p95: null, max: null, n: null, scalar: true, history: [7, 8, 7.5, 8.2, 7.8, 8.1, 7.9, 8] },
-        probeMs: { median: 40, p95: null, max: null, n: null, scalar: true, history: [35, 40, 38, 42, 39, 41, 36, 40] },
-      },
+      // onlyJank：模拟「基线只有 jankRatePct」的部分生成形态，用于锁定披露行不计入覆盖（#483 评审）
+      metrics: onlyJank ? { jankRatePct: metrics.jankRatePct } : metrics,
       updatedAt: new Date().toISOString(),
     }),
     "utf8",
@@ -78,9 +80,9 @@ function writeRound(
   );
 }
 
-function runReport(phase: "check" | "confirm" | "final") {
+function runReport(phase: "check" | "confirm" | "final", extra: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(process.execPath, [REPORT, `--phase=${phase}`], {
-    env: perf.env(),
+    env: perf.env(extra),
     encoding: "utf8",
   });
   return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
@@ -156,5 +158,18 @@ describe("#483 headless CI 滚动辅助指标披露", () => {
     expect(row("frameMs")).not.toContain("FAIL");
     expect(row("frameMs.p95")).toContain("FAIL（复测仍超阈值 + 末轮仍超）");
     expect(row("frameMs.p95")).not.toContain("headless CI 披露");
+  });
+
+  it("基线仅含披露指标时不计入覆盖：EMPTY_BASELINE 不得虚报已比较（tag 要求覆盖时 exit 2）", () => {
+    writeBaseline("ci-ubuntu", true);
+    writeRound("raw", "ci-ubuntu", 24.3, 33.6, 22);
+
+    const final = runReport("final", { PERF_REQUIRE_COMPARISON: "1" });
+
+    expect(final.status).toBe(2);
+    expect(final.stderr).toContain("判定覆盖不足");
+    expect(report()).toContain("判定覆盖：0/1");
+    expect(report()).toContain("未参与相对判定：EMPTY_BASELINE");
+    expect(row("jankRatePct")).toContain("披露（headless CI 披露");
   });
 });

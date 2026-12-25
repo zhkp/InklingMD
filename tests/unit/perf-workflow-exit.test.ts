@@ -32,4 +32,11 @@ describe("#483 workflow advisory 退出语义", () => {
     expect(runExit("-1", "tag")).toBe(2);
     expect(runExit("", "tag")).toBe(2);
   });
+
+  it("协议外退出码（如命令崩溃 3 / 命令不存在 127 / 信号终止 137）在 tag 下归一为 2", () => {
+    for (const raw of ["3", "127", "137"]) {
+      expect(runExit(raw, "tag")).toBe(2);
+      expect(runExit(raw, "branch")).toBe(0);
+    }
+  });
 });
