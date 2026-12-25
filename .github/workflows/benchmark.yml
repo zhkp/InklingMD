@@ -150,7 +150,8 @@ jobs:
         shell: bash
         run: |
           # 必须显式判数组：非数组 JSON 时 `.length` 是 undefined，`[ "undefined" -gt 0 ]` 会让
-          # 整个步骤报错 → suspects 输出为空 → 复测被静默跳过，而 PR 运行还有 continue-on-error 掩盖成绿。
+          # 整个步骤报错 → suspects 输出为空 → 复测被静默跳过；非 tag check 仍显示成功，
+          # 因此必须显式判数组，避免「没跑复测」被误读成「没有回归」。
           N=$(node -e "const p='.perf-output/retest.json';let l=null;try{l=JSON.parse(require('fs').readFileSync(p,'utf8'))}catch{};console.log(Array.isArray(l)?l.length:0)")
           echo "疑似场景数=$N"
           if [ "$N" -gt 0 ]; then

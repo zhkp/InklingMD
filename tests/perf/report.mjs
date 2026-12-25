@@ -186,7 +186,8 @@ const P95_BUDGET_FACTOR = 2;
 /**
  * 帧预算（帧间隔 p95 / 掉帧率）只披露不判定的口径说明。
  * headless CI 无 GPU，结构上跑不满 60fps 帧预算，判定它只会产生永久假 FAIL；
- * 它是「环境能力」而非「代码质量」目标。回归仍由相对 frameMs / frameMs.p95 兜底。
+ * 它是「环境能力」而非「代码质量」目标。回归由相对 frameMs 主指标兜底
+ * （headless CI 的 frameMs.p95 也只披露，见 #483）。
  */
 const FRAME_BUDGET_DISCLOSE_NOTE =
   "帧预算属环境能力非代码质量目标（headless 无 GPU，跑不满 60fps 帧预算）；只披露达标情况不判定，回归由相对 frameMs 主指标兜底";
@@ -485,7 +486,9 @@ function relativeDisclosedFor(raw) {
 
 /**
  * 场景级披露口径：返回该指标在本场景的披露文案；未披露返回 null。
- * 调用方传**基础指标名**（不带 .p95）——`.p95` 行与中位行是同一现象，取同一文案。
+ * `metric` 可以是基础指标名或带 `.p95` 的指标名：先按完整名匹配，再回退到基础指标名
+ * （tab-switch 的 longTask* 因此 `.p95` 行与中位行取同一文案）。
+ * 例外：headless CI 的 scroll 场景只豁免 frameMs.p95 与 jankRatePct，frameMs 中位主指标仍参与三轮判定。
  */
 function relativeDisclosureFor(raw, metric) {
   const env = typeof raw?.env === "string" ? raw.env : "";
