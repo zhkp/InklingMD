@@ -84,3 +84,109 @@ test.describe("斜杠菜单", () => {
     await expect(page.locator(".cm-editor").first()).toBeVisible({ timeout: 5_000 });
   });
 });
+
+type PredecessorKind = "paragraph" | "heading" | "list";
+
+/**
+ * #492：新建草稿并构造「前一个块 + 第二段空段落」，光标落到第二段。
+ * 前一个块分别为段落 / 标题 / 列表，复现非首段触发斜杠菜单的场景。
+ */
+async function draftWithSecondParagraph(page: Page, predecessor: PredecessorKind) {
+  await page.keyboard.press(`${MOD}+n`);
+  // 等新草稿 tab 激活且旧文档内容已被空文档替换，避免旧 readme 同样有 1 个 p 造成假就绪
+  await expect(page.locator(".tab-active")).toContainText("未命名", { timeout: 5_000 });
+  await expect(page.locator(".ProseMirror > p")).toHaveCount(1, { timeout: 5_000 });
+  await expect(page.locator(".ProseMirror > p")).toHaveText("");
+  await expect(page.locator(".ProseMirror > h1")).toHaveCount(0);
+  await page.locator(".ProseMirror > p").first().click();
+  if (predecessor === "paragraph") {
+    await page.keyboard.type("第一段文字");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".ProseMirror > p")).toHaveCount(2);
+  } else if (predecessor === "heading") {
+    await page.keyboard.type("# 标题前段");
+    await expect(page.locator(".ProseMirror h1")).toContainText("标题前段");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".ProseMirror > p")).toHaveCount(1);
+  } else {
+    await page.keyboard.type("- 列表项");
+    await expect(page.locator(".ProseMirror li")).toContainText("列表项");
+    // 第一次 Enter 新建空列表项，第二次 Enter 退出列表落到列表后的空段落
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".ProseMirror > p")).toHaveCount(1);
+  }
+}
+
+test.describe("#492 第二段（非首段）斜杠菜单不再崩溃", () => {
+  test.beforeEach(async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+  });
+
+  const predecessors: Array<{ kind: PredecessorKind; name: string }> = [
+    { kind: "paragraph", name: "段落" },
+    { kind: "heading", name: "标题" },
+    { kind: "list", name: "列表" },
+  ];
+  const commands: Array<{
+    query: string;
+    name: string;
+    assertInserted: (page: Page) => Promise<void>;
+  }> = [
+    {
+      query: "h1",
+      name: "标题 1",
+      assertInserted: async (page) => {
+        await expect(page.locator(".ProseMirror h1").last()).toHaveText("", { timeout: 5_000 });
+      },
+    },
+    {
+      query: "代码",
+      name: "代码块",
+      assertInserted: async (page) => {
+        await expect(page.locator(".code-block").first()).toBeVisible({ timeout: 5_000 });
+      },
+    },
+    {
+      query: "mermaid",
+      name: "Mermaid 图表",
+      assertInserted: async (page) => {
+        await expect(page.locator(".mermaid-block").first()).toBeVisible({ timeout: 10_000 });
+      },
+    },
+  ];
+
+  for (const pred of predecessors) {
+    for (const cmd of commands) {
+      test(`第二段（前一段为${pred.name}）触发 /${cmd.query} 插入${cmd.name}且不崩溃`, async ({
+        page,
+      }) => {
+        await draftWithSecondParagraph(page, pred.kind);
+        // 触发斜杠菜单（当前光标位于第二段段首，前面已有非空块）
+        await page.keyboard.type("/");
+        await expect(page.locator(".slash-popup")).toBeVisible({ timeout: 5_000 });
+        await page.keyboard.type(cmd.query);
+        await page.keyboard.press("Enter");
+
+        // 崩溃页不得出现，编辑器仍在
+        await expect(page.locator(".ProseMirror")).toBeVisible({ timeout: 5_000 });
+        await expect(page.locator("text=应用崩溃")).toHaveCount(0);
+        await expect(page.locator(".ProseMirror")).not.toContainText(`/${cmd.query}`);
+
+        // 目标节点插入成功
+        await cmd.assertInserted(page);
+
+        // 前一个块未被误删/改写
+        if (pred.kind === "paragraph") {
+          await expect(page.locator(".ProseMirror > p").first()).toHaveText("第一段文字");
+        } else if (pred.kind === "heading") {
+          await expect(page.locator(".ProseMirror h1").first()).toHaveText("标题前段");
+        } else {
+          await expect(page.locator(".ProseMirror li")).toContainText("列表项");
+          await expect(page.locator(".ProseMirror > ul")).toHaveCount(1);
+        }
+      });
+    }
+  }
+});

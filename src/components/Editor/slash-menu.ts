@@ -1,19 +1,36 @@
 // 斜杠菜单（Slash Menu）
 // 在空行或行首输入 `/` 弹出块类型选择菜单，键盘上下导航，回车插入。
 // 后续输入的文字作为过滤词模糊匹配命令名。
-// 仅在普通段落（非代码块/非frontmatter）内触发。
+// 触发条件：光标在 paragraph 内、光标前为纯文本 `/query`（不允许前置 inline 节点），
+// 且不在 code_block/frontmatter/math/toc/callout/table_cell/table_header 内。
 // 浮层用纯 DOM 渲染，避免 React portal 跨层依赖。
 // 状态从文档/选区直接推导（active/query/anchorPos），selectedIndex 单独维护。
 
-import { Plugin, PluginKey, NodeSelection } from "@milkdown/kit/prose/state";
+import {
+  Plugin,
+  PluginKey,
+  NodeSelection,
+  TextSelection,
+} from "@milkdown/kit/prose/state";
+import type { NodeType } from "@milkdown/kit/prose/model";
+import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { IconGlyphName } from "../icon-data";
 import { createSvgIcon } from "../icon-dom";
+import { exitListIfNeeded } from "./block-commands";
 
 /** 插件状态 */
 export interface SlashState {
   active: boolean;
-  /** `/` 字符所在位置 */
+  /**
+   * 触发 `/` 的段落节点自身位置（`$head.start() - 1`，即 `$head.before($head.depth)`）。
+   * 注意：这不是段落内容起点。段落内容起点是 `anchorPos + 1`（即 `$head.start()`）：
+   * - 删除 `/query` 必须从 `anchorPos + 1` 删到光标（见 `deleteSlashQuery`），
+   *   直接 `deleteRange(anchorPos, from)` 在非首段会连段落节点一起删掉；
+   * - 节点级操作应使用目标段落节点位置：普通段落即 `anchorPos`，但列表项首段等
+   *   受限上下文必须使用 `prepareBlockSlash` 返回的新段落位置，不能直接对 `anchorPos`
+   *   执行 `setNodeMarkup`（会触发 `Invalid content for node list_item`）。
+   */
   anchorPos: number;
   /** `/` 之后的过滤词 */
   query: string;
@@ -26,6 +43,12 @@ export interface SlashCommand {
   keywords: string;
   /** 线性 SVG 图标 id（几何数据见 src/components/icon-data.ts，与工具栏共用同一套） */
   icon: IconGlyphName;
+  /**
+   * 执行命令。
+   * @param anchorPos 触发 `/` 的段落节点位置（`$head.start() - 1`），不是内容起点。
+   * 块级命令必须通过 `prepareBlockSlash` 获取 `{ tr, anchor }` 并使用返回的节点位置；
+   * 行内/文档级命令才可直接用 `deleteSlashQuery`。
+   */
   run: (view: EditorView, anchorPos: number) => void;
 }
 
@@ -49,7 +72,9 @@ export function isInForbiddenNode(view: EditorView): boolean {
       name === "math_display" ||
       name === "math_inline" ||
       name === "toc" ||
-      name === "callout"
+      name === "callout" ||
+      name === "table_cell" ||
+      name === "table_header"
     ) {
       return true;
     }
@@ -57,14 +82,29 @@ export function isInForbiddenNode(view: EditorView): boolean {
   return false;
 }
 
-/** 计算光标前是否符合斜杠触发条件 */
+/**
+ * 计算光标前是否符合斜杠触发条件。
+ * 返回的 `anchorPos` 是当前段落节点自身的位置（`$head.start() - 1`，
+ * 即 `$head.before($head.depth)`），不是段落内容起点；
+ * 删除 `/query` 时从 `anchorPos + 1`（`$head.start()`）删到光标，保留段落节点。
+ * 仅当光标前全部为纯文本 `/query` 时触发（前置 inline atom 不触发）。
+ */
 export function detectSlash(view: EditorView): { anchorPos: number; query: string } | null {
   const { selection } = view.state;
   if (!selection.empty) return null;
   if (isInForbiddenNode(view)) return null;
   const $head = selection.$head;
   if ($head.parent.type.name !== "paragraph") return null;
-  const textBefore = $head.parent.textContent.slice(0, $head.parentOffset);
+  // 只认光标前为纯文本 `/query`：避免段落开头的 hard_break/image 等 inline 节点
+  // 让 parentOffset 与 textContent 错位（误触发后会把前置节点连 `/query` 一起删掉）
+  const before = $head.parent.content.cut(0, $head.parentOffset);
+  let hasOnlyText = true;
+  let textBefore = "";
+  before.forEach((child) => {
+    if (child.isText) textBefore += child.text ?? "";
+    else hasOnlyText = false;
+  });
+  if (!hasOnlyText) return null;
   const m = /^\/(\S*)$/.exec(textBefore);
   if (!m) return null;
   return { anchorPos: $head.start() - 1, query: m[1] };
@@ -95,6 +135,87 @@ export function matchCommand(cmd: SlashCommand, query: string): boolean {
   );
 }
 
+/**
+ * 删除段落内从内容起点到光标的 `/` 与过滤词，保留段落节点本身。
+ * `anchorPos` 是段落节点位置（`$head.start() - 1`）；删除必须从 `anchorPos + 1`
+ * （段落内容起点 `$head.start()`）开始，否则非首段时会把整个段落节点一起删掉，
+ * 使后续 `setNodeMarkup(anchorPos, ...)` 抛 `No node at given position`。
+ */
+function deleteSlashQuery(tr: Transaction, anchorPos: number, from: number): Transaction {
+  return tr.deleteRange(anchorPos + 1, from);
+}
+
+/**
+ * 为块级斜杠命令准备事务与目标节点位置：
+ * - 常规段落：返回包含删除 `/query` 的新事务，目标节点位置仍是 anchorPos；
+ * - 列表项首段：`list_item` 的 content 要求首个子节点必须是 paragraph，
+ *   直接替换/包裹当前段落会抛 "Invalid content for node list_item"。
+ *   会直接 dispatch 删除 `/query` 并复用工具栏的 `exitListIfNeeded` 退出列表；
+ *   若原段落仍有尾随内容则搬到列表后的新段落并清空原段落，
+ *   返回基于最新 view.state 的新事务与新段落节点位置。
+ * 注意：列表项首段路径具有 dispatch 副作用，返回的 `tr` 不含已 dispatch 的步骤；
+ * 调用方必须只使用返回的 `tr` 与 `anchor`，不要再用旧 `anchorPos`。
+ */
+function prepareBlockSlash(
+  view: EditorView,
+  anchorPos: number,
+): { tr: Transaction; anchor: number } {
+  const selection = view.state.selection;
+  const $head = selection.$head;
+  const parentBlock = $head.depth >= 2 ? $head.node($head.depth - 1) : null;
+  const isFirstParagraphInListItem =
+    parentBlock?.type.name === "list_item" && $head.index($head.depth - 1) === 0;
+  if (!isFirstParagraphInListItem) {
+    return {
+      tr: deleteSlashQuery(view.state.tr, anchorPos, selection.from),
+      anchor: anchorPos,
+    };
+  }
+  view.dispatch(deleteSlashQuery(view.state.tr, anchorPos, selection.from));
+  // 删除后段落可能仍有光标后的尾随内容（如 "/h1 已有文本" 光标停在 /h1 后）。
+  // 退出列表后把尾随内容搬到列表后的新段落，保持与普通段落“转换整段保留尾随文本”一致。
+  const remaining = view.state.doc.nodeAt(anchorPos)?.content;
+  if (!exitListIfNeeded(view)) {
+    return { tr: view.state.tr, anchor: anchorPos };
+  }
+  const $afterExit = view.state.selection.$from;
+  if ($afterExit.parent.type.name !== "paragraph") {
+    return { tr: view.state.tr, anchor: anchorPos };
+  }
+  const emptyNewPos = $afterExit.start($afterExit.depth) - 1;
+  if (!remaining || remaining.size === 0) {
+    return { tr: view.state.tr, anchor: emptyNewPos };
+  }
+  const tr = view.state.tr;
+  // 新段落当前位置为空段落，先把尾随内容插入其内容起点
+  tr.replaceWith(emptyNewPos + 1, emptyNewPos + 1, remaining);
+  // 清空原列表项首段里的尾随内容（新段落在其后，位置整体前移 remaining.size）
+  tr.deleteRange(anchorPos + 1, anchorPos + 1 + remaining.size);
+  const newPos = emptyNewPos - remaining.size;
+  tr.setSelection(TextSelection.create(tr.doc, newPos + 1));
+  return { tr, anchor: newPos };
+}
+
+/**
+ * 把目标段落转成代码块：
+ * 代码块 content 是 `text*` 且禁用 marks，段落若仍含带 mark 文本、hard_break、
+ * 图片/行内公式等内容，直接 `setNodeMarkup` 会抛 "Invalid content for node type code_block"。
+ * 此时保留原段落内容，在段落之后插入一个空代码块（避免崩溃与内容丢失）。
+ */
+function convertToCodeBlock(
+  tr: Transaction,
+  nodePos: number,
+  codeBlockType: NodeType,
+  language: string,
+): void {
+  const target = tr.doc.nodeAt(nodePos);
+  if (target && !codeBlockType.validContent(target.content)) {
+    tr.insert(nodePos + target.nodeSize, codeBlockType.create({ language }));
+    return;
+  }
+  tr.setNodeMarkup(nodePos, codeBlockType, { language });
+}
+
 /** 创建命令列表 */
 export function buildCommands(view: EditorView): SlashCommand[] {
   const schema = view.state.schema;
@@ -103,8 +224,9 @@ export function buildCommands(view: EditorView): SlashCommand[] {
   /**
    * 在当前光标处插入一个块节点：
    * - 若当前段落为空（无文本），直接替换该段落为目标节点，避免多出空行
-   * - 否则在当前块之后插入，并把光标移到新节点后
-   * 删除 `/` 与过滤词的动作已由调用方在传入的 tr 上完成。
+   * - 否则在当前块之后插入（不主动移动光标）
+   * 调用方传入的 `tr` 必须已应用（或已通过前置 dispatch 完成）`/query` 删除，
+   * 且 `tr.selection` 位于目标段落内。
    */
   const insertBlockAtCursor = (
     tr: import("@milkdown/kit/prose/state").Transaction,
@@ -133,11 +255,10 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       run: (v, anchor) => {
         const headingType = schema.nodes.heading;
         if (!headingType) return;
-        const sel = v.state.selection;
-        const tr = v.state.tr.deleteRange(anchor, sel.from);
-        // anchor 即段落节点位置（$head.start()-1），直接用它；
+        const { tr, anchor: nodePos } = prepareBlockSlash(v, anchor);
+        // nodePos 即目标段落节点位置（$head.start()-1，或退出列表后的新段落位置）；
         // 不能用 $pos.before()，文档第一个节点时会抛 "there is no position before the top-level node"
-        tr.setNodeMarkup(anchor, headingType, { level: lv });
+        tr.setNodeMarkup(nodePos, headingType, { level: lv });
         v.dispatch(tr);
         v.focus();
       },
@@ -151,7 +272,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "bullet list ul 无序列表 列表",
       icon: "list",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
         // bullet_list 的 content 是 list_item+，必须同时包 list_item 这一层，
         // 否则 paragraph 直接进 bullet_list 会报 "content does not fit in gap"
@@ -169,7 +290,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "ordered list ol 有序列表 编号",
       icon: "listOrdered",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
         // ordered_list 的 content 是 list_item+，同上需包两层
         if (range) tr.wrap(range, [{ type: schema.nodes.ordered_list }, { type: schema.nodes.list_item }]);
@@ -186,7 +307,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "quote blockquote 引用",
       icon: "quote",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         const range = tr.selection.$from.blockRange(tr.selection.$to);
         if (range) tr.wrap(range, [{ type: schema.nodes.blockquote }]);
         v.dispatch(tr.scrollIntoView());
@@ -202,8 +323,8 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "code codeblock 代码",
       icon: "code",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
-        tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "text" });
+        const { tr, anchor: nodePos } = prepareBlockSlash(v, anchor);
+        convertToCodeBlock(tr, nodePos, schema.nodes.code_block, "text");
         v.dispatch(tr);
         v.focus();
       },
@@ -217,7 +338,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "hr divider 分割线 横线",
       icon: "minus",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         insertBlockAtCursor(tr, schema.nodes.hr.create());
         v.dispatch(tr.scrollIntoView());
         v.focus();
@@ -232,7 +353,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "table 表格",
       icon: "table",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         const cell = schema.nodes.table_cell;
         const header = schema.nodes.table_header;
         const row = schema.nodes.table_row;
@@ -273,7 +394,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "math formula 公式 display",
       icon: "sigma",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         const node = schema.nodes.math_display.create();
         let nodePos: number;
         // 复制 insertBlockAtCursor 的位置计算逻辑，记录插入位置以便后续选中
@@ -314,7 +435,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "math formula 公式 inline 行内",
       icon: "superscript",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const tr = deleteSlashQuery(v.state.tr, anchor, v.state.selection.from);
         const node = schema.nodes.math_inline.create();
         const pos = tr.selection.from;
         tr.insert(pos, node);
@@ -344,8 +465,8 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "mermaid diagram 图表 流程图",
       icon: "workflow",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
-        tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "mermaid" });
+        const { tr, anchor: nodePos } = prepareBlockSlash(v, anchor);
+        convertToCodeBlock(tr, nodePos, schema.nodes.code_block, "mermaid");
         v.dispatch(tr);
         v.focus();
       },
@@ -366,7 +487,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
         keywords: ct.kw,
         icon: "messageSquare",
         run: (v, anchor) => {
-          const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+          const { tr } = prepareBlockSlash(v, anchor);
           const callout = schema.nodes.callout.create(
             { calloutType: ct.t },
             schema.nodes.paragraph.create(),
@@ -386,7 +507,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "toc 目录 contents",
       icon: "listTree",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const { tr } = prepareBlockSlash(v, anchor);
         insertBlockAtCursor(tr, schema.nodes.toc.create());
         v.dispatch(tr.scrollIntoView());
         v.focus();
@@ -401,7 +522,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "frontmatter yaml 元数据",
       icon: "braces",
       run: (v, anchor) => {
-        v.dispatch(v.state.tr.deleteRange(anchor, v.state.selection.from));
+        v.dispatch(deleteSlashQuery(v.state.tr, anchor, v.state.selection.from));
         const doc = v.state.doc;
         if (doc.firstChild?.type.name === "frontmatter") {
           v.focus();
@@ -611,13 +732,13 @@ export function slashMenuPlugin(): Plugin {
         }
         if (key === "Escape") {
           event.preventDefault();
-          // 删除触发的 "/" 与已输入过滤词：从 anchorPos 开始删除到当前光标 from，
-          // 不会误删 anchorPos 之前的文本内容
+          // 删除触发的 "/" 与已输入过滤词：从段落内容起点（anchorPos + 1）删到当前光标，
+          // 保留段落节点本身；anchorPos 是段落节点位置，直接当删除起点会在非首段删掉整段
           const { from } = view.state.selection;
-          const deleteFrom = typeof st.anchorPos === "number" && st.anchorPos >= 0
-            ? st.anchorPos
-            : view.state.selection.$head.start();
-          view.dispatch(view.state.tr.deleteRange(deleteFrom, from));
+          const tr = typeof st.anchorPos === "number" && st.anchorPos >= 0
+            ? deleteSlashQuery(view.state.tr, st.anchorPos, from)
+            : view.state.tr.deleteRange(view.state.selection.$head.start(), from);
+          view.dispatch(tr);
           return true;
         }
         return false;
