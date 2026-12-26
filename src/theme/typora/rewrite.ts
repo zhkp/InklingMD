@@ -261,11 +261,15 @@ export function rewriteWithReport(css: string, ctx: ThemeRewriteContext): Rewrit
       atRule.params = "print";
       return;
     }
-    if (DROPPED_AT_RULES[name]) {
+    // 只查自有键：@constructor / @__proto__ 等不能沿 Object.prototype 命中映射表
+    const droppedReason = Object.prototype.hasOwnProperty.call(DROPPED_AT_RULES, name)
+      ? DROPPED_AT_RULES[name]
+      : undefined;
+    if (droppedReason !== undefined) {
       report({
         kind: "dropped-at-rule",
         target: `@${name}`,
-        reason: DROPPED_AT_RULES[name],
+        reason: droppedReason,
       });
       atRule.remove();
       return;
