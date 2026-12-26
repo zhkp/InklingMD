@@ -1,0 +1,515 @@
+/* PDF 导出进度 / 结果 / 错误弹窗（#495）
+   统一入 @layer base（原因见 src/App.css 头注）；全部色值走语义 token，零硬编码色。
+   视觉：墨纸·青瓷 —— 暖纸浮层 + 单层青瓷强调 + 衬线展示标题 + 克制动效。 */
+@layer base {
+.export-feedback-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--shell-backdrop-strong);
+  backdrop-filter: blur(3px);
+  animation: exportFeedbackBackdropIn 0.18s var(--ease);
+}
+
+.export-feedback-dialog {
+  position: relative;
+  width: min(480px, 100%);
+  max-height: min(84vh, 640px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: exportFeedbackDialogIn 0.22s var(--ease);
+}
+
+.export-feedback-dialog:focus {
+  outline: none;
+}
+
+/* 顶部 2px 青瓷进度丝：只在忙碌阶段出现 */
+.export-feedback-dialog[data-phase="preparing"]::after,
+.export-feedback-dialog[data-phase="waiting-assets"]::after,
+.export-feedback-dialog[data-phase="printing"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 2px;
+  border-radius: 0 999px 999px 0;
+  background: var(--accent);
+  animation: exportFeedbackSweep 1.4s var(--ease) infinite;
+}
+
+.export-feedback-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 22px 22px 0;
+}
+
+.export-feedback-mark {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--accent-subtle);
+  color: var(--accent);
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
+}
+
+.export-feedback-dialog[data-phase="error"] .export-feedback-mark {
+  background: var(--shell-danger-subtle);
+  color: var(--danger);
+}
+
+.export-feedback-dialog[data-phase="done"] .export-feedback-mark {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-fg);
+}
+
+.export-feedback-heading {
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.export-feedback-eyebrow {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.export-feedback-title {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.005em;
+  color: var(--text);
+}
+
+.export-feedback-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+
+.export-feedback-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.export-feedback-close:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.export-feedback-body {
+  padding: 10px 22px 0 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 无底部操作栏的忙碌阶段：给步骤条收个底，避免贴到卡片边缘 */
+.export-feedback-dialog[data-phase="preparing"] .export-feedback-body,
+.export-feedback-dialog[data-phase="waiting-assets"] .export-feedback-body {
+  padding-bottom: 24px;
+}
+
+.export-feedback-desc {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  line-height: 1.68;
+}
+
+/* 三步进度：已完成实心勾 / 当前青瓷脉冲 / 未到淡描边 */
+.export-feedback-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.export-feedback-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  line-height: 1;
+  color: var(--text-faint);
+  transition: color var(--duration) var(--ease);
+}
+
+.export-feedback-step[data-state="done"] {
+  color: var(--text-muted);
+}
+
+.export-feedback-step[data-state="active"] {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.export-feedback-step-dot {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--accent-fg);
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease);
+}
+
+.export-feedback-step[data-state="done"] .export-feedback-step-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.export-feedback-step[data-state="active"] .export-feedback-step-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  animation: exportFeedbackPulse 1.7s var(--ease) infinite;
+}
+
+.export-feedback-step-line {
+  width: 18px;
+  height: 1px;
+  margin: 0 8px;
+  background: var(--border);
+}
+
+/* 可操作建议列表 */
+.export-feedback-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.export-feedback-hints li {
+  position: relative;
+  padding-left: 15px;
+  font-size: 0.8rem;
+  line-height: 1.58;
+  color: var(--text);
+}
+
+.export-feedback-hints li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.6em;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* 错误码 + 复制错误信息 */
+.export-feedback-diag {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--radius-md) - 1px);
+  background: var(--bg-subtle);
+}
+
+.export-feedback-code {
+  font-family: var(--mono-font);
+  font-size: 0.7rem;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.export-feedback-copy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+
+.export-feedback-copy:hover {
+  background: var(--accent-subtle);
+}
+
+.export-feedback-copy:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.export-feedback-copy[data-state="failed"] {
+  color: var(--danger);
+}
+
+.export-feedback-details {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.export-feedback-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-muted);
+  transition: color var(--duration) var(--ease);
+}
+
+.export-feedback-details summary::-webkit-details-marker {
+  display: none;
+}
+
+/* 自绘展开箭头：与墨纸·青瓷的克制线条一致，不出现浏览器默认蓝色三角 */
+.export-feedback-details summary::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-left: 4px solid var(--text-muted);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform var(--duration) var(--ease);
+}
+
+.export-feedback-details[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.export-feedback-details summary:hover {
+  color: var(--text);
+}
+
+.export-feedback-details summary:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.export-feedback-details pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--radius-md) - 2px);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--mono-font);
+  font-size: 0.7rem;
+  line-height: 1.58;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.export-feedback-warnings {
+  padding: 11px 13px;
+  border: 1px solid var(--shell-warning-border);
+  border-radius: calc(var(--radius-md) - 1px);
+  background: var(--shell-warning-bg);
+  color: var(--shell-warning-fg);
+  font-size: 0.77rem;
+  line-height: 1.58;
+}
+
+.export-feedback-warnings-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.export-feedback-warnings ul {
+  margin: 0;
+  padding-left: 1.1em;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.export-feedback-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 16px 22px 20px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.export-feedback-actions:empty {
+  display: none;
+}
+
+.export-feedback-btn {
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-md) - 1px);
+  background: var(--btn-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+
+.export-feedback-btn:hover {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+}
+
+.export-feedback-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.export-feedback-btn-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.export-feedback-btn-primary:hover {
+  border-color: transparent;
+  background: var(--accent-hover);
+}
+
+@keyframes exportFeedbackBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes exportFeedbackDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes exportFeedbackSweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(270%);
+  }
+}
+
+@keyframes exportFeedbackPulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent-subtle);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (max-width: 520px) {
+  .export-feedback-body {
+    padding-left: 22px;
+  }
+
+  .export-feedback-actions {
+    justify-content: stretch;
+  }
+
+  .export-feedback-btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .export-feedback-backdrop,
+  .export-feedback-dialog {
+    animation: none;
+  }
+
+  .export-feedback-dialog[data-phase="preparing"]::after,
+  .export-feedback-dialog[data-phase="waiting-assets"]::after,
+  .export-feedback-dialog[data-phase="printing"]::after,
+  .export-feedback-step[data-state="active"] .export-feedback-step-dot {
+    animation: none;
+  }
+}
+}

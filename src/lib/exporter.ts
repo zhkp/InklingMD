@@ -6,11 +6,14 @@
 //      （CodeMirror 按视口虚拟化行、Mermaid 视口外不渲染，克隆 DOM 都不完整）。
 //   ② `ExportResourceProcessor`：把 `asset:` / `asset.localhost` 运行时地址换成可移植形式。
 //   ③ 各格式按自己的**落点**决定 inline 还是 sidecar：只有桌面端 HTML 导出有磁盘落点，
-//      PDF（about:blank 新窗口）/ PNG（离屏容器）/ 剪贴板（外部程序）一律内联。
+//      PDF（桌面端当前 WebView 打印副本 / 浏览器独立打印窗口）/ PNG（离屏容器）/
+//      剪贴板（外部程序）一律内联。
 //
 // HTML：内联**当前文档的样式表**（含当前主题），打包成独立可打开的 html 文件；
 //       桌面端超过内联预算的大资源旁挂到 `<name>_assets/` 并写相对路径。
-// PDF：在新窗口打开 HTML 并调用浏览器打印（用户选「另存为 PDF」）。
+// PDF：桌面端在当前 WebView 注入只用于打印的副本（@media print 隐藏应用本体），
+//       由 WebView2 原生打印面板完成「另存为 PDF / 打印」；浏览器端打开独立打印窗口。
+//       两条路径都在图片解码就绪后再触发打印（#495：桌面端不再依赖 window.open）。
 // 这样不依赖外部 Pandoc，绿色版开箱即用。
 // #226：独立文档的主题跟随与「打印不裁切」口径见 `./exportTheme.ts`。
 
@@ -38,8 +41,20 @@ import {
   processDomResources,
   type ResourceMode,
 } from "./exportResources";
+import { disposePrintArtifacts, mountPrintRoot, type MountedPrintRoot } from "./exportPrint";
+import { useExportFeedback, type PdfFeedbackActions } from "../store/exportFeedback";
+import {
+  pdfEmptyContentError,
+  pdfPopupBlockedError,
+  pdfPopupClosedError,
+  pdfPopupOpenFailedError,
+  pdfPopupWriteFailedError,
+  pdfPrepareFailedError,
+  pdfPrintFailedError,
+  pdfPrintUnavailableError,
+} from "./pdfErrors";
 
-/** 离屏/新窗口里等待图片加载解码的上限（沿用 PNG 导出既有的 3s 实测口径） */
+/** 离屏容器 / 打印副本 / 独立打印窗口里等待图片加载解码的上限（沿用 3s 实测口径） */
 const IMAGE_WAIT_MS = 3000;
 
 /** 一次导出的备料结果：正文克隆 + 该次导出的资源处理器 */
@@ -146,20 +161,27 @@ async function collectExportCss(processor: ExportResourceProcessor): Promise<str
  * 「静默产出不完整的导出」比多一次弹窗糟糕得多（#372/#373 验收口径）。
  */
 async function reportDegradation(prepared: PreparedExport, artifact: string): Promise<void> {
-  const lines = [
-    ...prepared.processor.warnings.map((w) => `${w.ref}：${w.reason}`),
-    ...prepared.notes,
-    ...findRuntimeUrls(artifact).map(
-      (url) => `${url}：仍指向应用运行时地址，离开本应用后无法加载`,
-    ),
-  ];
-  const unique = [...new Set(lines)];
+  const unique = collectDegradationLines(prepared, artifact);
   if (unique.length === 0) return;
   try {
     await showMessage(formatResourceWarnings(unique), { kind: "warning" });
   } catch {
     // 告知失败不改变导出/复制结果：产物已经写出，不能因为弹窗异常再报一次失败
   }
+}
+
+/** 收集本次导出的可读降级告知（PDF 弹窗内展示，其余格式走 reportDegradation） */
+function collectDegradationLines(prepared: PreparedExport, artifact?: string): string[] {
+  const lines = [
+    ...prepared.processor.warnings.map((w) => `${w.ref}：${w.reason}`),
+    ...prepared.notes,
+    ...(artifact
+      ? findRuntimeUrls(artifact).map(
+          (url) => `${url}：仍指向应用运行时地址，离开本应用后无法加载`,
+        )
+      : []),
+  ];
+  return [...new Set(lines)];
 }
 
 /**
@@ -284,45 +306,500 @@ export async function exportHTML(
   await reportDegradation(prepared, fullHTML);
 }
 
-/** 导出为 PDF：打开 HTML 新窗口并调用浏览器打印 */
+/** PDF 导出的备料结果（独立打印窗口与当前窗口打印共用） */
+interface PdfContent {
+  prepared: PreparedExport;
+  bodyHTML: string;
+  name: string;
+}
+
+/** 统一错误详情文本：异常保留名称 / 消息 / 栈，非异常原样转字符串 */
+function pdfErrorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    return `${error.name}: ${error.message}${error.stack ? `\n${error.stack}` : ""}`;
+  }
+  return String(error);
+}
+
+/** 等一帧，让进度态先渲染出来再进入阻塞式系统打印面板 */
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number })
+      .requestAnimationFrame;
+    if (typeof raf !== "function") {
+      setTimeout(resolve, 0);
+      return;
+    }
+    // 后台标签 / 弹窗抢占焦点时 rAF 可能被节流：50ms 兜底保证打印一定触发
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(finish, 50);
+    raf(finish);
+  });
+}
+
+/** 产出 PDF 正文：内联资源（打印落点没有磁盘目录） */
+async function preparePdfContent(
+  getEditor: () => Editor | undefined,
+): Promise<PdfContent | null> {
+  const prepared = await prepareExportBody(getEditor, "inline");
+  if (!prepared) return null;
+  const bodyHTML = prepared.root.innerHTML;
+  if (!bodyHTML) return null;
+  return { prepared, bodyHTML, name: getBaseName() };
+}
+
+/**
+ * 独立打印窗口的等待页：跟随当前主题，不出现刺眼白屏。
+ * 主题 CSS 变量属于不可信输入：只把静态骨架写进文档，token 值经 CSSOM
+ * `style.setProperty` 落到文档根（不拼进 HTML 文本，`</style>` 之类值无法截断文档）。
+ */
+const PREPARING_POPUP_CSS = `
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid;
+  place-items: center;
+  background: var(--pdf-bg, canvas);
+  color: var(--pdf-fg, CanvasText);
+  font-family: var(--pdf-ui, system-ui, sans-serif);
+}
+.prepare-card {
+  max-width: 420px;
+  padding: 28px 30px;
+  border: 1px solid var(--pdf-border, transparent);
+  border-radius: 18px;
+  text-align: center;
+}
+.prepare-kicker {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--pdf-muted, CanvasText);
+  margin-bottom: 10px;
+}
+.prepare-title {
+  margin: 0 0 10px;
+  font-family: var(--pdf-display, Georgia, serif);
+  font-size: 24px;
+  font-weight: 600;
+}
+.prepare-desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--pdf-muted, CanvasText);
+}
+.prepare-bar {
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--pdf-border, transparent);
+}
+.prepare-bar span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pdf-accent, CanvasText);
+  animation: prepare-sweep 1.35s ease-in-out infinite;
+}
+@keyframes prepare-sweep {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(275%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .prepare-bar span { animation: none; width: 100%; }
+}
+`;
+
+function buildPdfPreparingShell(title: string): string {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${escapeHTML(title)} — 正在准备 PDF</title>
+<style>${PREPARING_POPUP_CSS}</style>
+</head>
+<body>
+<main class="prepare-card" role="status" aria-live="polite">
+  <div class="prepare-kicker">InklingMD · PDF</div>
+  <h1 class="prepare-title">正在准备 PDF…</h1>
+  <p class="prepare-desc">正在整理版式与本地图片，完成后会自动打开打印窗口。</p>
+  <div class="prepare-bar" aria-hidden="true"><span></span></div>
+</main>
+</body>
+</html>`;
+}
+
+/** 写入主题化等待页：静态骨架 + CSSOM 注入当前主题 token */
+function writePreparingPopup(win: Window, title: string): void {
+  const doc = win.document;
+  doc.open();
+  doc.write(buildPdfPreparingShell(title));
+  doc.close();
+  try {
+    const html = doc.documentElement;
+    if (!html?.style || typeof html.style.setProperty !== "function") return;
+    const styles = getComputedStyle(document.documentElement);
+    const token = (name: string) => styles.getPropertyValue(name).trim();
+    html.style.setProperty("--pdf-bg", token("--editor-bg") || "canvas");
+    html.style.setProperty("--pdf-fg", token("--text") || "CanvasText");
+    html.style.setProperty("--pdf-muted", token("--text-muted") || "CanvasText");
+    html.style.setProperty("--pdf-accent", token("--accent") || "CanvasText");
+    html.style.setProperty("--pdf-border", token("--border") || "transparent");
+    html.style.setProperty("--pdf-display", token("--display-font") || "Georgia, serif");
+    html.style.setProperty("--pdf-ui", token("--content-font") || "system-ui, sans-serif");
+  } catch {
+    // 主题 token 读取失败退回静态骨架的系统色，不影响等待页可用
+  }
+}
+
+function writePopupDocument(win: Window, html: string): void {
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}
+
+/** 弹窗被用户关闭的信号（与写文档失败区分分类） */
+class PopupClosedError extends Error {
+  constructor() {
+    super("打印窗口已关闭");
+    this.name = "PopupClosedError";
+  }
+}
+
+/**
+ * 等独立窗口里的文档进入 load（就绪则立即返回）。
+ * 加超时 + pagehide/closed 轮询：文档含慢/不可达外部资源时不能无限等 load，
+ * 用户提前关闭窗口时要立即收敛，否则进度弹窗会卡在「等待资源就绪」。
+ */
+function waitForWindowLoad(win: Window, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (poll !== undefined) clearInterval(poll);
+      try {
+        win.removeEventListener("load", finish);
+        win.removeEventListener("pagehide", finish);
+      } catch {}
+      resolve();
+    };
+    timer = setTimeout(finish, timeoutMs);
+    try {
+      if (win.document.readyState === "complete" || win.closed) {
+        finish();
+        return;
+      }
+      win.addEventListener("load", finish, { once: true });
+      win.addEventListener("pagehide", finish, { once: true });
+      poll = setInterval(() => {
+        if (win.closed) finish();
+      }, 50);
+    } catch {
+      finish();
+    }
+  });
+}
+
+/** 显式关闭窗口（best-effort），关闭前不关心是否已关闭 */
+function closeWindowSafely(win: Window | null | undefined): void {
+  try {
+    if (win && !win.closed) win.close();
+  } catch {}
+}
+
+/**
+ * 桌面端 / 回退路径：在当前 WebView 挂打印副本并调用 window.print()。
+ *
+ * 清理时机绑定 afterprint（Chromium / WebView2 在打印面板关闭后派发），
+ * 不提前移除 DOM，否则打印可能拿到空白页；异常时立刻清理。
+ * 同时暴露 cancel 动作：若运行环境调起打印却不派发 afterprint，用户可从
+ * 「取消等待」退出并把副本/样式清干净，不会永久锁在打印中。
+ */
+async function runInPlacePrint(
+  content: PdfContent,
+  warnings: string[],
+  actions: PdfFeedbackActions,
+  beginDetail: string,
+): Promise<void> {
+  const feedback = useExportFeedback.getState();
+  let mounted: MountedPrintRoot | null = null;
+  let settled = false;
+  let resolveWait: (() => void) | null = null;
+  let onAfterPrint: (() => void) | null = null;
+  const cleanup = () => {
+    mounted?.dispose();
+    mounted = null;
+  };
+  const detach = () => {
+    if (onAfterPrint) window.removeEventListener("afterprint", onAfterPrint);
+    onAfterPrint = null;
+  };
+  const finish = (outcome: "done" | "cancel") => {
+    if (settled) return;
+    settled = true;
+    detach();
+    cleanup();
+    if (outcome === "done") useExportFeedback.getState().completePdf(warnings);
+    resolveWait?.();
+  };
+  const cancel = () => finish("cancel");
+  feedback.beginPdf(beginDetail, { ...actions, cancel });
+
+  try {
+    mounted = mountPrintRoot(content.prepared.root);
+    feedback.updatePdf("waiting-assets", "正在等待图片与字体就绪，避免打印出空白页…");
+    // 打印前确保资源就位（#372 / #495 验收项）：脚本已内联图片，仍显式等解码
+    await waitForImages(mounted.root, IMAGE_WAIT_MS);
+    if (settled) return;
+    if (typeof window.print !== "function") {
+      settled = true;
+      cleanup();
+      useExportFeedback.getState().failPdf(pdfPrintUnavailableError(), actions);
+      return;
+    }
+    feedback.updatePdf(
+      "printing",
+      "打印窗口已打开：请在系统打印面板中选择「另存为 PDF」或您的打印机。",
+    );
+    await nextPaint();
+    if (settled) return;
+    await new Promise<void>((resolve) => {
+      resolveWait = resolve;
+      onAfterPrint = () => finish("done");
+      window.addEventListener("afterprint", onAfterPrint, { once: true });
+      try {
+        window.print();
+      } catch (e) {
+        if (settled) {
+          resolve();
+          return;
+        }
+        settled = true;
+        detach();
+        cleanup();
+        useExportFeedback.getState().failPdf(pdfPrintFailedError(pdfErrorDetail(e)), actions);
+        resolve();
+      }
+    });
+  } catch (e) {
+    if (settled) return;
+    settled = true;
+    detach();
+    cleanup();
+    useExportFeedback.getState().failPdf(pdfPrintFailedError(pdfErrorDetail(e)), actions);
+  }
+}
+
+/** 桌面端（Tauri / WebView2）：不再调用 window.open，直接在当前 WebView 打印 */
+async function exportPdfInPlace(
+  getEditor: () => Editor | undefined,
+  retry: () => void,
+): Promise<void> {
+  const actions: PdfFeedbackActions = { retry };
+  const feedback = useExportFeedback.getState();
+  feedback.beginPdf("正在整理当前文档的版式与本地图片…", actions);
+  let content: PdfContent | null;
+  try {
+    content = await preparePdfContent(getEditor);
+  } catch (e) {
+    feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), actions);
+    return;
+  }
+  if (!content) {
+    feedback.failPdf(pdfEmptyContentError(), actions);
+    return;
+  }
+  const warnings = collectDegradationLines(content.prepared, content.bodyHTML);
+  await runInPlacePrint(content, warnings, actions, "正在准备可打印版式…");
+}
+
+/**
+ * 浏览器端：在点击当下同步打开独立打印窗口（保住用户手势，避免异步后被拦截），
+ * 先写主题化等待页，内容就绪后换成完整独立文档并触发打印。
+ * 被拦截时不甩锅：错误弹窗明确说明原因，并把「在当前窗口打印」作为主操作。
+ */
+async function exportPdfViaPopup(
+  getEditor: () => Editor | undefined,
+  retry: () => void,
+): Promise<void> {
+  const feedback = useExportFeedback.getState();
+  let cancelPrint: (() => void) | null = null;
+  feedback.beginPdf("正在整理当前文档的版式与本地图片…", {
+    retry,
+    cancel: () => cancelPrint?.(),
+  });
+  let win: Window | null = null;
+  let openErrorDetail: string | null = null;
+  try {
+    win = window.open("", "_blank");
+  } catch (e) {
+    win = null;
+    openErrorDetail = pdfErrorDetail(e);
+  }
+  if (win) {
+    try {
+      writePreparingPopup(win, getBaseName());
+    } catch {
+      // 等待页写失败不致命：内容生成后会再写一次完整文档
+    }
+  }
+
+  let content: PdfContent | null;
+  try {
+    content = await preparePdfContent(getEditor);
+  } catch (e) {
+    closeWindowSafely(win);
+    feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), { retry });
+    return;
+  }
+  if (!content) {
+    closeWindowSafely(win);
+    feedback.failPdf(pdfEmptyContentError(), { retry });
+    return;
+  }
+  const inPlaceWarnings = collectDegradationLines(content.prepared, content.bodyHTML);
+  const fallback = {
+    label: "在当前窗口打印",
+    run: () =>
+      void runInPlacePrint(content!, inPlaceWarnings, { retry }, "正在准备可打印版式…"),
+  };
+  if (!win) {
+    feedback.failPdf(
+      openErrorDetail ? pdfPopupOpenFailedError(openErrorDetail) : pdfPopupBlockedError(),
+      { retry, fallback },
+    );
+    return;
+  }
+  const popup = win;
+  if (popup.closed) {
+    feedback.failPdf(pdfPopupClosedError(), { retry, fallback });
+    return;
+  }
+
+  let fullHTML: string;
+  try {
+    feedback.updatePdf("preparing", "正在生成独立打印页面…");
+    fullHTML = await buildStandaloneHTML(content.prepared, content.bodyHTML, content.name);
+  } catch (e) {
+    closeWindowSafely(popup);
+    feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), { retry });
+    return;
+  }
+  // 独立文档的内联 CSS 也可能残留运行时地址：以完整产物为准收集降级告知
+  const popupWarnings = collectDegradationLines(content.prepared, fullHTML);
+
+  // 阶段一：写入文档 + 等 load + 等图片解码（失败归为「写入/加载」类）
+  try {
+    if (popup.closed) throw new PopupClosedError();
+    writePopupDocument(popup, fullHTML);
+    feedback.updatePdf("waiting-assets", "正在等待打印页面中的图片与字体就绪…");
+    await waitForWindowLoad(popup, IMAGE_WAIT_MS);
+    if (popup.closed) throw new PopupClosedError();
+    // 打印前确保资源就位（#372 验收项）：`load` 之后仍显式等一次图片解码
+    await waitForImages(popup.document, IMAGE_WAIT_MS);
+    if (popup.closed) throw new PopupClosedError();
+  } catch (e) {
+    const closed = popup.closed || e instanceof PopupClosedError;
+    closeWindowSafely(popup);
+    feedback.failPdf(
+      closed ? pdfPopupClosedError(pdfErrorDetail(e)) : pdfPopupWriteFailedError(pdfErrorDetail(e)),
+      { retry, fallback },
+    );
+    return;
+  }
+
+  // 阶段二：调用打印（接口缺失/抛错与写入失败分别归因）
+  feedback.updatePdf(
+    "printing",
+    "打印窗口已打开：请在打印面板中选择「另存为 PDF」或您的打印机。",
+  );
+  let settled = false;
+  let resolveWait: (() => void) | null = null;
+  let onDone: (() => void) | null = null;
+  const detach = () => {
+    if (!onDone) return;
+    try {
+      popup.removeEventListener("afterprint", onDone);
+      popup.removeEventListener("pagehide", onDone);
+    } catch {}
+    onDone = null;
+  };
+  const finish = (outcome: "done" | "cancel") => {
+    if (settled) return;
+    settled = true;
+    detach();
+    if (outcome === "done") useExportFeedback.getState().completePdf(popupWarnings);
+    closeWindowSafely(popup);
+    resolveWait?.();
+  };
+  cancelPrint = () => finish("cancel");
+  await nextPaint();
+  if (settled) return;
+  if (popup.closed) {
+    settled = true;
+    detach();
+    feedback.failPdf(pdfPopupClosedError(), { retry, fallback });
+    return;
+  }
+  if (typeof popup.print !== "function") {
+    settled = true;
+    detach();
+    closeWindowSafely(popup);
+    feedback.failPdf(pdfPrintUnavailableError(), { retry, fallback });
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    resolveWait = resolve;
+    onDone = () => finish("done");
+    try {
+      popup.addEventListener("afterprint", onDone, { once: true });
+      // 用户直接关掉打印窗口也要落回完成态，不能把进度弹窗永远卡在「打印中」
+      popup.addEventListener("pagehide", onDone, { once: true });
+      popup.focus();
+      popup.print();
+    } catch (e) {
+      if (settled) {
+        resolve();
+        return;
+      }
+      settled = true;
+      detach();
+      closeWindowSafely(popup);
+      useExportFeedback
+        .getState()
+        .failPdf(pdfPrintFailedError(pdfErrorDetail(e)), { retry, fallback });
+      resolve();
+    }
+  });
+}
+
+/**
+ * 导出为 PDF：
+ * - 桌面端（Tauri / WebView2）：当前 WebView 注入打印副本 + window.print()（#495）
+ * - 浏览器端：独立打印窗口 + window.print()，被拦截时可在当前窗口继续
+ * 全程通过应用内弹窗反馈进度 / 结果 / 错误，失败给出真实原因与可执行操作。
+ */
 export async function exportPDF(
   getEditor: () => Editor | undefined,
 ): Promise<void> {
   flushExportSourcePublisher();
-  // 新窗口（about:blank）没有磁盘落点 → 只能内联；内联后图片也就不再依赖 asset 协议
-  const prepared = await prepareExportBody(getEditor, "inline");
-  if (!prepared) return;
-  const bodyHTML = prepared.root.innerHTML;
-  if (!bodyHTML) return;
-  const name = getBaseName();
-  const fullHTML = await buildStandaloneHTML(prepared, bodyHTML, name);
-
-  // 新窗口打开并等待完全加载后打印，避免白屏
-  const win = window.open("", "_blank");
-  if (!win) {
-    await showMessage("无法打开新窗口，请检查浏览器弹窗拦截设置", { kind: "error" });
-    return;
-  }
-  win.document.open();
-  win.document.write(fullHTML);
-  win.document.close();
-  const triggerPrint = async () => {
-    try {
-      // 打印前确保资源就位（#372 验收项）：`load` 之后仍显式等一次图片解码
-      await waitForImages(win.document, IMAGE_WAIT_MS);
-      if (win.closed) return;
-      win.focus();
-      win.print();
-    } catch {}
-  };
-  if (win.document.readyState === "complete") {
-    setTimeout(() => void triggerPrint(), 100);
+  disposePrintArtifacts();
+  const retry = () => void exportPDF(getEditor);
+  if (isTauri()) {
+    await exportPdfInPlace(getEditor, retry);
   } else {
-    win.addEventListener("load", () => setTimeout(() => void triggerPrint(), 100), {
-      once: true,
-    });
+    await exportPdfViaPopup(getEditor, retry);
   }
-  await reportDegradation(prepared, fullHTML);
 }
 
 function downloadBlob(blob: Blob, filename: string): void {

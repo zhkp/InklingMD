@@ -7,8 +7,8 @@
 //
 // 口径：把每个资源引用换成**自包含**的形式——
 // - `inline` 模式（PDF / PNG / 剪贴板 / 浏览器端 HTML）：一律 data URL。
-//   这三路的产物都不在原始磁盘位置（about:blank、离屏容器、外部应用），
-//   相对路径无从解析，只能内联。
+//   这几路的产物没有原始磁盘落点（桌面端打印副本 / 浏览器打印窗口 about:blank /
+//   离屏容器 / 外部应用），相对路径无从解析，只能内联。
 // - `sidecar` 模式（桌面端 HTML 导出）：小资源内联，大资源复制到 HTML 旁的
 //   `<name>_assets/` 并写相对路径——HTML 可独立分发，也不必把大图 base64 进文本。
 //   因为旁挂目录取决于最终保存位置，`exportHTML` 必须**先拿到路径再处理资源**。
@@ -616,8 +616,9 @@ export class ExportResourceProcessor {
    * `@import` 一律不改写，只在它指向应用内/本地资源时登记告警。
    *
    * 为什么不内联：`@import url(data:text/css…)` 会被 CSP 的 `style-src`（只有
-   * `'self' 'unsafe-inline'`）挡掉——PDF 走 `about:blank` 新窗口、继承应用 CSP，
-   * 于是「HTML 导出正常、PDF 静默无样式」。而 `buildExportCss` 的 `@import` 外提
+   * `'self' 'unsafe-inline'`）挡掉——浏览器端 PDF 走 `about:blank` 新窗口、继承应用
+   * CSP（桌面端打印副本复用当前文档样式），于是「HTML 导出正常、PDF 静默无样式」。
+   * 而 `buildExportCss` 的 `@import` 外提
    * （#322）也假定拿到的是原始文本。改写它的两条路都更糟，故保持原样 + 可见告知。
    */
   private skipImport(css: string, at: number, raw: string, absolute: string): boolean {
