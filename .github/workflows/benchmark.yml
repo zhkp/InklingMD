@@ -70,7 +70,7 @@ jobs:
   benchmark:
     runs-on: ubuntu-latest
     # PR advisory 不再用 job 级 continue-on-error（它会把 check 留成红叉）；
-    # 测量步骤记录原始退出码到 GITHUB_OUTPUT，tag 由 workflow-exit.mjs 按原码失败，非 tag 转为成功并另在 Summary 披露。
+    # 测量步骤记录原始退出码到 GITHUB_OUTPUT，tag 由 workflow-exit.mjs 按协议 0/1/2 返回（协议外/非法码归一为 2）失败，非 tag 转为成功并另在 Summary 披露。
     outputs:
       # 有疑似回归时把复测交给下面独立的 retest job（新 runner），见 jobs.retest 的说明
       suspects: ${{ steps.verdict.outputs.suspects }}
@@ -185,7 +185,7 @@ jobs:
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""
@@ -352,7 +352,7 @@ jobs:
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""
@@ -480,7 +480,7 @@ jobs:
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整）；非 tag check 不以红叉阻断，tag 仍按原码失败。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""

@@ -39,4 +39,11 @@ describe("#483 workflow advisory 退出语义", () => {
       expect(runExit(raw, "branch")).toBe(0);
     }
   });
+
+  it("只认精确文本 0/1/2：十六进制 / 小数 / 前导零 / 正号不当作协议码", () => {
+    for (const raw of ["0x1", "1.0", "01", "+1", "+2"]) {
+      expect(runExit(raw, "tag")).toBe(2);
+      expect(runExit(raw, "branch")).toBe(0);
+    }
+  });
 });

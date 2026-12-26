@@ -456,7 +456,7 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
 > 以及 `判定轮次：首轮 ✓ 复测 ✓ 确认 ✓`——**两轮判出来的结论与三轮判出来的证据强度不同**。
 
 非 tag 的 Benchmark 是 **advisory**：上传 `.perf-output/` 产物，并在 Job Summary 披露测量步骤原始退出码与报告；
-workflow 不再用 `continue-on-error` 留下红色失败 check。tag 仍按原始退出码失败，真回归（1）与结论不完整（2）不会被放行（#483）。
+workflow 不再用 `continue-on-error` 留下红色失败 check。tag 按协议 0/1/2 返回（协议外/非法码归一为 2）失败，真回归（1）与结论不完整（2）不会被放行（#483）。
 
 ### 基线维护
 

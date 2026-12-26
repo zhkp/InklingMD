@@ -4,10 +4,10 @@
 
 export function workflowExitCode(reportExitCode, refType) {
   // 空串 / 空白不得经 Number("") 变成 0，否则 tag 会把「没拿到结论」当成 PASS；
-  // 只承认测量协议定义的 0/1/2，崩溃/信号等其它退出码统一按「结论不完整」(2) 处理（#483 评审）。
+  // 只承认测量协议定义的精确文本 0/1/2（0x1、1.0、01、+1 等都不算），
+  // 其它崩溃/信号/非法码统一按「结论不完整」(2) 处理（#483 评审）。
   const raw = String(reportExitCode ?? "").trim();
-  const code = raw === "" ? NaN : Number(raw);
-  const normalized = code === 0 || code === 1 || code === 2 ? code : 2;
+  const normalized = raw === "0" || raw === "1" || raw === "2" ? Number(raw) : 2;
   return refType === "tag" ? normalized : 0;
 }
 
