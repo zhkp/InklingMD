@@ -199,6 +199,9 @@ interface LeadingStripResult {
 /**
  * 判断一个 compound 是否「纯根级别名」。`#write:has(> table)` 里的 `:has()` 不阻止判定，
  * 而是作为「根的条件」被搬到前缀上（`carriedHas`）。
+ * 必须实际存在根锚点（`#write` / `html` / `body` / `:root` / 根别名类）才算根级：
+ * 裸 `:has(...)`（以及 `*:has(...)`）只是「有某子元素的任意节点」这一内容条件，不是文档根，
+ * 否则会被连同根一起剥掉并残留组合子（#489）。
  * 注意：裸 `*` 只在**整条选择器仅此一个 compound** 时才算根级别名（分类 B）；
  * `#write *` 这类「后代通配」必须保留 `*`，否则语义从「所有后代」退化为「仅容器本身」。
  */
@@ -209,26 +212,36 @@ function leadingCompoundIsRoot(
   const hasPseudos: selectorParser.Pseudo[] = [];
   if (nodes.length === 0) return { isRoot: false, hasPseudos };
   let isRoot = true;
+  let hasAnchor = false;
   for (const node of nodes) {
     if (node.type === "tag") {
-      if (!ROOT_ALIAS_TAGS.has(node.value.toLowerCase())) isRoot = false;
+      if (ROOT_ALIAS_TAGS.has(node.value.toLowerCase())) hasAnchor = true;
+      else isRoot = false;
     } else if (node.type === "id") {
-      if (!ROOT_ALIAS_IDS.has(node.value)) isRoot = false;
+      if (ROOT_ALIAS_IDS.has(node.value)) hasAnchor = true;
+      else isRoot = false;
     } else if (node.type === "universal") {
+      // `*` 只在整条选择器仅此一个 compound 且仅此一个节点时单独作为根锚点；
+      // 但 `*:root` 这类组合中已有真实根锚点时，通配符不应反过来否定根判定
       if (!soleCompound) isRoot = false;
+      else if (nodes.length === 1) hasAnchor = true;
     } else if (node.type === "pseudo") {
       // CSS 伪类名 ASCII 大小写不敏感：:root / :has 判定统一按小写比较
       const pseudoValue = node.value.toLowerCase();
-      if (pseudoValue === ":root") continue;
+      if (pseudoValue === ":root") {
+        hasAnchor = true;
+        continue;
+      }
       if (pseudoValue === ":has") hasPseudos.push(node as selectorParser.Pseudo);
       else isRoot = false;
     } else if (node.type === "class") {
-      if (!ROOT_ALIAS_CLASSES.has(node.value)) isRoot = false;
+      if (ROOT_ALIAS_CLASSES.has(node.value)) hasAnchor = true;
+      else isRoot = false;
     } else {
       isRoot = false;
     }
   }
-  return { isRoot, hasPseudos };
+  return { isRoot: isRoot && hasAnchor, hasPseudos };
 }
 
 /** 把节点列表按 compound 分组（不含 combinator）。 */
@@ -482,9 +495,7 @@ function stripLeadingRoots(sel: selectorParser.Selector): LeadingStripResult {
   if (idx === 0) {
     // 混合形态（如 `body.custom h1`）：首个 compound 含根别名但不纯 → 仍收敛，附加条件登记丢弃
     const first = compounds[0];
-    const aliasNodes = first.filter(
-      (n) => n.type !== "pseudo" && leadingCompoundIsRoot([n], false).isRoot,
-    );
+    const aliasNodes = first.filter((n) => leadingCompoundIsRoot([n], false).isRoot);
     if (aliasNodes.length > 0) {
       for (const n of first) {
         if (n.type === "pseudo") {
@@ -503,6 +514,12 @@ function stripLeadingRoots(sel: selectorParser.Selector): LeadingStripResult {
   }
   // 剥离后紧接的是 `>` 吗？（`#write > h1`；见 §4.3 的真实内容根翻译）
   const directChildAfterRoot = idx < compounds.length && combinators[idx - 1]?.value === ">";
+  // 整条选择器的 compound 全是根级（`html > body` / `body > #write`）：连同中间组合子一并移除，
+  // 否则残留组合子会产出 `前缀 >` 这类非法选择器（#489）
+  if (idx === compounds.length) {
+    for (const node of [...sel.nodes]) node.remove();
+    return { strippedRoots: idx, droppedExtras, carriedHas, directChildAfterRoot: false };
+  }
   // 只删 compound 自身：其后的 combinator（`>` / `+` / ` `）语义属于「前缀 → 文档元素」，必须保留
   for (let i = 0; i < idx; i++) {
     for (const node of compounds[i]) node.remove();
@@ -518,6 +535,12 @@ function stripLeadingRoots(sel: selectorParser.Selector): LeadingStripResult {
     const next: selectorParser.Node | undefined = lead.next() ?? undefined;
     lead.remove();
     lead = next;
+  }
+  // 末尾无后续 compound 的悬空组合子（如 `#write > h1 >`）→ 移除，保证产物是合法选择器
+  const trailing = [...sel.nodes];
+  for (let i = trailing.length - 1; i >= 0; i--) {
+    if (trailing[i].type !== "combinator") break;
+    trailing[i].remove();
   }
   return { strippedRoots: idx, droppedExtras, carriedHas, directChildAfterRoot };
 }

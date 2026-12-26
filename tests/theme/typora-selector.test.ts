@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import selectorParser from "postcss-selector-parser";
 import {
   EDITOR_PREFIX,
   isCodeBlockShellSelector,
@@ -459,6 +460,96 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
       );
       // 多个根级别名连续时，`:has()` 主体仍是内容根 → 翻译
       expect(rewrite("html body:has(> div)").out).toBe(`${EDITOR_PREFIX}:has(> * > div)`);
+    });
+  });
+
+  describe("#489 根级剥离不误吞裸 :has() 主体、不残留组合子", () => {
+    /** 顶层选择器结构合法性：非空、首尾不为组合子、无相邻组合子（尾随 `>` 会令整条规则失效） */
+    function expectValidSelector(selector: string | null): void {
+      expect(selector).not.toBeNull();
+      selectorParser((root) => {
+        expect(root.nodes.length).toBeGreaterThan(0);
+        for (const sel of root.nodes) {
+          expect(sel.type).toBe("selector");
+          if (sel.type !== "selector") continue;
+          const nodes = sel.nodes;
+          expect(nodes.length).toBeGreaterThan(0);
+          expect(nodes[0].type).not.toBe("combinator");
+          expect(nodes[nodes.length - 1].type).not.toBe("combinator");
+          for (let i = 1; i < nodes.length; i++) {
+            const adjacent = nodes[i].type === "combinator" && nodes[i - 1].type === "combinator";
+            expect(adjacent, `${selector} 含相邻组合子`).toBe(false);
+          }
+        }
+      }).processSync(selector!);
+      expect(selector!).not.toMatch(/[>+~]\s*$/);
+    }
+
+    it("`#write > :has(> code)`：保留 :has 主体，前导 `>` 翻译为 `> * >`，无尾随组合子", () => {
+      const { out, shell } = rewrite("#write > :has(> code)");
+      expect(out).toBe(`${EDITOR_PREFIX} > * > :has(> code)${SHELL_EXCLUSION}`);
+      expect(shell).toBeNull();
+      expectValidSelector(out);
+      // 主体是内容块（非内容根）的 `:has()` 内层不翻译
+      expect(out).not.toContain(":has(> * > code)");
+    });
+
+    it("`#write > :has(.md-fences)`：内层类名映射后仍是合法选择器", () => {
+      const { out, shell } = rewrite("#write > :has(.md-fences)");
+      expect(out).toBe(`${EDITOR_PREFIX} > * > :has(.code-block)${SHELL_EXCLUSION}`);
+      expect(shell).toBeNull();
+      expectValidSelector(out);
+    });
+
+    it("`#write > :has(> table)` 输出合法选择器", () => {
+      const { out } = rewrite("#write > :has(> table)");
+      expect(out).toBe(`${EDITOR_PREFIX} > * > :has(> table)${SHELL_EXCLUSION}`);
+      expectValidSelector(out);
+    });
+
+    it("独立 `:has(> code)` 按内容主体加前缀（不收敛为根、不做根级 `>` 翻译）", () => {
+      const { out, shell } = rewrite(":has(> code)");
+      expect(out).toBe(`${EDITOR_PREFIX} :has(> code)${SHELL_EXCLUSION}`);
+      expect(shell).toBeNull();
+      expectValidSelector(out);
+      expect(out).not.toContain(":has(> * > code)");
+    });
+
+    it("`*:has(> code)` 同样不当作根级别名", () => {
+      const { out } = rewrite("*:has(> code)");
+      expect(out).toBe(`${EDITOR_PREFIX} *:has(> code)${SHELL_EXCLUSION}`);
+      expectValidSelector(out);
+    });
+
+    it("全为根级 compound 的选择器（含 `>`）收敛为纯前缀，不残留组合子", () => {
+      for (const input of ["body > #write", "html > body", "html body > #write"]) {
+        const { out } = rewrite(input);
+        expect(out, input).toBe(EDITOR_PREFIX);
+        expectValidSelector(out);
+      }
+    });
+
+    it("剥离后悬空尾随组合子被清理", () => {
+      expect(rewrite("#write > h1 >").out).toBe(`${EDITOR_PREFIX} > * > h1`);
+      expect(rewrite("#write >").out).toBe(EDITOR_PREFIX);
+      expectValidSelector(rewrite("#write > h1 >").out);
+      expectValidSelector(rewrite("#write >").out);
+    });
+
+    it("`:root:has(...)` 仍按根级搬运并做根级 `>` 翻译", () => {
+      expect(rewrite(":root:has(> div)").out).toBe(`${EDITOR_PREFIX}:has(> * > div)`);
+    });
+
+    it("`*:root` 仍按根级收敛（通配符不否定已有根锚点）", () => {
+      expect(rewrite("*:root").out).toBe(EDITOR_PREFIX);
+      expect(rewrite("*:root:has(> div)").out).toBe(`${EDITOR_PREFIX}:has(> * > div)`);
+    });
+
+    it("混合形态以 `:root` 为锚点时同样收敛并丢弃附加条件", () => {
+      expect(rewrite(":root.custom h1").out).toBe(`${EDITOR_PREFIX} h1`);
+      const { out, diags } = rewrite(":root.custom:has(> div)");
+      expect(out).toBe(`${EDITOR_PREFIX}:has(> * > div)`);
+      expect(diags.some((d) => d.kind === "scoped-root" && d.reason.includes(".custom"))).toBe(true);
     });
   });
 
