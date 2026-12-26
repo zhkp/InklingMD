@@ -522,24 +522,39 @@ function stripLeadingRoots(sel: selectorParser.Selector): LeadingStripResult {
   return { strippedRoots: idx, droppedExtras, carriedHas, directChildAfterRoot };
 }
 
+/**
+ * 只查映射表的自有键：普通对象会沿原型链命中 `Object.prototype` 上的同名属性
+ * （`.constructor` / `.toString` / `.hasOwnProperty` / `constructor` 标签等），
+ * 导致合法选择器被改写成 `Object() { [native code] }` 这类非法选择器。
+ */
+function lookupOwn<T>(map: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /** 按 DOC_CLASS_MAP / DOC_CLASS_ATTR_MAP / TAG_MAP 改写 compound 内的类名与标签。 */
 function applyDocMapping(sel: selectorParser.Selector): void {
   sel.walk((node) => {
-    if (node.type === "class" && DOC_CLASS_MAP[node.value]) {
-      node.replaceWith(selectorParser.className({ value: DOC_CLASS_MAP[node.value] }));
-    } else if (node.type === "class" && DOC_CLASS_ATTR_MAP[node.value]) {
-      const spec = DOC_CLASS_ATTR_MAP[node.value];
-      node.replaceWith(
-        selectorParser.attribute({
-          attribute: spec.attr,
-          operator: "=",
-          value: spec.value,
-          quoteMark: null,
-          raws: { value: spec.value },
-        }),
-      );
-    } else if (node.type === "tag" && TAG_MAP[node.value.toLowerCase()]) {
-      node.value = TAG_MAP[node.value.toLowerCase()];
+    if (node.type === "class") {
+      const mapped = lookupOwn(DOC_CLASS_MAP, node.value);
+      if (mapped !== undefined) {
+        node.replaceWith(selectorParser.className({ value: mapped }));
+        return;
+      }
+      const spec = lookupOwn(DOC_CLASS_ATTR_MAP, node.value);
+      if (spec !== undefined) {
+        node.replaceWith(
+          selectorParser.attribute({
+            attribute: spec.attr,
+            operator: "=",
+            value: spec.value,
+            quoteMark: null,
+            raws: { value: spec.value },
+          }),
+        );
+      }
+    } else if (node.type === "tag") {
+      const mapped = lookupOwn(TAG_MAP, node.value.toLowerCase());
+      if (mapped !== undefined) node.value = mapped;
     }
   });
 }

@@ -69,6 +69,47 @@ describe("#306 S11 选择器三分类前缀收敛（§C1/§C2）", () => {
     });
   });
 
+  describe("#488 类名/标签映射只认自有键（不沿 Object.prototype 查找）", () => {
+    const protoKeys = [
+      "constructor",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+      "isPrototypeOf",
+      "propertyIsEnumerable",
+      "toLocaleString",
+      "__proto__",
+    ];
+    it.each(protoKeys)(".%s 与未映射普通类输出一致（不得改写成 native code）", (key) => {
+      const { out, shell, diags } = rewrite(`.${key}`);
+      expect(shell).toBeNull();
+      expect(diags).toEqual([]);
+      expect(out).not.toContain("native code");
+      expect(out).toBe(`${EDITOR_PREFIX} .${key}${SHELL_EXCLUSION}`);
+      // 与未映射普通类输出形态一致（仅类名不同）：前缀 + 原类名 + 零特异性外壳排除
+      expect(out).toBe(rewrite(".unmapped-plain-class").out!.replace(".unmapped-plain-class", `.${key}`));
+    });
+
+    it("原型链同名类名与真实映射共存时各自正确", () => {
+      expect(rewrite(".md-toc.constructor").out).toBe(`${EDITOR_PREFIX} .toc-block.constructor`);
+      expect(rewrite(".md-task-list-item.toString").out).toBe(
+        `${EDITOR_PREFIX} [data-item-type=task].toString`,
+      );
+    });
+
+    it("嵌套 :is() 内层同样不命中原型链", () => {
+      const { out } = rewrite(":is(.constructor, .toString)");
+      expect(out).not.toContain("native code");
+      expect(out).toContain(`${EDITOR_PREFIX} .constructor`);
+      expect(out).toContain(`${EDITOR_PREFIX} .toString`);
+    });
+
+    it("标签映射同样不命中原型链（constructor 标签保持原样）", () => {
+      const { out } = rewrite("constructor");
+      expect(out).toBe(`${EDITOR_PREFIX} constructor`);
+    });
+  });
+
   describe("分类 B：根级收敛为 2 段编辑区前缀", () => {
     const cases: [string, string][] = [
       ["#write", EDITOR_PREFIX],

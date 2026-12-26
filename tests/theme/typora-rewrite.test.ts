@@ -353,6 +353,18 @@ describe("#306 §C2：条件规则递归 + Typora 专有 at-rule", () => {
     expect(diagnostics.filter((d) => d.kind === "dropped-at-rule").length).toBeGreaterThanOrEqual(2);
   });
 
+  it("#488 的 at-rule 处置同样只认自有键：@constructor / @__proto__ 走未登记分支", () => {
+    for (const name of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      const { css: out, diagnostics } = run(`@${name} x { a: b }`);
+      expect(out).not.toContain(`@${name}`);
+      const diag = diagnostics.find((d) => d.kind === "dropped-at-rule");
+      expect(diag).toBeDefined();
+      expect(diag!.target).toBe(`@${name.toLowerCase()}`);
+      expect(typeof diag!.reason).toBe("string");
+      expect(diag!.reason).toContain("未登记的 at-rule");
+    }
+  });
+
   it("@keyframes 内部的步进选择器（0% / from）不被前缀化", () => {
     const { css: out } = run("@keyframes dice { 0% { opacity: 0 } 100% { opacity: 1 } }");
     expect(out).toContain("0%");
