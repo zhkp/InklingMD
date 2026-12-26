@@ -90,7 +90,7 @@ function makeTestSchema() {
         attrs: { value: { default: "" } },
         toDOM: () => ["pre", { "data-frontmatter": "" }],
       },
-      hard_break: {
+      hardbreak: {
         group: "inline",
         inline: true,
         selectable: false,
@@ -522,7 +522,7 @@ describe("Issue #492: 斜杠菜单在非首段的删除范围与节点替换", (
     view.destroy();
   });
 
-  it("尾随内容含 marks/hard_break 时代码块与 Mermaid 不抛错并保留原段落内容", () => {
+  it("尾随内容含 marks/hardbreak 时代码块与 Mermaid 不抛错并保留原段落内容", () => {
     const strong = schema.marks.strong.create();
     for (const c of [
       { label: "代码块", language: "text" },
@@ -533,7 +533,7 @@ describe("Issue #492: 斜杠菜单在非首段的删除范围与节点替换", (
         schema.nodes.paragraph.create(null, [
           schema.text("/代码"),
           schema.text(" 粗体", [strong]),
-          schema.nodes.hard_break.create(),
+          schema.nodes.hardbreak.create(),
           schema.text("下一行"),
         ]),
       ]);
@@ -553,7 +553,7 @@ describe("Issue #492: 斜杠菜单在非首段的删除范围与节点替换", (
       expect(after.child(1).textContent).toBe(" 粗体下一行");
       expect(after.child(1).firstChild?.marks.some((m) => m.type.name === "strong")).toBe(true);
       expect(after.child(1).childCount).toBe(3);
-      expect(after.child(1).child(1).type.name).toBe("hard_break");
+      expect(after.child(1).child(1).type.name).toBe("hardbreak");
       expect(after.child(2).type.name).toBe("code_block");
       expect(after.child(2).attrs.language).toBe(c.language);
       expect(after.child(2).textContent).toBe("");
@@ -654,10 +654,10 @@ describe("Issue #492: 斜杠菜单在非首段的删除范围与节点替换", (
     }
   });
 
-  it("段落开头有 hard_break 或行内原子节点时，后续 /query 不触发斜杠菜单", () => {
+  it("段落开头有 hardbreak 或行内原子节点时，后续 /query 不触发斜杠菜单", () => {
     const docs = [
       schema.nodes.doc.create(null, [
-        schema.nodes.paragraph.create(null, [schema.nodes.hard_break.create(), schema.text("/h1")]),
+        schema.nodes.paragraph.create(null, [schema.nodes.hardbreak.create(), schema.text("/h1")]),
       ]),
       schema.nodes.doc.create(null, [
         schema.nodes.paragraph.create(null, [schema.nodes.math_inline.create(), schema.text("/h1")]),

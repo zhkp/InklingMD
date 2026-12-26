@@ -12,12 +12,11 @@ import {
   NodeSelection,
   TextSelection,
 } from "@milkdown/kit/prose/state";
-import type { NodeType } from "@milkdown/kit/prose/model";
 import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { IconGlyphName } from "../icon-data";
 import { createSvgIcon } from "../icon-dom";
-import { exitListIfNeeded } from "./block-commands";
+import { convertToCodeBlock, exitListIfNeeded } from "./block-commands";
 
 /** 插件状态 */
 export interface SlashState {
@@ -95,7 +94,7 @@ export function detectSlash(view: EditorView): { anchorPos: number; query: strin
   if (isInForbiddenNode(view)) return null;
   const $head = selection.$head;
   if ($head.parent.type.name !== "paragraph") return null;
-  // 只认光标前为纯文本 `/query`：避免段落开头的 hard_break/image 等 inline 节点
+  // 只认光标前为纯文本 `/query`：避免段落开头的 hardbreak/image 等 inline 节点
   // 让 parentOffset 与 textContent 错位（误触发后会把前置节点连 `/query` 一起删掉）
   const before = $head.parent.content.cut(0, $head.parentOffset);
   let hasOnlyText = true;
@@ -194,26 +193,6 @@ function prepareBlockSlash(
   const newPos = emptyNewPos - remaining.size;
   tr.setSelection(TextSelection.create(tr.doc, newPos + 1));
   return { tr, anchor: newPos };
-}
-
-/**
- * 把目标段落转成代码块：
- * 代码块 content 是 `text*` 且禁用 marks，段落若仍含带 mark 文本、hard_break、
- * 图片/行内公式等内容，直接 `setNodeMarkup` 会抛 "Invalid content for node type code_block"。
- * 此时保留原段落内容，在段落之后插入一个空代码块（避免崩溃与内容丢失）。
- */
-function convertToCodeBlock(
-  tr: Transaction,
-  nodePos: number,
-  codeBlockType: NodeType,
-  language: string,
-): void {
-  const target = tr.doc.nodeAt(nodePos);
-  if (target && !codeBlockType.validContent(target.content)) {
-    tr.insert(nodePos + target.nodeSize, codeBlockType.create({ language }));
-    return;
-  }
-  tr.setNodeMarkup(nodePos, codeBlockType, { language });
 }
 
 /** 创建命令列表 */

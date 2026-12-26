@@ -29,6 +29,7 @@ import {
   insertFrontmatter,
   deleteCurrentBlock,
   exitListIfNeeded,
+  isFirstBlockInListItem,
 } from "./block-commands";
 import {
   IconAlignCenter,
@@ -115,9 +116,9 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
     editor.action((ctx) => {
       const view = ctx.get(editorViewCtx);
       flushActiveHydration(view);
-      // 在列表内时先退出：list_item 不允许 table 作为第一个子节点，
-      // 否则 insertTableCommand 会抛 "invalid content for node list_item"
-      exitListIfNeeded(view);
+      // 仅列表项首个子节点必须先退出：list_item 不允许 table 作为第一个子节点，
+      // 否则 insertTableCommand 会抛 "invalid content for node list_item"；第二段起可原地插入
+      if (isFirstBlockInListItem(view)) exitListIfNeeded(view);
       const commands = ctx.get(commandsCtx);
       commands.call(insertTableCommand.key, { row, col });
       view.focus();
