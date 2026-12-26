@@ -6,7 +6,13 @@ import type { Editor } from "@milkdown/kit/core";
 import { editorViewCtx } from "@milkdown/kit/core";
 import { useUI } from "../store/ui";
 import { useSettings } from "../store/settings";
-import { useShortcuts, matchBinding, type ShortcutId } from "../store/shortcuts";
+import {
+  RESERVED_SHORTCUTS,
+  SHORTCUT_DEFS,
+  useShortcuts,
+  matchBinding,
+  type ShortcutId,
+} from "../store/shortcuts";
 import { useWorkspace } from "../store/workspace";
 import { runSourceModeSearch } from "./source-mode-search";
 
@@ -32,6 +38,12 @@ export interface GlobalShortcutHandlers {
    * 模态打开时 Esc 先交给模态自己处理，不退出禅模式。
    */
   isModalOpen: () => boolean;
+  /**
+   * PDF 导出反馈弹窗是否打开（#495 复审）：
+   * 它是遮罩式模态，打开期间全局快捷键必须让位（背景已 inert），
+   * 与走 requestModal 归并的六模态（同键重按关闭）区分开。
+   */
+  isExportFeedbackOpen?: () => boolean;
   /** 主编辑器实例获取函数 */
   getEditor: () => Editor | undefined;
 }
@@ -44,6 +56,20 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
     const handler = (e: KeyboardEvent) => {
       const { toggleZenMode, setZenMode, toggleSidebar, toggleOutline } =
         useUI.getState();
+      // PDF 反馈弹窗打开时全局快捷键一律让位（#495 复审）：背景已 inert，快捷键若
+      // 照常生效会绕过遮罩在后台新建/切换文档或叠加面板；Esc 由弹窗自身处理。
+      // 仍要拦住应用拥有的绑定，避免 mod+P 打印 / mod+F 页内查找 / mod+R 刷新等
+      // 浏览器原生行为穿透；pastePlainText 由编辑器插件处理，不在此拦截。
+      if (handlersRef.current.isExportFeedbackOpen?.()) {
+        const store = useShortcuts.getState();
+        const ownedByApp =
+          SHORTCUT_DEFS.some(
+            (def) =>
+              def.id !== "pastePlainText" && matchBinding(store.getBinding(def.id), e),
+          ) || RESERVED_SHORTCUTS.some((reserved) => matchBinding(reserved.binding, e));
+        if (ownedByApp) e.preventDefault();
+        return;
+      }
       // F11 切换禅模式（非修饰键，独立处理）
       if (e.key === "F11") {
         e.preventDefault();
@@ -54,7 +80,7 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
       // 模态关完之后再按一次才退出禅模式。否则禅模式下按一次 Esc 会同时
       // 「关面板 + 退禅模式」，用户失去层级感（#228 TomGoh 复审建议）。
       if (e.key === "Escape" && useUI.getState().zenMode) {
-        if (handlersRef.current.isModalOpen()) return; // 交给模态自己的 Esc 监听（见上）
+        if (handlersRef.current.isModalOpen()) return; // 交给模态自己的 Esc 监听
         setZenMode(false);
         return;
       }

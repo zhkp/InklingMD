@@ -15,10 +15,12 @@ import { QuickOpenPanel } from "./components/QuickOpen/QuickOpenPanel";
 import { ConflictDialog } from "./components/FileConflict/ConflictDialog";
 import { ShortcutsCustomize } from "./components/Shortcuts/ShortcutsCustomize";
 import { LinkDialog } from "./components/Editor/LinkDialog";
+import { ExportFeedbackDialog } from "./components/Export/ExportFeedbackDialog";
 import { EditorTopbar } from "./components/Topbar/EditorTopbar";
 import { TitleBar } from "./components/TitleBar/TitleBar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
+import { useExportFeedback } from "./store/exportFeedback";
 import { computePanelLayout } from "./lib/panel-widths";
 import { useViewportWidth } from "./hooks/useViewportWidth";
 import { initPrivacyMode, useSettings } from "./store/settings";
@@ -214,7 +216,12 @@ function App() {
     openSettings: () => requestModal("settings"),
     openLinkDialog: () => requestModal("linkDialog"),
     // Esc 层级语义：模态打开时先关模态，不退出禅模式（#228 TomGoh 复审建议）
-    isModalOpen: () => activeModal !== null,
+    // PDF 导出反馈弹窗也是遮罩式模态（#495）：导出忙碌期间必须挡住全局快捷键，
+    // 避免在整理文档/等待打印时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
+    isModalOpen: () =>
+      activeModal !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle",
+    isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
     getEditor,
   });
 
@@ -260,6 +267,7 @@ function App() {
         />
       )}
       <ConflictDialog />
+      <ExportFeedbackDialog />
     </>
   );
 

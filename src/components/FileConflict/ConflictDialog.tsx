@@ -80,6 +80,9 @@ export function ConflictDialog() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || busy) return;
+      // #495 复审：被更高层模态（PDF 导出反馈）inert 覆盖时不得响应 Esc，
+      // 否则会静默关掉用户根本没看到的冲突确认并同步磁盘基线。
+      if (overlayRef.current?.hasAttribute("inert")) return;
       const c = useConflict.getState().conflict;
       if (!c) return;
       e.preventDefault();
@@ -95,11 +98,22 @@ export function ConflictDialog() {
   }, [showDiff, busy, dismiss, setTabDiskContent]);
 
   // issue #186：打开对话框/切换视图时把焦点移入主操作按钮
+  // #495 复审：被上层模态 inert 覆盖时不抢焦点；一旦上层模态关闭、inert 被移除，
+  // 观察属性变化重新接管焦点（否则可见的冲突弹窗会以 aria-modal 显示但焦点留在背景）。
   useEffect(() => {
-    const primary = overlayRef.current?.querySelector<HTMLButtonElement>(
-      ".conflict-btn-primary:not(:disabled)",
-    );
-    primary?.focus();
+    if (!conflict) return;
+    const overlay = overlayRef.current;
+    if (!overlay) return;
+    const focusPrimary = () => {
+      if (overlay.hasAttribute("inert")) return;
+      overlay
+        .querySelector<HTMLButtonElement>(".conflict-btn-primary:not(:disabled)")
+        ?.focus();
+    };
+    focusPrimary();
+    const observer = new MutationObserver(focusPrimary);
+    observer.observe(overlay, { attributes: true, attributeFilter: ["inert"] });
+    return () => observer.disconnect();
   }, [conflict, showDiff]);
 
   if (!conflict) return null;

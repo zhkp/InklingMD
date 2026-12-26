@@ -7,10 +7,15 @@
 //   离开工作区路径后资源仍能加载（不是「本机当前仍可通过应用读取资源」）。
 // - 编辑态控件按**最终 DOM 结构**断言（不存在即不存在），不看是否被 CSS 隐藏。
 //
-// 证据边界：本 harness 跑浏览器构建（`isTauri() === false`），因此
+// 证据边界：本 harness 默认跑浏览器构建（`isTauri() === false`），因此
 // HTML 导出走 `inline` 模式；桌面端 `sidecar` 模式的落盘布局由
 // `tests/unit/export-html-real-fs.test.ts`（Node fs 真实落盘）覆盖，
 // 分支组合/调用参数由 `tests/unit/export-html-sidecar.test.ts` 覆盖。
+// #495 的 P2c 会在页面加载后把 `window.isTauri` 置真并注入最小 Tauri IPC 桥，
+// 用于覆盖**导出阶段**的桌面分支（当前 WebView 打印副本、不调用 window.open、
+// 经 read_binary_file 内联资源）；它不是完整的 Tauri 运行时：编辑器的初始资源
+// 仍由浏览器 mock 打开，再由测试把图片 src 改为 `asset.localhost` 形态以覆盖
+// 桌面资源地址解析。真实打包形态见 `scripts/probe-*.mjs`（人工真机探针）。
 // 同理，浏览器下 `resolveImageSrc` 原样返回相对路径，`asset://` / `asset.localhost`
 // 的**改写本身**只有单测覆盖（`tests/lib/export-resources.test.ts` 钉了两种形式与
 // 非法百分号路径）；本文件 E2E 覆盖的是同一处理器的真实读取通道：真实 HTTP 字节 →
@@ -497,6 +502,368 @@ test.describe("导出产物：可移植（#372）且不含编辑态控件（#373
     expect(probe.html).not.toContain("asset://");
     for (const m of alerts) expect(m).toContain("未能完整导出");
     await popup.close();
+  });
+
+  test("P2b 浏览器拦截打印窗口：应用内弹窗准确归因、可复制诊断，并能在当前窗口继续打印（#495）", async ({
+    page,
+    context,
+  }) => {
+    const images = await makeRealImages(page);
+    await routeFixtureImages(context, images);
+    const alerts = collectAlerts(page);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+
+    await openMockWorkspace(page);
+    await openFile(page, "export-demo.md");
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () =>
+              Array.from(document.querySelectorAll<HTMLImageElement>(".ProseMirror img")).filter(
+                (i) => i.naturalWidth > 0,
+              ).length,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBeGreaterThanOrEqual(3);
+
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        isTauri?: boolean;
+        __pdfProbe: {
+          openCalls: number;
+          printCalls: number;
+          finishPrint: () => void;
+        };
+      };
+      w.isTauri = false;
+      w.__pdfProbe = {
+        openCalls: 0,
+        printCalls: 0,
+        finishPrint: () => window.dispatchEvent(new Event("afterprint")),
+      };
+      window.open = (() => {
+        w.__pdfProbe.openCalls += 1;
+        return null;
+      }) as typeof window.open;
+      window.print = () => {
+        w.__pdfProbe.printCalls += 1;
+      };
+    });
+
+    await openExportMenu(page);
+    await page.locator(".export-item", { hasText: "导出 PDF" }).click();
+
+    const errorDialog = page.locator('.export-feedback-dialog[data-phase="error"]');
+    await expect(errorDialog).toBeVisible({ timeout: 20_000 });
+    await expect(errorDialog.locator(".export-feedback-title")).toHaveText("浏览器拦截了打印窗口");
+    await expect(errorDialog.locator(".export-feedback-code")).toHaveText("PDF_POPUP_BLOCKED");
+    await expect(errorDialog).toContainText("在当前窗口打印");
+    await expect(errorDialog).not.toContainText("无法打开新窗口，请检查浏览器弹窗拦截设置");
+    expect(alerts, "应以应用内弹窗反馈，不再弹原生 alert").toEqual([]);
+    expect(await page.evaluate(() => (window as unknown as { __pdfProbe: { printCalls: number } }).__pdfProbe.printCalls)).toBe(0);
+
+    await errorDialog.getByRole("button", { name: /复制错误信息/ }).click();
+    await expect(errorDialog.getByRole("button", { name: /已复制/ })).toBeVisible();
+    const report = await page.evaluate(() => navigator.clipboard.readText());
+    expect(report).toContain("错误码：PDF_POPUP_BLOCKED");
+    expect(report).toContain("标题：浏览器拦截了打印窗口");
+    expect(report).toContain("运行环境：浏览器");
+
+    const fallback = errorDialog.getByRole("button", { name: "在当前窗口打印" });
+    expect(
+      await fallback.evaluate((el) => el.classList.contains("export-feedback-btn-primary")),
+      "回退到当前窗口打印应是主操作",
+    ).toBe(true);
+    const retry = errorDialog.getByRole("button", { name: "重试" });
+    expect(await retry.evaluate((el) => el.classList.contains("export-feedback-btn-primary"))).toBe(false);
+
+    await fallback.click();
+    const printingDialog = page.locator('.export-feedback-dialog[data-phase="printing"]');
+    await expect(printingDialog).toBeVisible({ timeout: 20_000 });
+    await expect(printingDialog.locator(".export-feedback-title")).toHaveText("打印窗口已打开");
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () => (window as unknown as { __pdfProbe: { printCalls: number } }).__pdfProbe.printCalls,
+          ),
+        { timeout: 20_000 },
+      )
+      .toBe(1);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __pdfProbe: { openCalls: number } }).__pdfProbe.openCalls,
+      ),
+      "回退路径不得再次尝试 window.open",
+    ).toBe(1);
+
+    // 打印副本内容真实存在且本地图已内联解码
+    const rootInfo = await page.evaluate(() => {
+      const root = document.getElementById("inkling-print-root");
+      const locals = Array.from(root?.querySelectorAll("img") ?? []).filter((i) =>
+        (i.getAttribute("src") ?? "").startsWith("data:"),
+      );
+      return {
+        h1: root?.querySelector("h1")?.textContent ?? "",
+        locals: locals.map((i) => ({
+          src: (i.getAttribute("src") ?? "").slice(0, 24),
+          ok: i.complete && i.naturalWidth > 0,
+        })),
+        screenDisplay: root ? getComputedStyle(root).display : "",
+        chrome: [".cm-gutters", ".code-block-toolbar", ".mermaid-toolbar", "[contenteditable]"].map(
+          (sel) => root?.querySelectorAll(sel).length ?? -1,
+        ),
+      };
+    });
+    expect(rootInfo.h1).toContain("导出可移植性夹具");
+    expect(rootInfo.locals.length).toBeGreaterThanOrEqual(3);
+    expect(rootInfo.locals.every((i) => i.ok)).toBe(true);
+    expect(rootInfo.chrome).toEqual([0, 0, 0, 0]);
+    expect(rootInfo.screenDisplay, "屏幕态打印副本不可见").toBe("none");
+
+    await page.evaluate(() =>
+      (window as unknown as { __pdfProbe: { finishPrint: () => void } }).__pdfProbe.finishPrint(),
+    );
+    await expect(page.locator('.export-feedback-dialog[data-phase="done"]')).toBeVisible();
+    await expect(page.locator("#inkling-print-root")).toHaveCount(0);
+    await expect(page.locator("#inkling-print-style")).toHaveCount(0);
+    expect(alerts).toEqual([]);
+  });
+
+  test("P2c 桌面导出分支（isTauri 模拟 + 最小 Tauri IPC 桥）：不调用 window.open，当前 WebView 打印副本按打印媒体只显示正文（#495）", async ({
+    page,
+    context,
+  }) => {
+    const images = await makeRealImages(page);
+    await routeFixtureImages(context, images);
+    const alerts = collectAlerts(page);
+
+    await openMockWorkspace(page);
+    await openFile(page, "export-demo.md");
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () =>
+              Array.from(document.querySelectorAll<HTMLImageElement>(".ProseMirror img")).filter(
+                (i) => i.naturalWidth > 0,
+              ).length,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBeGreaterThanOrEqual(3);
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () => document.querySelectorAll(".ProseMirror .mermaid-render svg").length,
+          ),
+        { timeout: 15_000 },
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        isTauri?: boolean;
+        __pdfProbe: {
+          openCalls: number;
+          printCalls: number;
+          print: Record<string, unknown> | null;
+          phases: string[];
+          finishPrint: () => void;
+        };
+      };
+      // 桌面端真实编辑器里的本地图片是 asset 协议运行时地址：把三张本地图的
+      // src 改为同样形态，覆盖桌面端「asset 地址 → 解析本地路径 → 读字节内联」链路
+      const localAssets: Record<string, string> = {
+        绿色方块: "assets/green.png",
+        红色方块: "assets/red.jpg",
+        矢量图形: "assets/shape.svg",
+      };
+      for (const img of Array.from(document.querySelectorAll<HTMLImageElement>(".ProseMirror img"))) {
+        const rel = localAssets[img.getAttribute("alt") ?? ""];
+        if (rel) {
+          img.setAttribute(
+            "src",
+            `http://asset.localhost/${encodeURIComponent(`/mock-workspace/notes/${rel}`)}`,
+          );
+        }
+      }
+      w.isTauri = true;
+      // 桌面端模拟：导出管线在 isTauri 下会走 Tauri IPC 读本地图片（read_binary_file）
+      // 与解析相对路径（plugin:path|resolve）。用最小 IPC 桥承接，图片字节仍由
+      // routeFixtureImages 的真实 HTTP 响应供给，不是假数据。
+      (w as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+        invoke: async (cmd: string, args: Record<string, unknown>) => {
+          if (cmd === "plugin:path|resolve") {
+            const raw = ((args.paths as string[]) ?? []).join("/");
+            const stack: string[] = [];
+            for (const seg of raw.split("/")) {
+              if (!seg || seg === ".") continue;
+              if (seg === "..") stack.pop();
+              else stack.push(seg);
+            }
+            return `/${stack.join("/")}`;
+          }
+          if (cmd === "read_binary_file") {
+            const filePath = String(args.filePath ?? "");
+            const res = await fetch(filePath.startsWith("/") ? filePath : `/${filePath}`);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            let bin = "";
+            for (const b of bytes) bin += String.fromCharCode(b);
+            return btoa(bin);
+          }
+          throw new Error(`unexpected tauri command: ${cmd}`);
+        },
+      };
+      w.__pdfProbe = {
+        openCalls: 0,
+        printCalls: 0,
+        print: null,
+        phases: [],
+        finishPrint: () => window.dispatchEvent(new Event("afterprint")),
+      };
+      let lastPhase = "";
+      const observer = new MutationObserver(() => {
+        const dialog = document.querySelector(".export-feedback-dialog");
+        const phase = dialog?.getAttribute("data-phase") ?? "";
+        if (phase && phase !== lastPhase) {
+          lastPhase = phase;
+          w.__pdfProbe.phases.push(phase);
+        }
+      });
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["data-phase"],
+      });
+      window.open = ((..._args: unknown[]) => {
+        w.__pdfProbe.openCalls += 1;
+        return null;
+      }) as typeof window.open;
+      window.print = () => {
+        w.__pdfProbe.printCalls += 1;
+        const root = document.getElementById("inkling-print-root");
+        const style = document.getElementById("inkling-print-style");
+        w.__pdfProbe.print = {
+          rootConnected: Boolean(root?.isConnected),
+          inlineDisplay: root instanceof HTMLElement ? root.style.display : null,
+          styleMedia: style?.getAttribute("media") ?? null,
+          styleText: style?.textContent ?? "",
+          theme: root?.getAttribute("data-theme") ?? null,
+          spacing: root?.getAttribute("data-content-spacing") ?? null,
+          h1: root?.querySelector("h1")?.textContent ?? "",
+          codeLines: (root?.querySelector("pre.code-block-export code.language-typescript")?.textContent ?? "")
+            .split("\n")
+            .filter((line) => line.startsWith("const line")).length,
+          mermaid: Array.from(root?.querySelectorAll(".mermaid-render") ?? []).map(
+            (el) => Boolean(el.querySelector("svg") || el.querySelector(".mermaid-export-fallback")),
+          ),
+          chrome: [".cm-gutters", ".code-block-toolbar", ".mermaid-toolbar", "[contenteditable]"].map(
+            (sel) => root?.querySelectorAll(sel).length ?? -1,
+          ),
+          locals: Array.from(root?.querySelectorAll("img") ?? [])
+            .filter((i) => (i.getAttribute("src") ?? "").startsWith("data:"))
+            .map((i) => ({
+              src: (i.getAttribute("src") ?? "").slice(0, 24),
+              ok: i.complete && i.naturalWidth > 0,
+            })),
+          hasRuntimeUrl: ((root?.innerHTML ?? "").includes("asset://") ||
+            (root?.innerHTML ?? "").includes("asset.localhost")),
+        };
+      };
+    });
+
+    await openExportMenu(page);
+    await page.locator(".export-item", { hasText: "导出 PDF" }).click();
+
+    const printingDialog = page.locator('.export-feedback-dialog[data-phase="printing"]');
+    await expect(printingDialog).toBeVisible({ timeout: 20_000 });
+    await expect(printingDialog.locator(".export-feedback-title")).toHaveText("打印窗口已打开");
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            () => (window as unknown as { __pdfProbe: { printCalls: number } }).__pdfProbe.printCalls,
+          ),
+        { timeout: 20_000 },
+      )
+      .toBe(1);
+
+    const probe = await page.evaluate(
+      () =>
+        (window as unknown as {
+          __pdfProbe: {
+            openCalls: number;
+            print: Record<string, unknown> & {
+              locals: { src: string; ok: boolean }[];
+              hasRuntimeUrl: boolean;
+              chrome: number[];
+              mermaid: boolean[];
+              codeLines: number;
+              styleText: string;
+            };
+          };
+        }).__pdfProbe,
+    );
+    expect(probe.openCalls, "桌面端不得调用 window.open").toBe(0);
+    expect(probe.print, "桌面端必须真正触发 window.print").toBeTruthy();
+    expect(probe.print.rootConnected).toBe(true);
+    expect(probe.print.inlineDisplay, "屏幕态副本隐藏（真实打印由 @media print 显示）").toBe("none");
+    expect(probe.print.styleMedia).toBe("print");
+    expect(probe.print.styleText).toContain("body > :not(#inkling-print-root)");
+    expect(probe.print.styleText).toContain("overflow: visible");
+    expect(probe.print.h1).toContain("导出可移植性夹具");
+    expect(probe.print.codeLines, "长代码块源码完整").toBe(200);
+    expect(probe.print.mermaid).toHaveLength(2);
+    expect(probe.print.mermaid.every(Boolean), "两张 Mermaid 均非空").toBe(true);
+    expect(probe.print.chrome).toEqual([0, 0, 0, 0]);
+    expect(probe.print.locals.length, "三张 asset 本地图必须全部内联").toBeGreaterThanOrEqual(3);
+    expect(probe.print.locals.every((i) => i.ok), "本地图已内联解码就绪").toBe(true);
+    expect(probe.print.hasRuntimeUrl, "产物不得残留 asset 运行时地址").toBe(false);
+
+    // 打印媒体下：副本显示、应用本体隐藏（只打印正文）
+    await page.emulateMedia({ media: "print" });
+    const printMedia = await page.evaluate(() => {
+      const root = document.getElementById("inkling-print-root");
+      const app = document.getElementById("root");
+      return {
+        rootDisplay: root ? getComputedStyle(root).display : "",
+        appDisplay: app ? getComputedStyle(app).display : "",
+      };
+    });
+    expect(printMedia.rootDisplay).toBe("block");
+    expect(printMedia.appDisplay).toBe("none");
+    await page.emulateMedia({ media: "screen" });
+
+    await page.evaluate(() =>
+      (window as unknown as { __pdfProbe: { finishPrint: () => void } }).__pdfProbe.finishPrint(),
+    );
+    await expect(page.locator('.export-feedback-dialog[data-phase="done"]')).toBeVisible();
+    await expect(
+      page.locator('.export-feedback-dialog[data-phase="done"] .export-feedback-warnings'),
+      "本地图与图表全部成功时不显示降级告警",
+    ).toHaveCount(0);
+    await expect(page.locator("#inkling-print-root")).toHaveCount(0);
+    await expect(page.locator("#inkling-print-style")).toHaveCount(0);
+    // 完成后自动收起，不把弹窗留在编辑器上；焦点归还给「导出」触发按钮
+    await expect(page.locator(".export-feedback-dialog")).toHaveCount(0, { timeout: 8_000 });
+    expect(
+      await page.evaluate(() => document.activeElement?.getAttribute("title") ?? ""),
+      "弹窗关闭后焦点应回到导出按钮（不落到 body）",
+    ).toBe("导出");
+
+    const phases = await page.evaluate(
+      () => (window as unknown as { __pdfProbe: { phases: string[] } }).__pdfProbe.phases,
+    );
+    expect(phases[0]).toBe("preparing");
+    expect(phases).toContain("printing");
+    expect(phases).toContain("done");
+    expect(alerts, "PDF 流程以应用内弹窗反馈，不弹原生 alert").toEqual([]);
   });
 
   test("P3 复制为富文本：粘进独立 contenteditable 容器后无控件、内容完整、图片不丢", async ({

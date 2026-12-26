@@ -400,3 +400,13 @@ export function IconRotateCcw(props: IconProps) {
 export function IconDot(props: IconProps) {
   return <GlyphIcon glyph="dot" {...props} />;
 }
+
+/** 勾选（完成 / 步骤已通过，#495） */
+export function IconCheck(props: IconProps) {
+  return <GlyphIcon glyph="check" {...props} />;
+}
+
+/** 复制（复制诊断信息，#495） */
+export function IconCopy(props: IconProps) {
+  return <GlyphIcon glyph="copy" {...props} />;
+}
