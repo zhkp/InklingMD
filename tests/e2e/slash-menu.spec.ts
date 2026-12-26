@@ -6,12 +6,17 @@ import { openMockWorkspace, openFile, MOD } from "./helpers";
 
 // 在编辑器空段落行首输入 /，等浮层出现。
 // 新建空草稿后直接输入，避免 Control+End 在列表/代码块等节点内定位不稳导致 / 被吞掉。
-async function triggerSlash(page: Page) {
+async function triggerSlash(page: Page, before = "") {
   // 新建未命名草稿：空文档仅含一个空段落，/ 必然落在 paragraph 内触发插件
   await page.keyboard.press(`${MOD}+n`);
   await expect(page.locator(".ProseMirror")).toBeVisible({ timeout: 5_000 });
   await expect(page.locator(".ProseMirror p")).toBeVisible({ timeout: 5_000 });
   await page.locator(".ProseMirror p").first().click();
+  if (before) {
+    await page.keyboard.type(before);
+    await page.keyboard.press("Enter");
+    if (before.startsWith("- ")) await page.keyboard.press("Enter");
+  }
   await page.keyboard.type("/");
   await expect(page.locator(".slash-popup")).toBeVisible({ timeout: 5_000 });
 }
@@ -75,6 +80,21 @@ test.describe("斜杠菜单", () => {
     // 编辑器出现 table（2 列 × 2 行：1 表头 + 1 正文）
     await expect(page.locator(".ProseMirror table").last()).toBeVisible({ timeout: 5_000 });
   });
+
+  for (const { before, previous, query, result } of [
+    { before: "before", previous: "p", query: "代码", result: ".code-block" },
+    { before: "- before", previous: "ul", query: "h1", result: "h1" },
+    { before: "# before", previous: "h1", query: "mermaid", result: ".mermaid-block" },
+  ]) {
+    test(`S8 /${query} 在已有块后插入且保留前一块`, async ({ page }) => {
+      await triggerSlash(page, before);
+      await page.keyboard.type(query);
+      await page.keyboard.press("Enter");
+      const editor = page.locator(".ProseMirror");
+      await expect(editor.locator(`:scope > ${result}`).last()).toBeVisible();
+      await expect(editor.locator(`:scope > ${previous}`).first()).toHaveText("before");
+    });
+  }
 
   test("S7 /代码 插入代码块", async ({ page }) => {
     await triggerSlash(page);

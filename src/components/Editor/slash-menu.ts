@@ -13,7 +13,7 @@ import { createSvgIcon } from "../icon-dom";
 /** 插件状态 */
 export interface SlashState {
   active: boolean;
-  /** `/` 字符所在位置 */
+  /** 段落节点前的位置；段落内容（含 `/`）从 anchorPos + 1 开始。 */
   anchorPos: number;
   /** `/` 之后的过滤词 */
   query: string;
@@ -123,6 +123,10 @@ export function buildCommands(view: EditorView): SlashCommand[] {
     }
   };
 
+  // 只删除段落内的 /query，保留节点给 setNodeMarkup 转换。
+  const clearSlashQuery = (v: EditorView, anchor: number) =>
+    v.state.tr.deleteRange(anchor + 1, v.state.selection.from);
+
   // 标题 1-3
   for (let level = 1; level <= 3; level++) {
     const lv = level;
@@ -133,10 +137,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       run: (v, anchor) => {
         const headingType = schema.nodes.heading;
         if (!headingType) return;
-        const sel = v.state.selection;
-        const tr = v.state.tr.deleteRange(anchor, sel.from);
-        // anchor 即段落节点位置（$head.start()-1），直接用它；
-        // 不能用 $pos.before()，文档第一个节点时会抛 "there is no position before the top-level node"
+        const tr = clearSlashQuery(v, anchor);
         tr.setNodeMarkup(anchor, headingType, { level: lv });
         v.dispatch(tr);
         v.focus();
@@ -202,7 +203,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "code codeblock 代码",
       icon: "code",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const tr = clearSlashQuery(v, anchor);
         tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "text" });
         v.dispatch(tr);
         v.focus();
@@ -344,7 +345,7 @@ export function buildCommands(view: EditorView): SlashCommand[] {
       keywords: "mermaid diagram 图表 流程图",
       icon: "workflow",
       run: (v, anchor) => {
-        const tr = v.state.tr.deleteRange(anchor, v.state.selection.from);
+        const tr = clearSlashQuery(v, anchor);
         tr.setNodeMarkup(anchor, schema.nodes.code_block, { language: "mermaid" });
         v.dispatch(tr);
         v.focus();
