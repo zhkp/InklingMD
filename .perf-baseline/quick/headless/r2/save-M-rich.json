@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "ci-ubuntu",
   "profile": "quick",
   "mode": "headless",
@@ -15,29 +16,15 @@
   },
   "metrics": {
     "saveMs": {
-      "median": 97.85,
-      "p95": 98.7,
-      "max": 98.7,
+      "median": 77.6,
+      "p95": 79.6,
+      "max": 79.6,
       "n": 2,
       "history": [
-        100.05,
-        64.8,
-        94.95,
-        76.95,
-        100.05,
-        97.4,
-        100.8,
-        97.85
+        77.6
       ],
       "historyP95": [
-        105.3,
-        66,
-        99,
-        79.1,
-        113.2,
-        104.3,
-        104.8,
-        98.7
+        79.6
       ]
     },
     "longTaskCount": {
@@ -47,13 +34,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -64,13 +44,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -81,13 +54,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -98,64 +64,50 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45.3,
+      "median": 42.05,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        32.15,
-        49.8,
-        40.3,
-        45.2,
-        46.05,
-        45.15,
-        45.3
+        42.05
       ]
     },
     "probeLayoutMs": {
-      "median": 12.85,
+      "median": 13.25,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        7.95,
-        13.7,
-        12.25,
-        13.05,
-        14.1,
-        13.05,
-        12.85
+        13.25
       ]
     },
     "probeCpuMs": {
-      "median": 32.45,
+      "median": 28.8,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        24.2,
-        36.1,
-        28.05,
-        32.15,
-        31.95,
-        32.1,
-        32.45
+        28.8
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
       ]
     }
   },
-  "updatedAt": "2026-10-21T16:12:32.563Z"
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-26T17:34:22.594Z"
 }

@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "ci-ubuntu",
   "profile": "quick",
   "mode": "headless",
@@ -15,89 +16,47 @@
   },
   "metrics": {
     "inputPaintMs": {
-      "median": 38.7,
-      "p95": 46.5,
-      "max": 62.8,
+      "median": 31.3,
+      "p95": 37.9,
+      "max": 47.7,
       "n": 120,
       "history": [
-        47.1,
-        25.25,
-        35.25,
-        30.3,
-        40.6,
-        42.7,
-        42.95,
-        38.7
+        31.3
       ],
       "historyP95": [
-        58.9,
-        35,
-        44.1,
-        37.4,
-        50.3,
-        53.9,
-        53.8,
-        46.5
+        37.9
       ]
     },
     "inputSyncMs": {
-      "median": 9.6,
-      "p95": 11.3,
-      "max": 13.2,
+      "median": 6.1,
+      "p95": 7.2,
+      "max": 10.6,
       "n": 120,
       "history": [
-        12.7,
-        6.65,
-        8.3,
-        7.4,
-        10.2,
-        10.8,
-        11.2,
-        9.6
+        6.1
       ],
       "historyP95": [
-        14,
-        9.2,
-        10.5,
-        8.5,
-        12.3,
-        12.5,
-        13,
-        11.3
+        7.2
       ]
     },
     "longTaskCount": {
-      "median": 1.5,
+      "median": 0,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        4.5,
-        0,
-        1,
-        1,
-        2,
-        3,
-        4,
-        1.5
+        0
       ]
     },
     "longTaskMs": {
-      "median": 94,
+      "median": 0,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        255.5,
-        0,
-        59.5,
-        51,
-        112,
-        175.5,
-        211,
-        94
+        0
       ]
     },
     "cls": {
@@ -107,13 +66,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -124,64 +76,128 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
     "probeMs": {
-      "median": 44.4,
+      "median": 39.55,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        32.15,
-        49.45,
-        39.8,
-        44.6,
-        45.9,
-        45.2,
-        44.4
+        39.55
       ]
     },
     "probeLayoutMs": {
-      "median": 12.4,
+      "median": 10.45,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        8.1,
-        13.45,
-        11.55,
-        12,
-        13.8,
-        12.85,
-        12.4
+        10.45
       ]
     },
     "probeCpuMs": {
-      "median": 32,
+      "median": 29.1,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        24.05,
-        36,
-        28.25,
-        32.6,
-        32.1,
-        32.35,
-        32
+        29.1
+      ]
+    },
+    "statsMs": {
+      "median": 2.05,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        2.05
+      ]
+    },
+    "statsMaxMs": {
+      "median": 2.05,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        2.05
+      ]
+    },
+    "statsCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "statsSettleMs": {
+      "median": 302.35,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        302.35
+      ]
+    },
+    "statsSettleMaxMs": {
+      "median": 302.35,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        302.35
+      ]
+    },
+    "statsSettleCount": {
+      "median": 1,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "observedRounds": 2,
+      "expectedRounds": 2,
+      "partial": false,
+      "history": [
+        1
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
       ]
     }
   },
-  "updatedAt": "2026-10-21T16:12:32.558Z"
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-26T17:34:22.588Z"
 }

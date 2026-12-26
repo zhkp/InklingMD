@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "ci-ubuntu",
   "profile": "quick",
   "mode": "headless",
@@ -15,29 +16,15 @@
   },
   "metrics": {
     "frameMs": {
-      "median": 16.6,
-      "p95": 17.3,
-      "max": 22,
+      "median": 16.7,
+      "p95": 17.5,
+      "max": 46.8,
       "n": 240,
       "history": [
-        16.7,
-        16.6,
-        16.6,
-        16.7,
-        16.6,
-        16.7,
-        16.7,
-        16.6
+        16.7
       ],
       "historyP95": [
-        17.2,
-        17.7,
-        17.3,
-        17,
-        17.2,
-        17.2,
-        17.1,
-        17.3
+        17.5
       ]
     },
     "longTaskCount": {
@@ -47,13 +34,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -64,13 +44,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -81,48 +54,27 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
     "jankCount": {
-      "median": 0,
+      "median": 3,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        3
       ]
     },
     "jankRatePct": {
-      "median": 0,
+      "median": 2.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
+        2.5
       ]
     },
     "cls": {
@@ -132,13 +84,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -149,64 +94,50 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
     "probeMs": {
-      "median": 44.25,
+      "median": 38.55,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        31.35,
-        49.7,
-        38,
-        44.35,
-        44.45,
-        44.6,
-        44.25
+        38.55
       ]
     },
     "probeLayoutMs": {
-      "median": 11.9,
+      "median": 9.75,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        7.35,
-        13.05,
-        9.8,
-        12.25,
-        12,
-        12.1,
-        11.9
+        9.75
       ]
     },
     "probeCpuMs": {
-      "median": 32.35,
+      "median": 28.8,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        24,
-        36.65,
-        28.2,
-        32.1,
-        32.45,
-        32.5,
-        32.35
+        28.8
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
       ]
     }
   },
-  "updatedAt": "2026-10-21T16:12:32.567Z"
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-26T17:34:22.598Z"
 }

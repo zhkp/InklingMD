@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "historyEpoch": "chunk250",
   "env": "ci-ubuntu",
   "profile": "quick",
   "mode": "headless",
@@ -17,26 +18,12 @@
     "frameMs": {
       "median": 16.7,
       "p95": 16.8,
-      "max": 17.4,
+      "max": 17.1,
       "n": 240,
       "history": [
-        16.7,
-        16.7,
-        16.7,
-        16.7,
-        16.7,
-        16.7,
-        16.7,
         16.7
       ],
       "historyP95": [
-        16.8,
-        16.8,
-        16.8,
-        16.8,
-        16.9,
-        16.8,
-        16.8,
         16.8
       ]
     },
@@ -47,13 +34,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -64,13 +44,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -81,13 +54,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -98,13 +64,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -115,13 +74,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -132,13 +84,6 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
@@ -149,64 +94,50 @@
       "n": null,
       "scalar": true,
       "history": [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ]
     },
     "probeMs": {
-      "median": 43.9,
+      "median": 38.9,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        31.3,
-        48.7,
-        37.9,
-        43.25,
-        43.7,
-        43.65,
-        43.9
+        38.9
       ]
     },
     "probeLayoutMs": {
-      "median": 11.6,
+      "median": 10.25,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        7.35,
-        12.3,
-        9.5,
-        11.3,
-        11.35,
-        11.7,
-        11.6
+        10.25
       ]
     },
     "probeCpuMs": {
-      "median": 32.3,
+      "median": 28.65,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        23.95,
-        36.4,
-        28.4,
-        31.95,
-        32.35,
-        31.95,
-        32.3
+        28.65
+      ]
+    },
+    "longTaskMaxMs": {
+      "median": 0,
+      "p95": null,
+      "max": null,
+      "n": null,
+      "scalar": true,
+      "history": [
+        0
       ]
     }
   },
-  "updatedAt": "2026-10-21T16:12:32.566Z"
+  "formulaCoverage": null,
+  "updatedAt": "2026-12-26T17:34:22.597Z"
 }
