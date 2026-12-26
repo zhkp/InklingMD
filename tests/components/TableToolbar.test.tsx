@@ -17,6 +17,10 @@ import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
 import { TableToolbar } from "../../src/components/Editor/TableToolbar";
 import {
+  exitListIfNeeded,
+  isFirstBlockInListItem,
+} from "../../src/components/Editor/block-commands";
+import {
   hasActiveHydration,
   startDocHydration,
 } from "../../src/components/Editor/tab-editor-cache";
@@ -30,11 +34,14 @@ vi.mock("../../src/components/Editor/block-commands", () => ({
   turnIntoCodeBlock: vi.fn(),
   insertHr: vi.fn(),
   insertMathBlock: vi.fn(),
+  insertInlineMath: vi.fn(),
   turnIntoMermaid: vi.fn(),
   insertCallout: vi.fn(),
   insertToc: vi.fn(),
   insertFrontmatter: vi.fn(),
   deleteCurrentBlock: vi.fn(),
+  exitListIfNeeded: vi.fn(),
+  isFirstBlockInListItem: vi.fn(() => false),
 }));
 
 // mock @milkdown/kit/preset/gfm 的命令 key（避免引入实际 Milkdown runtime）
@@ -139,6 +146,23 @@ describe("TableToolbar", () => {
     expect(picker).toHaveAttribute("data-titlebar-overlay", "");
     fireEvent.mouseDown(document.body);
     expect(document.querySelector(".table-picker")).toBeNull();
+  });
+
+  it("插入表格仅在列表项首段退出列表（第二段起原地插入）", () => {
+    vi.mocked(isFirstBlockInListItem)
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    const { editor, commandsCalls } = makeFakeEditor();
+    render(<TableToolbar getEditor={() => editor as any} inTable={true} />);
+    const pick = () => {
+      fireEvent.click(screen.getByTitle("插入表格"));
+      fireEvent.click(document.querySelector(".picker-cell")!);
+    };
+    pick();
+    expect(exitListIfNeeded).toHaveBeenCalledTimes(1);
+    pick();
+    expect(exitListIfNeeded).toHaveBeenCalledTimes(1);
+    expect(commandsCalls).toEqual(["insertTable", "insertTable"]);
   });
 
   it("点击「删列」按钮调用 deleteColumn（基于光标位置，无需先选列）", () => {

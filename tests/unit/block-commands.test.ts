@@ -9,7 +9,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState, NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
+import { EditorState, NodeSelection, TextSelection, AllSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
 import {
   insertMathBlock,
@@ -21,6 +21,7 @@ import {
   wrapBlockquote,
   turnIntoCodeBlock,
   turnIntoHeading,
+  turnIntoMermaid,
   exitListIfNeeded,
 } from "../../src/components/Editor/block-commands";
 
@@ -28,10 +29,10 @@ import {
 function makeSchema() {
   return new Schema({
     nodes: {
-      doc: { content: "(paragraph | heading | math_display | math_inline_seq | hr | blockquote | bullet_list | ordered_list | code_block | frontmatter | toc)*" },
+      doc: { content: "(paragraph | heading | math_display | math_inline_seq | hr | blockquote | bullet_list | ordered_list | code_block | frontmatter | toc | table)*" },
       paragraph: {
         group: "block",
-        content: "(text | math_inline)*",
+        content: "inline*",
         toDOM: () => ["p", 0],
         parseDOM: [{ tag: "p" }],
       },
@@ -44,6 +45,25 @@ function makeSchema() {
         toDOM: () => ["span", 0],
         parseDOM: [{ tag: "span" }],
       },
+      hardbreak: {
+        group: "inline",
+        inline: true,
+        selectable: false,
+        attrs: { isInline: { default: false } },
+        toDOM: () => ["br"],
+      },
+      image: {
+        group: "inline",
+        inline: true,
+        atom: true,
+        marks: "",
+        attrs: {
+          src: { default: "" },
+          alt: { default: "" },
+          title: { default: "" },
+        },
+        toDOM: () => ["img"],
+      },
       // 仅用于让 doc.content 接受 math_inline 顶层块（实际不会出现，占位）
       math_inline_seq: {
         group: "block",
@@ -53,7 +73,7 @@ function makeSchema() {
       },
       heading: {
         group: "block",
-        content: "text*",
+        content: "inline*",
         attrs: { level: { default: 1 } },
         toDOM: () => ["h1", 0],
         parseDOM: [{ tag: "h1" }],
@@ -72,7 +92,7 @@ function makeSchema() {
       },
       blockquote: {
         group: "block",
-        content: "paragraph+",
+        content: "block+",
         toDOM: () => ["blockquote", 0],
         parseDOM: [{ tag: "blockquote" }],
       },
@@ -89,7 +109,7 @@ function makeSchema() {
         parseDOM: [{ tag: "ol" }],
       },
       list_item: {
-        content: "paragraph",
+        content: "paragraph block*",
         toDOM: () => ["li", 0],
         parseDOM: [{ tag: "li" }],
       },
@@ -97,6 +117,7 @@ function makeSchema() {
         group: "block",
         content: "text*",
         code: true,
+        marks: "",
         attrs: { language: { default: "text" } },
         toDOM: () => ["pre", ["code", 0]],
         parseDOM: [{ tag: "pre" }],
@@ -114,6 +135,38 @@ function makeSchema() {
         attrs: {},
         toDOM: () => ["div", { "data-toc": "" }],
         parseDOM: [{ tag: "div" }],
+      },
+      table: {
+        group: "block",
+        content: "table_header_row table_row+",
+        toDOM: () => ["table", ["tbody", 0]],
+        parseDOM: [{ tag: "table" }],
+      },
+      table_header_row: {
+        content: "(table_header)*",
+        toDOM: () => ["tr", 0],
+        parseDOM: [{ tag: "tr" }],
+      },
+      table_header: {
+        content: "paragraph",
+        toDOM: () => ["th", 0],
+        parseDOM: [{ tag: "th" }],
+      },
+      table_row: {
+        content: "(table_cell)*",
+        toDOM: () => ["tr", 0],
+        parseDOM: [{ tag: "tr" }],
+      },
+      table_cell: {
+        content: "paragraph",
+        toDOM: () => ["td", 0],
+        parseDOM: [{ tag: "td" }],
+      },
+    },
+    marks: {
+      strong: {
+        toDOM: () => ["strong", 0],
+        parseDOM: [{ tag: "strong" }],
       },
     },
   });
@@ -598,4 +651,418 @@ describe("exitListIfNeeded / 列表内转换块类型（v1.2.8）", () => {
     view.destroy();
   });
 });
+
+describe("turnIntoCodeBlock / turnIntoMermaid 内容合法性兜底（PR #494 评审）", () => {
+  const commands = [
+    { name: "代码块", language: "text", run: turnIntoCodeBlock },
+    { name: "Mermaid 图表", language: "mermaid", run: turnIntoMermaid },
+  ];
+
+  function makeInvalidParagraphs() {
+    const schema = makeSchema();
+    const strong = schema.marks.strong.create();
+    return {
+      schema,
+      cases: [
+        {
+          name: "strong mark",
+          node: schema.nodes.paragraph.create(null, [schema.text("粗体", [strong])]),
+        },
+        {
+          name: "hardbreak",
+          node: schema.nodes.paragraph.create(null, [
+            schema.text("第一行"),
+            schema.nodes.hardbreak.create(),
+            schema.text("第二行"),
+          ]),
+        },
+        {
+          name: "math_inline atom",
+          node: schema.nodes.paragraph.create(null, [
+            schema.text("前"),
+            schema.nodes.math_inline.create(),
+            schema.text("后"),
+          ]),
+        },
+        {
+          name: "image atom",
+          node: schema.nodes.paragraph.create(null, [
+            schema.text("图前"),
+            schema.nodes.image.create({ src: "x.png", alt: "x" }),
+            schema.text("图后"),
+          ]),
+        },
+      ],
+    };
+  }
+
+  for (const cmd of commands) {
+    for (const kind of ["strong mark", "hardbreak", "math_inline atom", "image atom"]) {
+      it(`${cmd.name} 遇到${kind}段落不抛错，保留原段落并在其后插入空代码块`, () => {
+        const { schema, cases } = makeInvalidParagraphs();
+        const target = cases.find((c) => c.name === kind)!.node;
+        const prev = schema.nodes.paragraph.create(null, [schema.text("hello")]);
+        // 第二段内容起点：前一段 nodeSize 之后
+        const from = prev.nodeSize + 1;
+        const { view } = makeView(schema, [prev, target], { from });
+
+        expect(() => cmd.run(view)).not.toThrow();
+
+        const doc = view.state.doc;
+        expect(doc.childCount).toBe(3);
+        expect(doc.child(0).textContent).toBe("hello");
+        // 原段落完整保留（含 marks / hardbreak / 行内 atom）
+        expect(doc.child(1).eq(target)).toBe(true);
+        expect(doc.child(2).type.name).toBe("code_block");
+        expect(doc.child(2).attrs.language).toBe(cmd.language);
+        expect(doc.child(2).textContent).toBe("");
+        view.destroy();
+      });
+    }
+
+    it(`${cmd.name} 对纯文本段落仍原地转换为代码块并保留文本`, () => {
+      const schema = makeSchema();
+      const prev = schema.nodes.paragraph.create(null, [schema.text("hello")]);
+      const target = schema.nodes.paragraph.create(null, [schema.text("/plain")]);
+      const { view } = makeView(schema, [prev, target], { from: prev.nodeSize + 1 });
+
+      expect(() => cmd.run(view)).not.toThrow();
+
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(2);
+      expect(doc.child(0).eq(prev)).toBe(true);
+      expect(doc.child(1).type.name).toBe("code_block");
+      expect(doc.child(1).attrs.language).toBe(cmd.language);
+      expect(doc.child(1).textContent).toBe("/plain");
+      view.destroy();
+    });
+
+    it(`${cmd.name} 在 AllSelection 下安全 no-op 不抛错`, () => {
+      const schema = makeSchema();
+      const para = schema.nodes.paragraph.create(null, [schema.text("hello")]);
+      const { view } = makeView(schema, [para], { from: 2 });
+      view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+      const before = view.state.doc;
+      expect(() => cmd.run(view)).not.toThrow();
+      expect(view.state.doc.eq(before)).toBe(true);
+      view.destroy();
+    });
+
+    it(`${cmd.name} 选中顶层 atom 节点时安全 no-op 不抛错`, () => {
+      const schema = makeSchema();
+      const doc = schema.nodes.doc.create(null, [schema.nodes.hr.create()]);
+      const view = new EditorView(document.createElement("div"), {
+        state: EditorState.create({ doc, selection: NodeSelection.create(doc, 0) }),
+      });
+      expect(() => cmd.run(view)).not.toThrow();
+      expect(view.state.doc.eq(doc)).toBe(true);
+      view.destroy();
+    });
+
+    for (const kind of ["纯文本", "strong mark"]) {
+      it(`${cmd.name} 在表格单元格（${kind}）内保持原段落且不崩溃`, () => {
+        const schema = makeSchema();
+        const strong = schema.marks.strong.create();
+        const cellPara =
+          kind === "纯文本"
+            ? schema.nodes.paragraph.create(null, [schema.text("cell")])
+            : schema.nodes.paragraph.create(null, [schema.text("cell", [strong])]);
+        const { doc, table, cursor } = makeTableDoc(schema, cellPara);
+        const { view } = makeView(schema, [table], { from: cursor });
+
+        expect(() => cmd.run(view)).not.toThrow();
+        expect(view.state.doc.eq(doc)).toBe(true);
+        view.destroy();
+      });
+    }
+  }
+
+  it("表格单元格内点标题按钮安全 no-op 不抛错", () => {
+    const schema = makeSchema();
+    const cellPara = schema.nodes.paragraph.create(null, [schema.text("cell")]);
+    const { doc, table, cursor } = makeTableDoc(schema, cellPara);
+    const { view } = makeView(schema, [table], { from: cursor });
+
+    expect(() => turnIntoHeading(view, 1)).not.toThrow();
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+
+  it("列表项第二段原地转换，不再退出列表或生成多余空块", () => {
+    const schema = makeSchema();
+    const first = schema.nodes.paragraph.create(null, [schema.text("first")]);
+    const second = schema.nodes.paragraph.create(null, [schema.text("second")]);
+    const ul = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [first, second]),
+    ]);
+    const cases = [
+      {
+        name: "代码块",
+        run: turnIntoCodeBlock,
+        assert: (node: any) => {
+          expect(node.type.name).toBe("code_block");
+          expect(node.attrs.language).toBe("text");
+        },
+      },
+      {
+        name: "Mermaid",
+        run: turnIntoMermaid,
+        assert: (node: any) => {
+          expect(node.type.name).toBe("code_block");
+          expect(node.attrs.language).toBe("mermaid");
+        },
+      },
+      {
+        name: "标题 2",
+        run: (view: EditorView) => turnIntoHeading(view, 2),
+        assert: (node: any) => {
+          expect(node.type.name).toBe("heading");
+          expect(node.attrs.level).toBe(2);
+        },
+      },
+    ];
+    for (const c of cases) {
+      // 第二段在 bullet_list(1) + list_item(1) + first.nodeSize 之后的段落内容起点
+      const cursor = 2 + first.nodeSize + 1;
+      const { view } = makeView(schema, [ul], { from: cursor });
+      expect(() => c.run(view)).not.toThrow();
+
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(1);
+      const li = doc.child(0).firstChild!;
+      expect(li.childCount).toBe(2);
+      expect(li.child(0).eq(first)).toBe(true);
+      c.assert(li.child(1));
+      expect(li.child(1).textContent).toBe("second");
+      view.destroy();
+    }
+  });
+
+  it("blockquote 内段落原地转换，不退出到外层", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("quote")]);
+    const bq = schema.nodes.blockquote.create(null, [para]);
+    // blockquote 位置 0，内容起点 1，段落在 pos 1，内容起点 2
+    const { view } = makeView(schema, [bq], { from: 2 });
+    expect(() => turnIntoCodeBlock(view)).not.toThrow();
+
+    const doc = view.state.doc;
+    expect(doc.childCount).toBe(1);
+    expect(doc.child(0).type.name).toBe("blockquote");
+    const inside = doc.child(0).firstChild!;
+    expect(inside.type.name).toBe("code_block");
+    expect(inside.attrs.language).toBe("text");
+    expect(inside.textContent).toBe("quote");
+    view.destroy();
+  });
+
+  it("容器内 NodeSelection 选中 atom 节点时工具栏转换安全 no-op", () => {
+    const schema = makeSchema();
+    const bq = schema.nodes.blockquote.create(null, [
+      schema.nodes.math_display.create({ value: "x^2" }),
+    ]);
+    const doc = schema.nodes.doc.create(null, [bq]);
+    const actions = [
+      turnIntoCodeBlock,
+      turnIntoMermaid,
+      (view: EditorView) => turnIntoHeading(view, 1),
+    ];
+    for (const run of actions) {
+      const view = new EditorView(document.createElement("div"), {
+        state: EditorState.create({ doc, selection: NodeSelection.create(doc, 1) }),
+      });
+      expect(() => run(view)).not.toThrow();
+      expect(view.state.doc.eq(doc)).toBe(true);
+      view.destroy();
+    }
+  });
+
+  it("跨列表项两段的选区以 $from 首段为准退出列表，不把目标块塞进两段之间", () => {
+    const schema = makeSchema();
+    const first = schema.nodes.paragraph.create(null, [schema.text("first")]);
+    const second = schema.nodes.paragraph.create(null, [schema.text("second")]);
+    const ul = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [first, second]),
+    ]);
+    // ul(0) > li(1) > p1(2) text(3..8); p2(9) text(10..16)，选区从首段跨到第二段
+    const cases = [
+      {
+        run: turnIntoCodeBlock,
+        assert: (node: any) => {
+          expect(node.type.name).toBe("code_block");
+          expect(node.attrs.language).toBe("text");
+        },
+      },
+      {
+        run: turnIntoMermaid,
+        assert: (node: any) => {
+          expect(node.type.name).toBe("code_block");
+          expect(node.attrs.language).toBe("mermaid");
+        },
+      },
+      {
+        run: (view: EditorView) => turnIntoHeading(view, 2),
+        assert: (node: any) => {
+          expect(node.type.name).toBe("heading");
+          expect(node.attrs.level).toBe(2);
+        },
+      },
+    ];
+    for (const c of cases) {
+      const { view } = makeView(schema, [ul], { from: 4, to: 12 });
+      expect(() => c.run(view)).not.toThrow();
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(2);
+      expect(doc.child(0).eq(ul)).toBe(true);
+      c.assert(doc.child(1));
+      expect(doc.child(1).textContent).toBe("");
+      view.destroy();
+    }
+  });
+
+  it("跨代码块与段落的选区仍可整体 wrap 为引用块（不因起点在代码块内被误拦截）", () => {
+    const schema = makeSchema();
+    const cb = schema.nodes.code_block.create(null, [schema.text("code")]);
+    const para = schema.nodes.paragraph.create(null, [schema.text("a")]);
+    // code_block(0) text(1..5); paragraph(6) text(7..8)
+    for (const [from, to] of [
+      [2, 8],
+      [8, 2],
+    ]) {
+      const { view } = makeView(schema, [cb, para], { from, to });
+      expect(() => wrapBlockquote(view)).not.toThrow();
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(1);
+      expect(doc.child(0).type.name).toBe("blockquote");
+      expect(doc.child(0).childCount).toBe(2);
+      expect(doc.child(0).child(0).type.name).toBe("code_block");
+      expect(doc.child(0).child(0).textContent).toBe("code");
+      expect(doc.child(0).child(1).type.name).toBe("paragraph");
+      expect(doc.child(0).child(1).textContent).toBe("a");
+      view.destroy();
+    }
+  });
+
+  it("从列表首段跨到列表外段落时，不因拖选方向改变结果，退出列表后落到列表后", () => {
+    const schema = makeSchema();
+    const item = schema.nodes.paragraph.create(null, [schema.text("item")]);
+    const ul = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [item]),
+    ]);
+    const after = schema.nodes.paragraph.create(null, [schema.text("after")]);
+    // ul(0..10) 内 item 文本 3..7；after 段落(10) 文本 11..16
+    const actions = [
+      {
+        run: turnIntoCodeBlock,
+        assert: (node: any) => {
+          expect(node.type.name).toBe("code_block");
+          expect(node.attrs.language).toBe("text");
+        },
+      },
+      {
+        run: (view: EditorView) => turnIntoHeading(view, 2),
+        assert: (node: any) => {
+          expect(node.type.name).toBe("heading");
+          expect(node.attrs.level).toBe(2);
+        },
+      },
+    ];
+    for (const [from, to] of [
+      [4, 12],
+      [12, 4],
+    ]) {
+      for (const action of actions) {
+        const { view } = makeView(schema, [ul, after], { from, to });
+        expect(() => action.run(view)).not.toThrow();
+        const doc = view.state.doc;
+        expect(doc.childCount).toBe(3);
+        expect(doc.child(0).eq(ul)).toBe(true);
+        action.assert(doc.child(1));
+        expect(doc.child(1).textContent).toBe("");
+        expect(doc.child(2).eq(after)).toBe(true);
+        view.destroy();
+      }
+    }
+  });
+
+  it("跨两个独立列表的选区始终按起点所在列表退出并落块", () => {
+    const schema = makeSchema();
+    const p1 = schema.nodes.paragraph.create(null, [schema.text("one")]);
+    const p2 = schema.nodes.paragraph.create(null, [schema.text("two")]);
+    const ul1 = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [p1]),
+    ]);
+    const ul2 = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [p2]),
+    ]);
+    // ul1 占 0..9（"one" 3..6），ul2 占 9..18（"two" 12..15）
+    for (const [from, to] of [
+      [4, 13],
+      [13, 4],
+    ]) {
+      const { view } = makeView(schema, [ul1, ul2], { from, to });
+      expect(() => turnIntoCodeBlock(view)).not.toThrow();
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(3);
+      expect(doc.child(0).eq(ul1)).toBe(true);
+      expect(doc.child(1).type.name).toBe("code_block");
+      expect(doc.child(1).attrs.language).toBe("text");
+      expect(doc.child(1).textContent).toBe("");
+      expect(doc.child(2).eq(ul2)).toBe(true);
+      view.destroy();
+    }
+  });
+
+  it("跨段落与代码块的选区 wrap 列表按 schema 校验：首节点为段落时合法，反之为代码块时静默忽略", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("a")]);
+    const cb = schema.nodes.code_block.create(null, [schema.text("code")]);
+
+    // 段落(0..3) 在前、代码块(3..9) 在后：选区 1..6 合法包成 ul>li(p, code_block)
+    {
+      const { view } = makeView(schema, [para, cb], { from: 1, to: 6 });
+      expect(() => wrapBulletList(view)).not.toThrow();
+      const doc = view.state.doc;
+      expect(doc.childCount).toBe(1);
+      expect(doc.child(0).type.name).toBe("bullet_list");
+      const li = doc.child(0).firstChild!;
+      expect(li.type.name).toBe("list_item");
+      expect(li.childCount).toBe(2);
+      expect(li.child(0).eq(para)).toBe(true);
+      expect(li.child(1).eq(cb)).toBe(true);
+      view.destroy();
+    }
+
+    // 代码块(0..6) 在前、段落(6..9) 在后：list_item 首节点不能是 code_block，抛错被 catch，文档不变
+    const before = schema.nodes.doc.create(null, [cb, para]);
+    {
+      const { view } = makeView(schema, [cb, para], { from: 2, to: 8 });
+      expect(() => wrapBulletList(view)).not.toThrow();
+      expect(view.state.doc.eq(before)).toBe(true);
+      view.destroy();
+    }
+  });
+});
+
+function makeTableDoc(schema: Schema, cellPara: any) {
+  const table = schema.nodes.table.create(null, [
+    schema.nodes.table_header_row.create(null, [
+      schema.nodes.table_header.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("表头")]),
+      ]),
+    ]),
+    schema.nodes.table_row.create(null, [schema.nodes.table_cell.create(null, [cellPara])]),
+  ]);
+  const doc = schema.nodes.doc.create(null, [table]);
+  let cursor = -1;
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === "cell") {
+      cursor = pos;
+      return false;
+    }
+    return true;
+  });
+  if (cursor < 0) throw new Error("table cell text not found");
+  return { doc, table, cursor };
+}
 

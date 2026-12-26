@@ -6,8 +6,9 @@
 // - frontmatter：插在文档首部
 
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { Node } from "@milkdown/kit/prose/model";
+import type { Node, NodeType } from "@milkdown/kit/prose/model";
 import { TextSelection, NodeSelection } from "@milkdown/kit/prose/state";
+import type { Transaction } from "@milkdown/kit/prose/state";
 
 /** NodeSelection 选中 atom 节点（frontmatter/toc/hr/math）时返回 true */
 function isAtomSelected(view: EditorView): boolean {
@@ -28,8 +29,8 @@ function wrapBlock(view: EditorView, nodeType: any): void {
   const { $from, $to } = view.state.selection;
   const range = $from.blockRange($to);
   if (!range) return;
-  // 代码块不能被 wrap 进 blockquote（content 不匹配）
-  if (range.parent.type.name === "code_block") {
+  // 同一代码块内的选区不能 wrap（range.parent 是外层容器；跨块选区仍可整体 wrap）
+  if ($from.parent.type.name === "code_block" && $from.sameParent($to)) {
     view.focus();
     return;
   }
@@ -58,8 +59,9 @@ function wrapListBlock(view: EditorView, listType: any): void {
     view.focus();
     return;
   }
-  // 代码块不能被 wrap 进 list_item（content 不匹配）
-  if (range.parent.type.name === "code_block") {
+  // 同一代码块内的选区不能 wrap；跨块选区交给 schema 校验：
+  // list_item 首节点必须是 paragraph，起点在 code_block 时 wrap 失败由下方 catch 静默忽略
+  if ($from.parent.type.name === "code_block" && $from.sameParent($to)) {
     view.focus();
     return;
   }
@@ -112,13 +114,15 @@ function insertBlockHere(view: EditorView, node: Node): void {
  * 嵌套列表场景：after() 返回最内层 list 的末尾，新段落落到外层 list_item 下，
  * 作为其第二个子节点（block*），仍然合法。
  *
+ * 仅当当前块是 list_item 首个子节点时才需要调用；列表项第二段可直接原地转换。
  * 返回 true 表示已退出（view.state 已更新），调用方需重新读取选区。
  */
 export function exitListIfNeeded(view: EditorView): boolean {
-  const { $head } = view.state.selection;
+  // 与 isFirstBlockInListItem / 后续转换目标一致，使用选区起点 $from（跨块选区时按起点所在列表退出）
+  const $from = view.state.selection.$from;
   let listDepth = -1;
-  for (let d = $head.depth; d > 0; d--) {
-    const name = $head.node(d).type.name;
+  for (let d = $from.depth; d > 0; d--) {
+    const name = $from.node(d).type.name;
     if (name === "bullet_list" || name === "ordered_list") {
       listDepth = d;
       break;
@@ -128,7 +132,7 @@ export function exitListIfNeeded(view: EditorView): boolean {
 
   let listEnd: number;
   try {
-    listEnd = $head.after(listDepth);
+    listEnd = $from.after(listDepth);
   } catch {
     // list 是文档最后一个顶层块时 after() 会抛错，夹到文档末尾
     listEnd = view.state.doc.content.size;
@@ -147,14 +151,75 @@ export function exitListIfNeeded(view: EditorView): boolean {
   return true;
 }
 
+/**
+ * 将指定位置的块节点转为代码块（工具栏与斜杠菜单共用）：
+ * - 目标内容满足 code_block（`text*` 且禁用 marks）且父节点允许原位替换 → setNodeMarkup；
+ * - 否则保留原段落，在父节点允许的前提下于其后插入空代码块（含 mark、hardbreak、
+ *   行内公式等不合法内容时避免 "Invalid content for node type code_block"）；
+ * - 父节点不允许放入代码块（如 table_cell/table_header 仅允许一个 paragraph）则安全 no-op，
+ *   避免抛 "Invalid content for node table_cell" 或把节点 fit 到表格之外。
+ */
+export function convertToCodeBlock(
+  tr: Transaction,
+  nodePos: number,
+  codeBlockType: NodeType,
+  language: string,
+): void {
+  const target = tr.doc.nodeAt(nodePos);
+  if (!target) return;
+  const $inside = tr.doc.resolve(nodePos + 1);
+  if ($inside.depth === 0) return;
+  const parent = $inside.node($inside.depth - 1);
+  const index = $inside.index($inside.depth - 1);
+  if (
+    codeBlockType.validContent(target.content) &&
+    parent.canReplaceWith(index, index + 1, codeBlockType)
+  ) {
+    tr.setNodeMarkup(nodePos, codeBlockType, { language });
+    return;
+  }
+  if (parent.canReplaceWith(index + 1, index + 1, codeBlockType)) {
+    tr.insert(nodePos + target.nodeSize, codeBlockType.create({ language }));
+  }
+}
+
+/**
+ * 当前选区是否位于 list_item 的首个子节点（paragraph）。
+ * 只有这种位置才必须先退出列表；列表项第二个及以后段落（block*）可直接原地转换。
+ */
+export function isFirstBlockInListItem(view: EditorView): boolean {
+  // 与后续定位一致，使用选区起点 $from（跨块选区时 $from 才是被转换的目标块）
+  const $from = view.state.selection.$from;
+  if ($from.depth < 2) return false;
+  const parentBlock = $from.node($from.depth - 1);
+  return parentBlock.type.name === "list_item" && $from.index($from.depth - 1) === 0;
+}
+
 /** 转换当前块为指定类型（保留选区位置） */
 function setBlockType(view: EditorView, nodeType: any, attrs?: Record<string, unknown>): void {
-  // 在列表内时先退出：list_item 不允许 code_block/heading 等作为第一个子节点
-  exitListIfNeeded(view);
+  // 仅列表项首段需要先退出：list_item 要求首个子节点必须是 paragraph
+  if (isFirstBlockInListItem(view)) exitListIfNeeded(view);
   const { $from } = view.state.selection;
+  // AllSelection / 顶层 NodeSelection 的 $from 在 depth 0：没有可替换的文本块
+  if ($from.depth === 0) {
+    view.focus();
+    return;
+  }
   // $from.before() 在文档第一个顶层节点时会抛 "there is no position before the top-level node"，
   // 改用 $from.start() - 1 得到当前所在块节点的位置（语义等价但对首节点安全）
   const nodePos = $from.start($from.depth) - 1;
+  const target = view.state.doc.nodeAt(nodePos);
+  // 非文本块（如容器内 NodeSelection 选中的 math_display 时 nodePos 落在其父容器上）不转换
+  if (!target || !target.isTextblock) {
+    view.focus();
+    return;
+  }
+  const parent = $from.node($from.depth - 1);
+  const index = $from.index($from.depth - 1);
+  if (!parent.canReplaceWith(index, index + 1, nodeType)) {
+    view.focus();
+    return;
+  }
   view.dispatch(view.state.tr.setNodeMarkup(nodePos, nodeType, attrs).scrollIntoView());
   view.focus();
 }
@@ -179,9 +244,32 @@ export function wrapBlockquote(view: EditorView): void {
   if (t) wrapBlock(view, t);
 }
 
+function convertCurrentBlockToCodeBlock(view: EditorView, language: string): void {
+  const codeBlockType = view.state.schema.nodes.code_block;
+  if (!codeBlockType) return;
+  // 仅列表项首段需要先退出：list_item 首个子节点必须是 paragraph
+  if (isFirstBlockInListItem(view)) exitListIfNeeded(view);
+  const { $from } = view.state.selection;
+  // AllSelection / 顶层 NodeSelection（如选中 frontmatter/hr/math）没有目标段落
+  if ($from.depth === 0) {
+    view.focus();
+    return;
+  }
+  const nodePos = $from.start($from.depth) - 1;
+  // 非文本块（容器内 NodeSelection 选中 atom 时 nodePos 指向其父容器）安全 no-op
+  const target = view.state.doc.nodeAt(nodePos);
+  if (!target || !target.isTextblock) {
+    view.focus();
+    return;
+  }
+  const tr = view.state.tr;
+  convertToCodeBlock(tr, nodePos, codeBlockType, language);
+  view.dispatch(tr.scrollIntoView());
+  view.focus();
+}
+
 export function turnIntoCodeBlock(view: EditorView): void {
-  const t = view.state.schema.nodes.code_block;
-  if (t) setBlockType(view, t, { language: "text" });
+  convertCurrentBlockToCodeBlock(view, "text");
 }
 
 export function insertHr(view: EditorView): void {
@@ -258,8 +346,7 @@ export function insertInlineMath(view: EditorView): void {
 }
 
 export function turnIntoMermaid(view: EditorView): void {
-  const t = view.state.schema.nodes.code_block;
-  if (t) setBlockType(view, t, { language: "mermaid" });
+  convertCurrentBlockToCodeBlock(view, "mermaid");
 }
 
 export function insertCallout(view: EditorView, calloutType: "note" | "warning" | "tip" | "important"): void {
