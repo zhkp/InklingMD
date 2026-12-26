@@ -456,7 +456,10 @@ PERF_DOC_FILE=md_editor_stress_test.md pnpm run benchmark
 > 以及 `判定轮次：首轮 ✓ 复测 ✓ 确认 ✓`——**两轮判出来的结论与三轮判出来的证据强度不同**。
 
 非 tag 的 Benchmark 是 **advisory**：上传 `.perf-output/` 产物，并在 Job Summary 披露测量步骤原始退出码与报告；
-workflow 不再用 `continue-on-error` 留下红色失败 check。tag 按协议 0/1/2 返回（协议外/非法码归一为 2）失败，真回归（1）与结论不完整（2）不会被放行（#483）。
+workflow 不再用 **job 级** `continue-on-error` 留下红色失败 check，而是给三个 job 的每个 step 加
+step 级 `continue-on-error: ${{ github.ref_type != 'tag' }}`——非 tag 下依赖安装 / Playwright / 产物上传 / 判定等
+任何步骤失败都放行、check 保持成功；测量步骤仍把原始退出码写入 `GITHUB_OUTPUT`，并在非 tag 的 Job Summary 披露。
+tag 下 step 级放行关闭，测量退出码按协议 0/1/2 返回（协议外/非法码归一为 2）失败，真回归（1）与结论不完整（2）不会被放行（#483）。
 
 ### 基线维护
 
@@ -676,8 +679,8 @@ gh api "repos/zhkp/InklingMD/commits/<SHA>/check-runs?per_page=100" \
 基线缺失时所有场景都是 NEW，报告照样会打印「FAIL：0」——那看起来像"没有回归"，
 实际是"什么都没比"。因此 tag 运行注入 `PERF_REQUIRE_COMPARISON=1`：
 覆盖不足时 report 直接 `exit 2`（infra 故障）并在 stderr 写明
-「本次结论**不构成性能验证**」；tag 由 `workflow-exit.mjs` 原样返回该失败码，所以会红着报出来。
-（非 tag 运行仍是"只提示、不阻断合并"，原始退出码写入 Summary，但 check 不再以红叉呈现——issue #216 / #483。）
+「本次结论**不构成性能验证**」；tag 由 `workflow-exit.mjs` 按协议返回失败码（0/1/2 原样、协议外归 2），所以会红着报出来。
+（非 tag 运行仍是"只提示、不阻断合并"：三个 job 的每个 step 都按非 tag 放行，原始退出码写入 `GITHUB_OUTPUT` 并在非 tag Summary 披露，check 不再以红叉呈现——issue #216 / #483。）
 
 **同样要看「判定轮次」这一行**（#294）：`首轮 ✓　复测 ✓　确认 ✓` 才是完整的三轮证据。
 tag 运行若因故只走到两轮（例如确认轮候选为空、或 retest2 job 未跑），

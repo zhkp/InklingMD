@@ -61,11 +61,13 @@ interface WorkflowStep {
   name?: string;
   uses?: string;
   env?: Record<string, string>;
+  continueOnError?: string;
 }
 interface WorkflowJob {
   needs?: string | string[];
   if?: string;
   outputs?: Record<string, string>;
+  continueOnError?: string;
   steps?: WorkflowStep[];
 }
 
@@ -122,6 +124,10 @@ function parseWorkflowJobs(text: string): Record<string, WorkflowJob> {
       else currentJob.if = value;
       continue;
     }
+    if (jobDepth === 2 && /^ {4}continue-on-error:\s*(.+)$/.test(raw)) {
+      currentJob.continueOnError = /^ {4}continue-on-error:\s*(.+)$/.exec(raw)![1].trim();
+      continue;
+    }
     if (jobDepth === 2 && /^ {4}outputs:\s*$/.test(raw)) {
       inJobOutputs = true;
       continue;
@@ -144,6 +150,10 @@ function parseWorkflowJobs(text: string): Record<string, WorkflowJob> {
       continue;
     }
     if (!currentStep) continue;
+    if (/^ {8}continue-on-error:\s*(.+)$/.test(raw)) {
+      currentStep.continueOnError = /^ {8}continue-on-error:\s*(.+)$/.exec(raw)![1].trim();
+      continue;
+    }
     if (/^ {8}env:\s*$/.test(raw)) {
       currentStep.env = {};
       inStepEnv = true;
@@ -233,10 +243,24 @@ describe("工作流契约：三个 job 的编排变量（#294 P0 的守卫）", 
     expect(envOfBenchmarkStep("retest").PERF_FORCE_SUSPECTS2).toBeTruthy();
   });
 
-  it("三个 job 统一记录原始退出码：PR 不留红叉、tag 按原码失败（#483）", () => {
+  it("三个 job 全链路非 tag advisory：无 job 级放行、每个 step 均非 tag 放行且 tag 严格（#483 复核）", () => {
     const text = workflowText();
-    // job 级 continue-on-error 会把 PR check 留成红色 failure，不能再用它表达 advisory。
-    expect(text).not.toContain("continue-on-error:");
+    // job 级 continue-on-error 会把 PR check 留成红色 failure，不能再用它表达 advisory；
+    // 但仅测量步骤归一退出码不够：依赖安装 / Playwright / 产物上传等非测量步骤失败仍会让 check 变红。
+    // 所以三个 job 的每个 step 都显式 step 级放行（非 tag true / tag false），tag 仍失败。
+    expect(text).not.toMatch(/^ {4}continue-on-error:/m);
+    for (const name of ["benchmark", "retest", "retest2"]) {
+      const job = jobs[name];
+      expect(job, `工作流缺少 job：${name}`).toBeDefined();
+      expect(job.continueOnError, `${name} 不得使用 job 级 continue-on-error`).toBeUndefined();
+      expect(job.steps?.length ?? 0, `${name} 没有任何 step`).toBeGreaterThan(0);
+      for (const step of job.steps!) {
+        expect(
+          step.continueOnError,
+          `${name} / ${step.name ?? step.uses} 缺非 tag 放行（step 级 continue-on-error）`,
+        ).toBe("${{ github.ref_type != 'tag' }}");
+      }
+    }
     expect((text.match(/id: measure/g) ?? []).length).toBe(3);
     expect((text.match(/node tests\/perf\/workflow-exit\.mjs/g) ?? []).length).toBe(3);
     expect((text.match(/steps\.measure\.outputs\.exit_code/g) ?? []).length).toBe(3);

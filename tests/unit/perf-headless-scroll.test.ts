@@ -21,9 +21,12 @@ afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-function writeBaseline(env: "ci-ubuntu" | "local", onlyJank = false): void {
-  const prefix = env === "local" ? "local/" : "";
-  const dir = join(perf.baselineDir, `${prefix}quick`, "headless", "r2");
+type TestEnv = "ci-ubuntu" | "prod-ci-ubuntu" | "local";
+type TestMode = "headless" | "uncapped";
+
+function writeBaseline(env: TestEnv, onlyJank = false, mode: TestMode = "headless"): void {
+  const prefix = env === "ci-ubuntu" ? "" : `${env}/`;
+  const dir = join(perf.baselineDir, `${prefix}quick`, mode, "r2");
   mkdirSync(dir, { recursive: true });
   const history = [23.8, 24.1, 24.3, 24.5, 24, 24.4, 24.2, 24.3];
   const metrics = {
@@ -37,7 +40,7 @@ function writeBaseline(env: "ci-ubuntu" | "local", onlyJank = false): void {
       schemaVersion: 2,
       env,
       profile: "quick",
-      mode: "headless",
+      mode,
       rounds: 2,
       scenario: "scroll",
       tier: "M",
@@ -53,10 +56,11 @@ function writeBaseline(env: "ci-ubuntu" | "local", onlyJank = false): void {
 
 function writeRound(
   dir: "raw" | "raw-retest" | "raw-retest2",
-  env: "ci-ubuntu" | "local",
+  env: TestEnv,
   median: number,
   p95: number,
   jankRatePct = 8,
+  mode: TestMode = "headless",
 ): void {
   const target = dir === "raw" ? perf.rawDir : dir === "raw-retest" ? perf.retestDir : perf.retest2Dir;
   writeFileSync(
@@ -70,7 +74,7 @@ function writeRound(
       profile: "quick",
       rounds: 2,
       warmups: 1,
-      mode: "headless",
+      mode,
       absoluteEligible: false,
       fixture: FIXTURE,
       samples: { frameMs: [...Array<number>(28).fill(median), ...Array<number>(2).fill(p95)] },
@@ -158,6 +162,49 @@ describe("#483 headless CI 滚动辅助指标披露", () => {
     expect(row("frameMs")).not.toContain("FAIL");
     expect(row("frameMs.p95")).toContain("FAIL（复测仍超阈值 + 末轮仍超）");
     expect(row("frameMs.p95")).not.toContain("headless CI 披露");
+  });
+
+  it("prod-ci-* + headless 同样按披露处理：p95 / 掉帧率噪声不触发复测或 FAIL", () => {
+    writeBaseline("prod-ci-ubuntu");
+    const rounds = [
+      { dir: "raw" as const, median: 24.3, p95: 33.6, jank: 22 },
+      { dir: "raw-retest" as const, median: 24.4, p95: 34.5, jank: 24 },
+      { dir: "raw-retest2" as const, median: 24.3, p95: 37.3, jank: 26 },
+    ];
+    for (const round of rounds) {
+      writeRound(round.dir, "prod-ci-ubuntu", round.median, round.p95, round.jank);
+    }
+
+    expect(runReport("check").status).toBe(0);
+    expect(ids("retest.json")).toEqual([]);
+    expect(runReport("confirm").status).toBe(0);
+    expect(ids("retest2.json")).toEqual([]);
+    const final = runReport("final");
+
+    expect(final.status).toBe(0);
+    expect(report()).not.toContain("| FAIL");
+    expect(row("frameMs")).not.toContain("披露");
+    expect(row("frameMs.p95")).toContain("披露（headless CI 披露");
+    expect(row("jankRatePct")).toContain("披露（headless CI 披露");
+  });
+
+  it("ci-* + uncapped 不享受披露：frameMs.p95 三轮仍确认 FAIL（mode 门控不可省）", () => {
+    writeBaseline("ci-ubuntu", false, "uncapped");
+    writeRound("raw", "ci-ubuntu", 24.3, 33.6, 8, "uncapped");
+    writeRound("raw-retest", "ci-ubuntu", 24.4, 34.5, 8, "uncapped");
+    writeRound("raw-retest2", "ci-ubuntu", 24.3, 37.3, 8, "uncapped");
+
+    expect(runReport("check").status).toBe(0);
+    expect(ids("retest.json")).toEqual([ID]);
+    expect(runReport("confirm").status).toBe(0);
+    expect(ids("retest2.json")).toEqual([ID]);
+    const final = runReport("final");
+
+    expect(final.status).toBe(1);
+    expect(row("frameMs")).not.toContain("FAIL");
+    expect(row("frameMs.p95")).toContain("FAIL（复测仍超阈值 + 末轮仍超）");
+    expect(row("frameMs.p95")).not.toContain("headless CI 披露");
+    expect(row("jankRatePct")).not.toContain("headless CI 披露");
   });
 
   it("基线仅含披露指标时不计入覆盖：EMPTY_BASELINE 不得虚报已比较（tag 要求覆盖时 exit 2）", () => {

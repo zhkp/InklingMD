@@ -70,6 +70,7 @@ jobs:
   benchmark:
     runs-on: ubuntu-latest
     # PR advisory 不再用 job 级 continue-on-error（它会把 check 留成红叉）；
+    # 改为每个 step 的 continue-on-error（非 tag 放行 / tag 严格）：安装、上传、判定失败都不阻断 PR；
     # 测量步骤记录原始退出码到 GITHUB_OUTPUT，tag 由 workflow-exit.mjs 按协议 0/1/2 返回（协议外/非法码归一为 2）失败，非 tag 转为成功并另在 Summary 披露。
     outputs:
       # 有疑似回归时把复测交给下面独立的 retest job（新 runner），见 jobs.retest 的说明
@@ -77,31 +78,38 @@ jobs:
       profile: ${{ steps.profile.outputs.value }}
     steps:
       - name: Checkout
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/checkout@v5
 
       - name: Setup pnpm
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: pnpm/action-setup@v5
         with:
           version: 10
 
       - name: Setup Node
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install frontend deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright browsers
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm exec playwright install chromium
 
       - name: Install Playwright system deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         shell: bash
         # sudo 会重置 PATH 导致找不到 pnpm，用 sudo env 透传（与 build.yml 一致）
         run: sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium
 
       - name: 决定档位
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: profile
         shell: bash
         run: |
@@ -114,6 +122,7 @@ jobs:
           fi
 
       - name: Run benchmark
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: measure
         env:
           PERF_PROFILE: ${{ steps.profile.outputs.value }}
@@ -145,6 +154,7 @@ jobs:
 
       # 判定是否需要独立复测 job：retest.json 有内容即为"有嫌疑"
       - name: 判定是否需要独立复测
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: verdict
         if: ${{ !cancelled() }}
         shell: bash
@@ -167,6 +177,7 @@ jobs:
       # include-hidden-files 必须为 true：.perf-output/ 与 .perf-baseline/ 都是点开头的隐藏目录，
       # upload-artifact v4+ 默认跳过隐藏文件——实测踩过「步骤显示 success 但零产物」的假绿灯。
       - name: Upload benchmark artifact
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
@@ -179,19 +190,21 @@ jobs:
           if-no-files-found: error
 
       - name: 记录非 tag advisory 结论
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() && github.ref_type != 'tag' }}
         shell: bash
         run: |
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag 各步骤（含安装 / 上传）失败均放行、check 保持成功；tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -256,14 +269,17 @@ jobs:
       profile: ${{ needs.benchmark.outputs.profile }}
     steps:
       - name: Checkout
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/checkout@v5
 
       - name: Setup pnpm
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: pnpm/action-setup@v5
         with:
           version: 10
 
       - name: Setup Node
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -271,22 +287,27 @@ jobs:
 
       # 上游 job 的产物：首轮采样 + 复测清单 + 基线（判定要用）
       - name: 下载首轮产物
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/download-artifact@v7
         with:
           name: perf-benchmark-${{ needs.benchmark.outputs.profile }}
 
       - name: Install frontend deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright browsers
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm exec playwright install chromium
 
       - name: Install Playwright system deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         shell: bash
         # sudo 会重置 PATH 导致找不到 pnpm，用 sudo env 透传（与 benchmark job 一致）
         run: sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium
 
       - name: 复测 + 判定是否需要确认轮（有确认候选时移交 retest2 job）
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: measure
         env:
           PERF_PROFILE: ${{ needs.benchmark.outputs.profile }}
@@ -321,6 +342,7 @@ jobs:
       # 写法与上面读 retest.json 的步骤同款（显式判数组，非数组时长度是 undefined，
       # `[ "undefined" -gt 0 ]` 会让整步报错 → suspects2 为空 → 确认轮被静默跳过）。
       - name: 判定是否需要确认轮
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: confirm
         if: ${{ !cancelled() }}
         shell: bash
@@ -334,6 +356,7 @@ jobs:
           fi
 
       - name: Upload benchmark artifact（含复测轮与确认轮清单）
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
@@ -346,19 +369,21 @@ jobs:
           if-no-files-found: error
 
       - name: 记录非 tag advisory 结论
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() && github.ref_type != 'tag' }}
         shell: bash
         run: |
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag 各步骤（含安装 / 上传）失败均放行、check 保持成功；tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         shell: bash
         run: |
@@ -408,17 +433,20 @@ jobs:
     needs: retest
     if: needs.retest.outputs.suspects2 == 'true'
     runs-on: ubuntu-latest
-    # 与前两个 job 同规则：final 原始退出码写入 GITHUB_OUTPUT（非 tag 另写入 Summary），tag 必须显式失败。
+    # 与前两个 job 同规则：各 step 非 tag 放行、tag 显式失败；final 原始退出码写入 GITHUB_OUTPUT（非 tag 另写入 Summary）。
     steps:
       - name: Checkout
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/checkout@v5
 
       - name: Setup pnpm
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: pnpm/action-setup@v5
         with:
           version: 10
 
       - name: Setup Node
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -426,22 +454,27 @@ jobs:
 
       # 上游 retest job 的产物：首轮 + 复测两轮采样、确认轮候选清单、基线（判定全靠它）
       - name: 下载复测产物
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         uses: actions/download-artifact@v7
         with:
           name: perf-benchmark-${{ needs.retest.outputs.profile }}-retest
 
       - name: Install frontend deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm install --frozen-lockfile
 
       - name: Install Playwright browsers
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         run: pnpm exec playwright install chromium
 
       - name: Install Playwright system deps
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         shell: bash
         # sudo 会重置 PATH 导致找不到 pnpm，用 sudo env 透传（与 benchmark job 一致）
         run: sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium
 
       - name: 确认轮 + final 判定（本 job 的 runner 与前两轮都不同）
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         id: measure
         env:
           PERF_PROFILE: ${{ needs.retest.outputs.profile }}
@@ -462,6 +495,7 @@ jobs:
           node tests/perf/workflow-exit.mjs "$REPORT_STATUS" "${{ github.ref_type }}"
 
       - name: Upload benchmark artifact（含确认轮与三轮 final 报告）
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
@@ -474,19 +508,21 @@ jobs:
           if-no-files-found: error
 
       - name: 记录非 tag advisory 结论
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() && github.ref_type != 'tag' }}
         shell: bash
         run: |
           {
             echo "## 性能 Benchmark · Advisory（不阻断）"
             echo ""
-            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag check 不以红叉阻断，tag 按协议 0/1/2 返回。"
+            echo "- 测量步骤原始退出码：**${{ steps.measure.outputs.exit_code }}**（0 = 无确认回归，1 = 确认回归，2 = 结论不完整；其他值 = 崩溃/信号等协议外码，tag 下归一为 2）；非 tag 各步骤（含安装 / 上传）失败均放行、check 保持成功；tag 按协议 0/1/2 返回。"
             echo "- headless CI 的 scroll \`frameMs.p95\` / \`jankRatePct\` 只披露趋势；\`frameMs\` 主指标仍经独立复测 / 确认轮判定。"
             echo "- 共享 runner 并发或标定越界不能单独确认 FAIL；确认证据不足时报告 \`UNCONFIRMED\`，不要读成「无回归」。"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 写入 Job Summary
+        continue-on-error: ${{ github.ref_type != 'tag' }}
         if: ${{ !cancelled() }}
         shell: bash
         run: |
