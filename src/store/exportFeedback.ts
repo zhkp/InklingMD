@@ -29,9 +29,10 @@ export interface PdfFeedbackActions {
   retry?: () => void;
   fallback?: { label: string; run: () => void };
   /**
-   * 打印阶段用户主动结束等待（#495 复审）：
-   * 个别运行环境调起打印后不派发 afterprint，不能把弹窗永久锁在「打印中」；
-   * 取消同时清理打印副本 / 关闭孤立打印窗口。
+   * 忙碌阶段（整理版式 / 等待资源 / 打印等待）用户主动取消（#495 / #516 复审）：
+   * 令牌负责丢弃在途结果并清理打印副本 / 关闭孤立打印窗口；弹窗关闭与 inert/焦点
+   * 还原由组件按钮的 `dismiss()` 完成，避免准备/等待阶段把用户锁在无按钮模态里，
+   * 也覆盖个别环境调起打印后不派发 afterprint 的退出通道。
    */
   cancel?: () => void;
 }
@@ -78,7 +79,8 @@ export const useExportFeedback = create<ExportFeedbackState>((set) => ({
     }),
   updatePdf: (phase, detail) =>
     set((s) => {
-      // 只允许忙碌阶段之间推进：错误/完成态一旦落入，不再被迟到回调覆盖
+      // 只允许忙碌阶段之间推进：错误/完成态一旦落入、或用户取消后 dismiss 落入
+      // idle，都不再被迟到回调覆盖（同时阻止取消后重开弹窗）
       if (
         s.pdf.phase !== "preparing" &&
         s.pdf.phase !== "waiting-assets" &&

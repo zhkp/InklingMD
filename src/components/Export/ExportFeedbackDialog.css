@@ -76,10 +76,11 @@
   color: var(--danger);
 }
 
+/* done 只表示打印面板已关闭（无法区分保存/取消）：用中性色块，避免绿色对勾暗示成功 */
 .export-feedback-dialog[data-phase="done"] .export-feedback-mark {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-fg);
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-muted);
 }
 
 .export-feedback-heading {
@@ -144,12 +145,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-}
-
-/* 无底部操作栏的忙碌阶段：给步骤条收个底，避免贴到卡片边缘 */
-.export-feedback-dialog[data-phase="preparing"] .export-feedback-body,
-.export-feedback-dialog[data-phase="waiting-assets"] .export-feedback-body {
-  padding-bottom: 24px;
 }
 
 .export-feedback-desc {

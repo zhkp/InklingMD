@@ -29,7 +29,8 @@ afterEach(() => {
 
 describe("#495 ExportFeedbackDialog", () => {
   it("进度态：三步进度逐步推进，忙碌时 Esc / 点遮罩都不会误关", () => {
-    useExportFeedback.getState().beginPdf("正在整理当前文档的版式与本地图片…");
+    const cancel = vi.fn();
+    useExportFeedback.getState().beginPdf("正在整理当前文档的版式与本地图片…", { cancel });
     render(<ExportFeedbackDialog />);
     let dialog = document.querySelector<HTMLElement>(".export-feedback-dialog")!;
     expect(dialog.getAttribute("data-phase")).toBe("preparing");
@@ -45,6 +46,7 @@ describe("#495 ExportFeedbackDialog", () => {
       { label: "打开打印", state: "pending" },
     ]);
     expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.mouseDown(document.querySelector(".export-feedback-backdrop")!);
@@ -129,17 +131,25 @@ describe("#495 ExportFeedbackDialog", () => {
     expect(useExportFeedback.getState().pdf.phase).toBe("idle");
   });
 
-  it("打印阶段提供「取消等待」：调用 actions.cancel 并关闭弹窗（不永久卡在打印中）", () => {
-    const cancel = vi.fn();
-    useExportFeedback.getState().beginPdf("正在准备可打印版式…", { cancel });
-    useExportFeedback.getState().updatePdf("printing", "打印窗口已打开：请选择「另存为 PDF」。");
-    render(<ExportFeedbackDialog />);
-    const cancelBtn = screen.getByRole("button", { name: "取消等待" });
-    expect(cancelBtn.className).not.toContain("export-feedback-btn-primary");
-    fireEvent.click(cancelBtn);
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(useExportFeedback.getState().pdf.phase).toBe("idle");
-  });
+  it.each(["preparing", "waiting-assets", "printing"] as const)(
+    "忙碌阶段 %s 提供「取消」次按钮：调用 actions.cancel 并关闭弹窗（不锁死用户）",
+    (phase) => {
+      const cancel = vi.fn();
+      useExportFeedback.getState().beginPdf("正在整理当前文档的版式与本地图片…", { cancel });
+      if (phase !== "preparing") {
+        useExportFeedback.getState().updatePdf(
+          phase,
+          phase === "printing" ? "打印窗口已打开：请选择「另存为 PDF」。" : "正在等待资源就绪…",
+        );
+      }
+      render(<ExportFeedbackDialog />);
+      const cancelBtn = screen.getByRole("button", { name: "取消" });
+      expect(cancelBtn.className).not.toContain("export-feedback-btn-primary");
+      fireEvent.click(cancelBtn);
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(useExportFeedback.getState().pdf.phase).toBe("idle");
+    },
+  );
 
   it("aria-modal 落到行为：背景兄弟节点 inert；Tab 焦点陷阱；关闭后还原背景并归还焦点", () => {
     render(
@@ -199,8 +209,12 @@ describe("#495 ExportFeedbackDialog", () => {
     vi.useFakeTimers();
     useExportFeedback.getState().completePdf([]);
     render(<ExportFeedbackDialog />);
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("打印流程已完成");
-    expect(screen.getByText(/如果在上一步选择了「另存为 PDF」/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("打印面板已关闭");
+    expect(screen.getByText(/若您在打印面板中选择了「另存为 PDF」/)).toBeInTheDocument();
+    expect(screen.getByText(/若取消了打印，可重新导出/)).toBeInTheDocument();
+    const dialogText = document.querySelector(".export-feedback-dialog")!.textContent ?? "";
+    expect(dialogText).not.toContain("已完成");
+    expect(dialogText).not.toContain("已保存");
     act(() => {
       vi.advanceTimersByTime(2999);
     });

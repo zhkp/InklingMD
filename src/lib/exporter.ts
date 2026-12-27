@@ -77,7 +77,9 @@ async function prepareExportBody(
   getEditor: () => Editor | undefined,
   mode: ResourceMode,
   sidecarDir?: string,
+  isCancelled?: () => boolean,
 ): Promise<PreparedExport | null> {
+  if (isCancelled?.()) return null;
   const editor = getEditor();
   if (!editor) return null;
   const view = editor.action((ctx) => {
@@ -97,12 +99,14 @@ async function prepareExportBody(
     // 否则「旧文档的位置 + 新 DOM 的元素」会按错位的下标重建块。
     getState: () => ({ doc: view.state.doc, nodeDOM: (pos) => view.nodeDOM(pos) }),
   });
+  if (isCancelled?.()) return null;
   const processor = new ExportResourceProcessor({
     mode,
     documentPath: useWorkspace.getState().currentFile ?? "",
     sidecarDir,
   });
   await processDomResources(snapshot.root, processor);
+  if (isCancelled?.()) return null;
   return { root: snapshot.root, processor, notes: snapshot.notes };
 }
 
@@ -342,11 +346,59 @@ function nextPaint(): Promise<void> {
   });
 }
 
-/** 产出 PDF 正文：内联资源（打印落点没有磁盘目录） */
+/**
+ * 一次 PDF 导出的取消令牌（#516 复审）。
+ * 令牌只负责置 `cancelled` 并通知监听器（清理打印副本 / 关闭孤立窗口 / 解除等待），
+ * 不直接操作 store 或 DOM；反馈弹窗关闭与 inert/焦点还原由组件取消按钮的 `dismiss()` 完成。
+ * 导出流程在每个 await 后检查 `cancelled`，丢弃结果，不进入 done/error，也不触发 window.print。
+ */
+interface PdfCancelToken {
+  cancelled: boolean;
+  cancel: () => void;
+  onCancel: (listener: () => void) => () => void;
+}
+
+function createPdfCancelToken(): PdfCancelToken {
+  const listeners = new Set<() => void>();
+  const token: PdfCancelToken = {
+    cancelled: false,
+    cancel: () => {
+      if (token.cancelled) return;
+      token.cancelled = true;
+      for (const listener of Array.from(listeners)) {
+        listeners.delete(listener);
+        try {
+          listener();
+        } catch {}
+      }
+    },
+    onCancel: (listener) => {
+      if (token.cancelled) {
+        listener();
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return token;
+}
+
+/** 产出 PDF 正文：内联资源（打印落点没有磁盘目录）；取消后返回 null 交由调用方静默退出 */
 async function preparePdfContent(
   getEditor: () => Editor | undefined,
+  token?: PdfCancelToken,
 ): Promise<PdfContent | null> {
-  const prepared = await prepareExportBody(getEditor, "inline");
+  if (token?.cancelled) return null;
+  const prepared = await prepareExportBody(
+    getEditor,
+    "inline",
+    undefined,
+    token ? () => token.cancelled : undefined,
+  );
+  if (token?.cancelled) return null;
   if (!prepared) return null;
   const bodyHTML = prepared.root.innerHTML;
   if (!bodyHTML) return null;
@@ -523,20 +575,23 @@ function closeWindowSafely(win: Window | null | undefined): void {
  *
  * 清理时机绑定 afterprint（Chromium / WebView2 在打印面板关闭后派发），
  * 不提前移除 DOM，否则打印可能拿到空白页；异常时立刻清理。
- * 同时暴露 cancel 动作：若运行环境调起打印却不派发 afterprint，用户可从
- * 「取消等待」退出并把副本/样式清干净，不会永久锁在打印中。
+ * 取消令牌贯穿准备/等待资源/打印三阶段：令牌触发即清理副本与样式并解除等待，
+ * 弹窗由组件 dismiss 关闭，不会永久锁在忙碌态，也不会在 afterprint 不派发的环境里卡死。
  */
 async function runInPlacePrint(
   content: PdfContent,
   warnings: string[],
   actions: PdfFeedbackActions,
   beginDetail: string,
+  token: PdfCancelToken = createPdfCancelToken(),
 ): Promise<void> {
+  if (token.cancelled) return;
   const feedback = useExportFeedback.getState();
   let mounted: MountedPrintRoot | null = null;
   let settled = false;
   let resolveWait: (() => void) | null = null;
   let onAfterPrint: (() => void) | null = null;
+  let offToken: (() => void) | null = null;
   const cleanup = () => {
     mounted?.dispose();
     mounted = null;
@@ -545,18 +600,24 @@ async function runInPlacePrint(
     if (onAfterPrint) window.removeEventListener("afterprint", onAfterPrint);
     onAfterPrint = null;
   };
+  const detachToken = () => {
+    offToken?.();
+    offToken = null;
+  };
   const finish = (outcome: "done" | "cancel") => {
     if (settled) return;
     settled = true;
+    detachToken();
     detach();
     cleanup();
     if (outcome === "done") useExportFeedback.getState().completePdf(warnings);
     resolveWait?.();
   };
-  const cancel = () => finish("cancel");
-  feedback.beginPdf(beginDetail, { ...actions, cancel });
+  feedback.beginPdf(beginDetail, { ...actions, cancel: () => token.cancel() });
+  offToken = token.onCancel(() => finish("cancel"));
 
   try {
+    if (settled) return;
     mounted = mountPrintRoot(content.prepared.root);
     feedback.updatePdf("waiting-assets", "正在等待图片与字体就绪，避免打印出空白页…");
     // 打印前确保资源就位（#372 / #495 验收项）：脚本已内联图片，仍显式等解码
@@ -564,6 +625,7 @@ async function runInPlacePrint(
     if (settled) return;
     if (typeof window.print !== "function") {
       settled = true;
+      detachToken();
       cleanup();
       useExportFeedback.getState().failPdf(pdfPrintUnavailableError(), actions);
       return;
@@ -586,6 +648,7 @@ async function runInPlacePrint(
           return;
         }
         settled = true;
+        detachToken();
         detach();
         cleanup();
         useExportFeedback.getState().failPdf(pdfPrintFailedError(pdfErrorDetail(e)), actions);
@@ -593,8 +656,9 @@ async function runInPlacePrint(
       }
     });
   } catch (e) {
-    if (settled) return;
+    if (settled || token.cancelled) return;
     settled = true;
+    detachToken();
     detach();
     cleanup();
     useExportFeedback.getState().failPdf(pdfPrintFailedError(pdfErrorDetail(e)), actions);
@@ -606,38 +670,44 @@ async function exportPdfInPlace(
   getEditor: () => Editor | undefined,
   retry: () => void,
 ): Promise<void> {
-  const actions: PdfFeedbackActions = { retry };
+  const token = createPdfCancelToken();
+  const actions: PdfFeedbackActions = { retry, cancel: () => token.cancel() };
   const feedback = useExportFeedback.getState();
   feedback.beginPdf("正在整理当前文档的版式与本地图片…", actions);
   let content: PdfContent | null;
   try {
-    content = await preparePdfContent(getEditor);
+    content = await preparePdfContent(getEditor, token);
   } catch (e) {
+    if (token.cancelled) return;
     feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), actions);
     return;
   }
+  if (token.cancelled) return;
   if (!content) {
     feedback.failPdf(pdfEmptyContentError(), actions);
     return;
   }
   const warnings = collectDegradationLines(content.prepared, content.bodyHTML);
-  await runInPlacePrint(content, warnings, actions, "正在准备可打印版式…");
+  await runInPlacePrint(content, warnings, actions, "正在准备可打印版式…", token);
 }
 
 /**
  * 浏览器端：在点击当下同步打开独立打印窗口（保住用户手势，避免异步后被拦截），
  * 先写主题化等待页，内容就绪后换成完整独立文档并触发打印。
  * 被拦截时不甩锅：错误弹窗明确说明原因，并把「在当前窗口打印」作为主操作。
+ * 取消令牌贯穿准备/等待资源/打印三阶段：取消即关闭孤立窗口并静默退出。
  */
 async function exportPdfViaPopup(
   getEditor: () => Editor | undefined,
   retry: () => void,
 ): Promise<void> {
   const feedback = useExportFeedback.getState();
-  let cancelPrint: (() => void) | null = null;
+  const token = createPdfCancelToken();
+  let activePopup: Window | null = null;
+  token.onCancel(() => closeWindowSafely(activePopup));
   feedback.beginPdf("正在整理当前文档的版式与本地图片…", {
     retry,
-    cancel: () => cancelPrint?.(),
+    cancel: () => token.cancel(),
   });
   let win: Window | null = null;
   let openErrorDetail: string | null = null;
@@ -648,6 +718,7 @@ async function exportPdfViaPopup(
     openErrorDetail = pdfErrorDetail(e);
   }
   if (win) {
+    activePopup = win;
     try {
       writePreparingPopup(win, getBaseName());
     } catch {
@@ -657,12 +728,14 @@ async function exportPdfViaPopup(
 
   let content: PdfContent | null;
   try {
-    content = await preparePdfContent(getEditor);
+    content = await preparePdfContent(getEditor, token);
   } catch (e) {
+    if (token.cancelled) return;
     closeWindowSafely(win);
     feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), { retry });
     return;
   }
+  if (token.cancelled) return;
   if (!content) {
     closeWindowSafely(win);
     feedback.failPdf(pdfEmptyContentError(), { retry });
@@ -692,8 +765,16 @@ async function exportPdfViaPopup(
     feedback.updatePdf("preparing", "正在生成独立打印页面…");
     fullHTML = await buildStandaloneHTML(content.prepared, content.bodyHTML, content.name);
   } catch (e) {
+    if (token.cancelled) {
+      closeWindowSafely(popup);
+      return;
+    }
     closeWindowSafely(popup);
     feedback.failPdf(pdfPrepareFailedError(pdfErrorDetail(e)), { retry });
+    return;
+  }
+  if (token.cancelled) {
+    closeWindowSafely(popup);
     return;
   }
   // 独立文档的内联 CSS 也可能残留运行时地址：以完整产物为准收集降级告知
@@ -705,11 +786,23 @@ async function exportPdfViaPopup(
     writePopupDocument(popup, fullHTML);
     feedback.updatePdf("waiting-assets", "正在等待打印页面中的图片与字体就绪…");
     await waitForWindowLoad(popup, IMAGE_WAIT_MS);
+    if (token.cancelled) {
+      closeWindowSafely(popup);
+      return;
+    }
     if (popup.closed) throw new PopupClosedError();
     // 打印前确保资源就位（#372 验收项）：`load` 之后仍显式等一次图片解码
     await waitForImages(popup.document, IMAGE_WAIT_MS);
+    if (token.cancelled) {
+      closeWindowSafely(popup);
+      return;
+    }
     if (popup.closed) throw new PopupClosedError();
   } catch (e) {
+    if (token.cancelled) {
+      closeWindowSafely(popup);
+      return;
+    }
     const closed = popup.closed || e instanceof PopupClosedError;
     closeWindowSafely(popup);
     feedback.failPdf(
@@ -728,6 +821,7 @@ async function exportPdfViaPopup(
   let resolveWait: (() => void) | null = null;
   let onAfterPrint: (() => void) | null = null;
   let onPopupClose: (() => void) | null = null;
+  let offToken: (() => void) | null = null;
   const detach = () => {
     try {
       if (onAfterPrint) popup.removeEventListener("afterprint", onAfterPrint);
@@ -736,14 +830,19 @@ async function exportPdfViaPopup(
     onAfterPrint = null;
     onPopupClose = null;
   };
+  const detachToken = () => {
+    offToken?.();
+    offToken = null;
+  };
   const finish = (outcome: "done" | "cancel" | "closed") => {
     if (settled) return;
     settled = true;
+    detachToken();
     detach();
     if (outcome === "done") {
       useExportFeedback.getState().completePdf(popupWarnings);
     } else if (outcome === "closed") {
-      // pagehide 只说明弹窗被关掉，不等于打印/保存成功；按「已关闭」反馈而非完成
+      // pagehide 只说明弹窗被关掉，不等于打印/保存成功；按「已关闭」反馈
       useExportFeedback
         .getState()
         .failPdf(pdfPopupClosedError("打印窗口在打印完成前被关闭（pagehide）"), {
@@ -754,12 +853,14 @@ async function exportPdfViaPopup(
     closeWindowSafely(popup);
     resolveWait?.();
   };
-  cancelPrint = () => finish("cancel");
+  offToken = token.onCancel(() => finish("cancel"));
+  if (settled) return;
   try {
     await nextPaint();
   } catch (e) {
     if (!settled) {
       settled = true;
+      detachToken();
       detach();
       closeWindowSafely(popup);
       feedback.failPdf(pdfPrintFailedError(pdfErrorDetail(e)), { retry, fallback });
@@ -769,12 +870,14 @@ async function exportPdfViaPopup(
   if (settled) return;
   if (popup.closed) {
     settled = true;
+    detachToken();
     detach();
     feedback.failPdf(pdfPopupClosedError(), { retry, fallback });
     return;
   }
   if (typeof popup.print !== "function") {
     settled = true;
+    detachToken();
     detach();
     closeWindowSafely(popup);
     feedback.failPdf(pdfPrintUnavailableError(), { retry, fallback });
@@ -783,7 +886,7 @@ async function exportPdfViaPopup(
   await new Promise<void>((resolve) => {
     resolveWait = resolve;
     onAfterPrint = () => finish("done");
-    onPopupClose = () => finish("closed");
+    onPopupClose = () => finish(token.cancelled ? "cancel" : "closed");
     try {
       popup.addEventListener("afterprint", onAfterPrint, { once: true });
       // 用户直接关掉打印窗口不能把进度弹窗卡在「打印中」，但也不能误报打印完成
@@ -796,6 +899,7 @@ async function exportPdfViaPopup(
         return;
       }
       settled = true;
+      detachToken();
       detach();
       closeWindowSafely(popup);
       useExportFeedback

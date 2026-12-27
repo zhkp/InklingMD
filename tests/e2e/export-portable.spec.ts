@@ -843,9 +843,14 @@ test.describe("导出产物：可移植（#372）且不含编辑态控件（#373
     await page.evaluate(() =>
       (window as unknown as { __pdfProbe: { finishPrint: () => void } }).__pdfProbe.finishPrint(),
     );
-    await expect(page.locator('.export-feedback-dialog[data-phase="done"]')).toBeVisible();
+    const doneDialog = page.locator('.export-feedback-dialog[data-phase="done"]');
+    await expect(doneDialog).toBeVisible();
+    await expect(doneDialog.locator(".export-feedback-title")).toHaveText("打印面板已关闭");
+    await expect(doneDialog).toContainText("若取消了打印，可重新导出");
+    await expect(doneDialog).not.toContainText("已完成");
+    await expect(doneDialog).not.toContainText("已保存");
     await expect(
-      page.locator('.export-feedback-dialog[data-phase="done"] .export-feedback-warnings'),
+      doneDialog.locator(".export-feedback-warnings"),
       "本地图与图表全部成功时不显示降级告警",
     ).toHaveCount(0);
     await expect(page.locator("#inkling-print-root")).toHaveCount(0);

@@ -6,6 +6,8 @@
 // - 浏览器弹窗被拦截时给出真实归因与可执行回退（在当前窗口打印），不弹原生 alert。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { editorViewCtx } from "@milkdown/kit/core";
 import { Schema } from "@milkdown/kit/prose/model";
 
@@ -33,6 +35,7 @@ vi.mock("../../src/lib/exportTheme", async (importOriginal) => {
 });
 
 import { exportPDF } from "../../src/lib/exporter";
+import { ExportFeedbackDialog } from "../../src/components/Export/ExportFeedbackDialog";
 import { mountPrintRoot } from "../../src/lib/exportPrint";
 import { PDF_ERROR_CODES } from "../../src/lib/pdfErrors";
 import { useExportFeedback } from "../../src/store/exportFeedback";
@@ -175,6 +178,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   for (const [name, descriptor] of originalDescriptors) {
     if (descriptor) Object.defineProperty(window, name, descriptor);
@@ -296,7 +300,76 @@ describe("#495 PDF 导出：桌面端当前 WebView 打印", () => {
     expect(useExportFeedback.getState().pdf.phase).toBe("done");
   });
 
-  it("打印后环境不派发 afterprint：提供取消等待通道，取消即清理打印副本并结束等待", async () => {
+  it("preparing 阶段取消：丢弃结果、不触发 print、清理副本且不进入 done/error", async () => {
+    isTauriMock.mockReturnValue(true);
+    overrideWindow("open", vi.fn(() => null));
+    const printMock = vi.fn();
+    overrideWindow("print", printMock);
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    expect(useExportFeedback.getState().pdf.phase).toBe("preparing");
+    const cancel = useExportFeedback.getState().pdf.actions.cancel;
+    expect(cancel).toBeTypeOf("function");
+    cancel?.();
+    useExportFeedback.getState().dismissPdf();
+    await pending;
+
+    expect(printMock).not.toHaveBeenCalled();
+    expect(document.getElementById(PRINT_ROOT_ID)).toBeNull();
+    expect(document.getElementById(PRINT_STYLE_ID)).toBeNull();
+    expect(useExportFeedback.getState().pdf.phase).toBe("idle");
+  });
+
+  it("waiting-assets 阶段取消：立即清理打印副本，不触发 print，取消后保持 idle", async () => {
+    isTauriMock.mockReturnValue(true);
+    overrideWindow("open", vi.fn(() => null));
+    const printMock = vi.fn();
+    overrideWindow("print", printMock);
+    let releaseDecode: () => void = () => {};
+    const decodeGate = new Promise<void>((resolve) => {
+      releaseDecode = resolve;
+    });
+    decodeMock.mockImplementation(() => decodeGate);
+
+    const pending = exportPDF(() =>
+      editorWith('<h1>标题</h1><img src="data:image/png;base64,AAAA">'),
+    );
+    await waitUntil(() => decodeMock.mock.calls.length > 0);
+    expect(useExportFeedback.getState().pdf.phase).toBe("waiting-assets");
+    expect(document.getElementById(PRINT_ROOT_ID)).not.toBeNull();
+
+    useExportFeedback.getState().pdf.actions.cancel?.();
+    expect(document.getElementById(PRINT_ROOT_ID), "取消应立即移除打印副本").toBeNull();
+    expect(document.getElementById(PRINT_STYLE_ID)).toBeNull();
+    useExportFeedback.getState().dismissPdf();
+    releaseDecode();
+    await pending;
+
+    expect(printMock).not.toHaveBeenCalled();
+    expect(useExportFeedback.getState().pdf.phase).toBe("idle");
+  });
+
+  it("afterprint 无法区分取消/保存：完成态文案为中性表述，不声称已完成/已保存", async () => {
+    isTauriMock.mockReturnValue(true);
+    overrideWindow("open", vi.fn(() => null));
+    const printMock = vi.fn();
+    overrideWindow("print", printMock);
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => printMock.mock.calls.length === 1);
+    window.dispatchEvent(new Event("afterprint"));
+    await pending;
+    expect(useExportFeedback.getState().pdf.phase).toBe("done");
+
+    render(createElement(ExportFeedbackDialog));
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("打印面板已关闭");
+    const dialog = document.querySelector(".export-feedback-dialog")!;
+    expect(dialog.textContent).toContain("若取消了打印，可重新导出");
+    expect(dialog.textContent).not.toContain("已完成");
+    expect(dialog.textContent).not.toContain("已保存");
+  });
+
+  it("打印后环境不派发 afterprint：提供取消通道，取消即清理打印副本并结束等待", async () => {
     isTauriMock.mockReturnValue(true);
     overrideWindow("open", vi.fn(() => null));
     const printMock = vi.fn();
@@ -312,6 +385,7 @@ describe("#495 PDF 导出：桌面端当前 WebView 打印", () => {
     await pending;
     expect(document.getElementById(PRINT_ROOT_ID)).toBeNull();
     expect(document.getElementById(PRINT_STYLE_ID)).toBeNull();
+    // exporter 级取消只结束等待/清理副本，不改 store（回 idle 由组件 dismiss 负责）；
     // 取消不是完成：不得在取消后又被迟到的 afterprint 标成 done
     window.dispatchEvent(new Event("afterprint"));
     expect(useExportFeedback.getState().pdf.phase).toBe("printing");
@@ -694,6 +768,42 @@ describe("#495 PDF 导出：浏览器独立打印窗口与回退", () => {
     expect(pdf.actions.retry).toBeTypeOf("function");
     expect(fake.popup.closed).toBe(true);
     expect(showMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("浏览器 preparing 阶段取消：关闭孤立打印窗口，不写完整文档也不触发 print", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    overrideWindow("open", vi.fn(() => fake.popup));
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    expect(useExportFeedback.getState().pdf.phase).toBe("preparing");
+    useExportFeedback.getState().pdf.actions.cancel?.();
+    useExportFeedback.getState().dismissPdf();
+    expect(fake.popup.closed, "取消应立即关闭孤立打印窗口").toBe(true);
+    await pending;
+
+    expect(fake.popup.print).not.toHaveBeenCalled();
+    expect(fake.doc.write, "只写过等待页，不得写入完整打印文档").toHaveBeenCalledTimes(1);
+    expect(useExportFeedback.getState().pdf.phase).toBe("idle");
+  });
+
+  it("浏览器 waiting-assets 阶段取消：关闭孤立打印窗口，不触发 print", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    fake.doc.readyState = "loading";
+    overrideWindow("open", vi.fn(() => fake.popup));
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => fake.doc.write.mock.calls.length === 2);
+    expect(useExportFeedback.getState().pdf.phase).toBe("waiting-assets");
+
+    useExportFeedback.getState().pdf.actions.cancel?.();
+    expect(fake.popup.closed).toBe(true);
+    useExportFeedback.getState().dismissPdf();
+    await pending;
+
+    expect(fake.popup.print).not.toHaveBeenCalled();
+    expect(useExportFeedback.getState().pdf.phase).toBe("idle");
   });
 
   it("弹窗可用：先写主题化等待页，再写完整独立文档；图片就绪后 print，afterprint 完成并关闭窗口", async () => {

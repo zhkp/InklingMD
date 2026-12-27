@@ -112,7 +112,8 @@ export function ExportFeedbackDialog() {
     };
   }, [isOpen]);
 
-  // 打开后把焦点交给主操作；忙碌无按钮时落在对话框容器上，键盘/读屏不落到背景
+  // 打开后把焦点交给主操作；忙碌态（取消为次按钮、不作默认焦点）落在对话框容器上，
+  // 键盘/读屏不落到背景
   useEffect(() => {
     if (!isOpen) return;
     const timer = window.setTimeout(() => {
@@ -144,16 +145,17 @@ export function ExportFeedbackDialog() {
   const title = isError
     ? (error?.title ?? "导出失败")
     : isDone
-      ? "打印流程已完成"
+      ? "打印面板已关闭"
       : phase === "printing"
         ? "打印窗口已打开"
         : phase === "waiting-assets"
           ? "正在等待资源就绪"
           : "正在准备 PDF";
+  // afterprint 无法区分「另存为 PDF」与「取消」：完成态只能给中性说明，不得声称已保存
   const description = isError
     ? (error?.message ?? "")
     : isDone
-      ? "如果在上一步选择了「另存为 PDF」，文件已保存到您选择的位置。"
+      ? "若您在打印面板中选择了「另存为 PDF」，文件将保存到您选择的位置；若取消了打印，可重新导出。"
       : detail;
 
   const handleCopy = async () => {
@@ -227,8 +229,6 @@ export function ExportFeedbackDialog() {
           <div className="export-feedback-mark" aria-hidden="true">
             {isError ? (
               <IconAlertTriangle size={20} />
-            ) : isDone ? (
-              <IconCheck size={21} />
             ) : (
               <IconFileText size={20} />
             )}
@@ -345,7 +345,7 @@ export function ExportFeedbackDialog() {
         </div>
 
         <footer className="export-feedback-actions">
-          {phase === "printing" && actions.cancel && (
+          {busy && actions.cancel && (
             <button
               type="button"
               className="export-feedback-btn"
@@ -354,7 +354,7 @@ export function ExportFeedbackDialog() {
                 dismiss();
               }}
             >
-              取消等待
+              取消
             </button>
           )}
           {isError && (
