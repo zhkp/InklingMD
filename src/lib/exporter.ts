@@ -726,20 +726,31 @@ async function exportPdfViaPopup(
   );
   let settled = false;
   let resolveWait: (() => void) | null = null;
-  let onDone: (() => void) | null = null;
+  let onAfterPrint: (() => void) | null = null;
+  let onPopupClose: (() => void) | null = null;
   const detach = () => {
-    if (!onDone) return;
     try {
-      popup.removeEventListener("afterprint", onDone);
-      popup.removeEventListener("pagehide", onDone);
+      if (onAfterPrint) popup.removeEventListener("afterprint", onAfterPrint);
+      if (onPopupClose) popup.removeEventListener("pagehide", onPopupClose);
     } catch {}
-    onDone = null;
+    onAfterPrint = null;
+    onPopupClose = null;
   };
-  const finish = (outcome: "done" | "cancel") => {
+  const finish = (outcome: "done" | "cancel" | "closed") => {
     if (settled) return;
     settled = true;
     detach();
-    if (outcome === "done") useExportFeedback.getState().completePdf(popupWarnings);
+    if (outcome === "done") {
+      useExportFeedback.getState().completePdf(popupWarnings);
+    } else if (outcome === "closed") {
+      // pagehide 只说明弹窗被关掉，不等于打印/保存成功；按「已关闭」反馈而非完成
+      useExportFeedback
+        .getState()
+        .failPdf(pdfPopupClosedError("打印窗口在打印完成前被关闭（pagehide）"), {
+          retry,
+          fallback,
+        });
+    }
     closeWindowSafely(popup);
     resolveWait?.();
   };
@@ -771,11 +782,12 @@ async function exportPdfViaPopup(
   }
   await new Promise<void>((resolve) => {
     resolveWait = resolve;
-    onDone = () => finish("done");
+    onAfterPrint = () => finish("done");
+    onPopupClose = () => finish("closed");
     try {
-      popup.addEventListener("afterprint", onDone, { once: true });
-      // 用户直接关掉打印窗口也要落回完成态，不能把进度弹窗永远卡在「打印中」
-      popup.addEventListener("pagehide", onDone, { once: true });
+      popup.addEventListener("afterprint", onAfterPrint, { once: true });
+      // 用户直接关掉打印窗口不能把进度弹窗卡在「打印中」，但也不能误报打印完成
+      popup.addEventListener("pagehide", onPopupClose, { once: true });
       popup.focus();
       popup.print();
     } catch (e) {

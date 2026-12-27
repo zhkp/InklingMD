@@ -673,6 +673,29 @@ describe("#495 PDF 导出：浏览器独立打印窗口与回退", () => {
     expect(useExportFeedback.getState().pdf.phase).toBe("done");
   });
 
+  it("打印阶段用户直接关闭弹窗页（pagehide）：按已关闭处理，不误报完成且提供回退", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    overrideWindow("open", vi.fn(() => fake.popup));
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => fake.popup.print.mock.calls.length === 1);
+    expect(useExportFeedback.getState().pdf.phase).toBe("printing");
+
+    fake.dispatch("pagehide");
+    await pending;
+
+    const { pdf } = useExportFeedback.getState();
+    expect(pdf.phase).toBe("error");
+    expect(pdf.error?.code).toBe(PDF_ERROR_CODES.popupClosed);
+    expect(pdf.error?.title).toBe("打印窗口已关闭");
+    expect(pdf.error?.message).not.toContain("已保存");
+    expect(pdf.actions.fallback?.label).toBe("在当前窗口打印");
+    expect(pdf.actions.retry).toBeTypeOf("function");
+    expect(fake.popup.closed).toBe(true);
+    expect(showMessageMock).not.toHaveBeenCalled();
+  });
+
   it("弹窗可用：先写主题化等待页，再写完整独立文档；图片就绪后 print，afterprint 完成并关闭窗口", async () => {
     isTauriMock.mockReturnValue(false);
     const fake = makePopup();

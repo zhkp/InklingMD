@@ -47,12 +47,13 @@ export function pdfPopupOpenFailedError(reason: string): PdfFeedbackError {
 }
 
 export function pdfPopupClosedError(
-  detail = "打印窗口在打印前被关闭",
+  detail = "打印窗口在打印完成前被关闭",
 ): PdfFeedbackError {
   return {
     code: PDF_ERROR_CODES.popupClosed,
     title: "打印窗口已关闭",
-    message: "独立打印窗口在触发打印前被关闭了。可以重试，或直接在当前窗口打印。",
+    message:
+      "独立打印窗口在打印完成前被关闭了。如果尚未保存 PDF，可以重试，或直接在当前窗口打印。",
     hints: ["点击「在当前窗口打印」可绕过独立窗口继续。"],
     detail,
   };
