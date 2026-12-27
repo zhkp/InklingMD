@@ -248,6 +248,37 @@ test.describe("任务列表复选框渲染与交互（#496）", () => {
   });
 });
 
+test.describe("新建任务项（#496 输入规则升级）", () => {
+  test("T7 输入 `- [ ] ` 把普通列表项升级为可切换的任务项", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    // 新建草稿
+    await page.keyboard.press(`${MOD}+n`);
+    await expect(page.locator(".ProseMirror p")).toBeVisible({ timeout: 5_000 });
+    await page.locator(".ProseMirror p").first().click();
+
+    // 先建普通无序列表：此时是默认列表项渲染，不应出现复选框
+    await page.keyboard.type("- ");
+    await expect(page.locator(".ProseMirror li")).toHaveCount(1);
+    await expect(page.locator('.ProseMirror button[role="checkbox"]')).toHaveCount(0);
+
+    // 输入 GFM 任务标记：普通列表项升级为任务项 NodeView
+    await page.keyboard.type("[ ] ");
+    const checkbox = page.locator('.ProseMirror button[role="checkbox"]');
+    await expect(checkbox).toHaveCount(1);
+    await expect(checkbox).toHaveAttribute("aria-checked", "false");
+    await expect(checkbox).toHaveAttribute("aria-label", "任务项");
+
+    // 继续输入正文：aria-label 随文本更新
+    await page.keyboard.type("新任务");
+    await expect(checkbox).toHaveAttribute("aria-label", "新任务");
+
+    // 升级后的任务项同样可点击切换
+    await checkbox.click();
+    await expect(checkbox).toHaveAttribute("aria-checked", "true");
+  });
+});
+
 test.describe("普通列表不受影响（#496）", () => {
   test("T6 普通列表项没有复选框，也未被标记为任务项", async ({ page }) => {
     await openMockWorkspace(page);
