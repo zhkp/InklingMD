@@ -1,10 +1,12 @@
-// 任务列表导出 / 富文本复制静态化单测（issue #496 评审 2）
+// 任务列表导出 / 富文本复制静态化单测（issue #496 评审 2 + Codex P2 可访问性）
 //
 // 导出快照（HTML/PDF/PNG/富文本复制四路共用）不得残留编辑态控件：
 // 任务项的复选框是 button[role=checkbox] + tabindex/title/aria-label，产物里必须
 // 静态化为纯展示结构（span + 内联 SVG，currentColor 自洽）——已勾选项有勾、未勾选项
 // 没有勾（无应用 CSS 的富文本消费端也成立）；有序序号由 ol/li 的 UA 标记承担，
-// 产物 DOM 里不出现任何可聚焦/可点击的控件语义。
+// 产物 DOM 里不出现任何可聚焦/可点击的控件语义；
+// 同时勾选态必须对辅助技术可读（role="img" + aria-label「已完成/未完成」，非交互、不可聚焦），
+// 不能靠 aria-hidden 把唯一的完成态视觉线索藏掉。
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { Editor, defaultValueCtx, editorViewCtx, rootCtx } from "@milkdown/kit/core";
@@ -92,7 +94,7 @@ function ownStaticMarker(li: Element): HTMLElement | null {
 }
 
 describe("buildExportSnapshot：任务项静态化（#496 评审 2）", () => {
-  it("产物不含任何编辑态控件语义：无 button / role=checkbox / tabindex / title / aria-label / contenteditable", async () => {
+  it("产物不含任何编辑态控件语义：无 button / role=checkbox / tabindex / title / contenteditable；仅静态标记以 role=img + aria-label 暴露勾选态", async () => {
     const { view } = await createEditor(MIXED_TASKS);
     // 前置：编辑态 DOM 确实有 4 个可交互复选框（确保下面的断言不是空集恒真）
     expect(view.dom.querySelectorAll('button[role="checkbox"]').length).toBe(4);
@@ -104,8 +106,16 @@ describe("buildExportSnapshot：任务项静态化（#496 评审 2）", () => {
     expect(root.querySelector('[role="checkbox"]')).toBeNull();
     expect(root.querySelector("[tabindex]")).toBeNull();
     expect(root.querySelector("[title]")).toBeNull();
-    expect(root.querySelector("[aria-label]")).toBeNull();
     expect(root.querySelector("[contenteditable]")).toBeNull();
+    // 勾选态对辅助技术可见（Codex P2）：aria-label 只出现在静态标记上，role=img 非交互、不可聚焦
+    const labeled = Array.from(root.querySelectorAll("[aria-label]"));
+    expect(labeled).toHaveLength(4);
+    for (const el of labeled) {
+      expect(el.classList.contains("task-checkbox-static")).toBe(true);
+      expect(el.getAttribute("role")).toBe("img");
+      expect(el.hasAttribute("tabindex")).toBe(false);
+      expect(el.tagName).toBe("SPAN");
+    }
     // 只改克隆：用户正在编辑的 DOM 保持原样
     expect(view.dom.querySelectorAll('button[role="checkbox"]').length).toBe(4);
   });
@@ -123,7 +133,12 @@ describe("buildExportSnapshot：任务项静态化（#496 评审 2）", () => {
       const marker = ownStaticMarker(li);
       expect(marker, "任务项应有静态复选框").not.toBeNull();
       expect(marker!.tagName).toBe("SPAN");
-      expect(marker!.getAttribute("aria-hidden")).toBe("true");
+      // 可访问性（Codex P2）：读屏能区分完成/未完成，而不是 aria-hidden 把状态藏掉
+      expect(marker!.getAttribute("aria-hidden")).toBeNull();
+      expect(marker!.getAttribute("role")).toBe("img");
+      expect(marker!.getAttribute("aria-label")).toBe(
+        li.dataset.checked === "true" ? "已完成" : "未完成",
+      );
       const svg = marker!.querySelector("svg");
       expect(svg, "静态复选框应为内联 SVG").not.toBeNull();
       expect(svg!.getAttribute("viewBox")).toBe("0 0 18 18");
@@ -218,8 +233,8 @@ describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）
     expect(html).not.toContain('role="checkbox"');
     expect(html).not.toContain("tabindex");
     expect(html).not.toContain("title=");
-    expect(html).not.toContain("aria-label");
     expect(html).not.toContain("contenteditable");
+    expect(html).not.toContain("aria-hidden=\"true\"><svg"); // 静态标记不再整体 aria-hidden
 
     const doc = new DOMParser().parseFromString(html, "text/html");
     const items = Array.from(doc.querySelectorAll<HTMLElement>('li[data-item-type="task"]'));
@@ -228,6 +243,9 @@ describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）
       const checked = li.getAttribute("data-checked") === "true";
       const marker = ownStaticMarker(li);
       expect(marker, "富文本片段应带静态复选框").not.toBeNull();
+      // 勾选态对辅助技术可读（role=img + aria-label），且不引入交互语义
+      expect(marker!.getAttribute("role")).toBe("img");
+      expect(marker!.getAttribute("aria-label")).toBe(checked ? "已完成" : "未完成");
       expect(!!li.querySelector(".task-checkbox-tick"), `${li.textContent} 勾选状态`).toBe(checked);
     }
   });

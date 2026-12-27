@@ -419,6 +419,10 @@ const SVG_NS = "http://www.w3.org/2000/svg";
  * 富文本消费端里「未勾选」只显示空框、「已勾选」才显示勾；应用样式在场时（HTML/PDF/PNG）
  * 再由 App.css 的 .task-checkbox-static 规则换用主题 token，与编辑器观感一致。
  * 有序序号由 ol + li 的 UA marker 呈现（DOM 里本就没有序号元素），无需重建。
+ *
+ * 可访问性：静态标记用 role="img" + aria-label（已完成 / 未完成）向读屏软件暴露勾选态，
+ * 且不可聚焦、不可点击（无 button / role=checkbox / tabindex / title）——不能让
+ * aria-hidden 把唯一的完成态视觉线索对辅助技术藏掉，data-checked 对读屏没有语义。
  */
 function staticizeTaskItems(clone: HTMLElement): void {
   for (const li of Array.from(clone.querySelectorAll<HTMLElement>('li[data-item-type="task"]'))) {
@@ -437,7 +441,9 @@ function staticizeTaskItems(clone: HTMLElement): void {
 function buildStaticTaskCheckbox(checked: boolean): HTMLElement {
   const wrap = document.createElement("span");
   wrap.className = "task-checkbox task-checkbox-static";
-  wrap.setAttribute("aria-hidden", "true");
+  // 纯展示但可被辅助技术识别状态：role=img 非交互、不可聚焦；读屏读作「已完成/未完成」
+  wrap.setAttribute("role", "img");
+  wrap.setAttribute("aria-label", checked ? "已完成" : "未完成");
 
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("width", "18");
