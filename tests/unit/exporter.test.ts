@@ -60,6 +60,52 @@ describe("exporter lib unit tests", () => {
     expect(writeTextSpy).toHaveBeenCalledWith("# Test Content\n\nHello World");
   });
 
+  it("waitForImages：超时仍未完结的图片返回 false 并移除监听（由调用方表面化降级）", async () => {
+    const img = {
+      complete: false,
+      decode: vi.fn().mockResolvedValue(undefined),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const root = { querySelectorAll: () => [img] } as unknown as ParentNode;
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const result = waitForImages(root, 3000).then((ready) => {
+        settled = true;
+        return ready;
+      });
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(settled, "2999ms 不得提前结算").toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await result).toBe(false);
+      expect(img.removeEventListener).toHaveBeenCalledWith("load", expect.any(Function));
+      expect(img.removeEventListener).toHaveBeenCalledWith("error", expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waitForImages：全部就绪时清掉超时计时器（无悬挂 timer）", async () => {
+    const img = {
+      complete: true,
+      decode: vi.fn().mockResolvedValue(undefined),
+    };
+    const root = { querySelectorAll: () => [img] } as unknown as ParentNode;
+    vi.useFakeTimers();
+    try {
+      expect(await waitForImages(root, 3000)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waitForImages：没有图片时立即返回 true", async () => {
+    const root = { querySelectorAll: () => [] } as unknown as ParentNode;
+    expect(await waitForImages(root, 3000)).toBe(true);
+  });
+
   it("waitForImages：已完结但加载失败的图片不拖满超时", async () => {
     const img = document.createElement("img");
     Object.defineProperty(img, "complete", { value: true });

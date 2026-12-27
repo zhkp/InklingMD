@@ -806,6 +806,71 @@ describe("#495 PDF 导出：浏览器独立打印窗口与回退", () => {
     expect(useExportFeedback.getState().pdf.phase).toBe("idle");
   });
 
+  it("文档 load 超时：不等同就绪，print 前记录可见超时降级告知（不静默当成功）", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    fake.doc.readyState = "loading";
+    overrideWindow("open", vi.fn(() => fake.popup));
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => fake.doc.write.mock.calls.length === 2);
+    await vi.waitFor(() => expect(fake.popup.print).toHaveBeenCalledTimes(1), { timeout: 6_000 });
+
+    fake.dispatch("afterprint");
+    await pending;
+
+    const pdf = useExportFeedback.getState().pdf;
+    expect(pdf.phase).toBe("done");
+    expect(pdf.warnings.join("\n")).toContain("打印页面资源等待超时");
+    expect(pdf.warnings.join("\n")).toContain("页面加载未完成");
+    expect(showMessageMock).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("文档 load 前 pagehide（closed 尚未置真）：按已关闭归因，不误报超时缺图", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    fake.doc.readyState = "loading";
+    overrideWindow("open", vi.fn(() => fake.popup));
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => fake.doc.write.mock.calls.length === 2);
+    fake.dispatch("pagehide");
+    await pending;
+
+    const pdf = useExportFeedback.getState().pdf;
+    expect(pdf.phase).toBe("error");
+    expect(pdf.error?.code).toBe(PDF_ERROR_CODES.popupClosed);
+    expect(pdf.error?.title).toBe("打印窗口已关闭");
+    expect(pdf.error?.message).not.toContain("超时");
+    expect(pdf.error?.detail).not.toContain("等待超时");
+    expect(fake.popup.print).not.toHaveBeenCalled();
+  });
+
+  it("桌面 in-place 图片等待超时：print 前记录可见降级告知（不静默缺图）", async () => {
+    isTauriMock.mockReturnValue(true);
+    overrideWindow("open", vi.fn(() => null));
+    const printMock = vi.fn();
+    overrideWindow("print", printMock);
+    // 模拟图片既未 complete 也不触发 load/error：waitForImages 预算内无法完成
+    Object.defineProperty(HTMLImageElement.prototype, "complete", {
+      configurable: true,
+      get: () => false,
+    });
+
+    const pending = exportPDF(() =>
+      editorWith('<h1>标题</h1><img src="data:image/png;base64,AAAA">'),
+    );
+    await waitUntil(() => printMock.mock.calls.length === 1, 5_000);
+    window.dispatchEvent(new Event("afterprint"));
+    await pending;
+
+    const pdf = useExportFeedback.getState().pdf;
+    expect(pdf.phase).toBe("done");
+    expect(pdf.warnings.join("\n")).toContain("打印图片等待超时");
+    expect(pdf.warnings.join("\n")).toContain("打印结果可能缺图");
+    expect(showMessageMock).not.toHaveBeenCalled();
+  }, 15_000);
+
   it("弹窗可用：先写主题化等待页，再写完整独立文档；图片就绪后 print，afterprint 完成并关闭窗口", async () => {
     isTauriMock.mockReturnValue(false);
     const fake = makePopup();

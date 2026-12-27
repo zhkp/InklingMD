@@ -239,29 +239,55 @@ async function writeSidecars(
  * 等待容器内所有 `<img>` 加载/解码完成（带超时保护）。
  * 导出产物里的本地图片已内联为 data URL，解码很快；远程图片受网络影响，
  * 故必须有超时——导出不能无限等待。
+ *
+ * @returns `true`：预算内全部图片已加载并解码完成（无图也算完成）；
+ *          `false`：超时仍有图片未完结。PDF 两路（桌面打印副本 / 浏览器弹窗）会据此
+ *          追加可见降级告知，不把超时当成就绪；PNG 导出沿用既有的有界等待后继续截图。
  */
-export async function waitForImages(root: ParentNode, timeoutMs: number): Promise<void> {
+export async function waitForImages(root: ParentNode, timeoutMs: number): Promise<boolean> {
   const images = Array.from(root.querySelectorAll("img"));
-  if (images.length === 0) return;
+  if (images.length === 0) return true;
+  /** 超时要能中止仍在等待的监听，避免从不触发的 load/error 永久挂着 */
+  const aborts: (() => void)[] = [];
   const tasks = images.map((img) => {
     const decode = () => ("decode" in img ? img.decode().catch(() => {}) : Promise.resolve());
     // `complete` 已为 true 但 `naturalWidth === 0` 是**加载失败**：load/error 事件
     // 早已错过，再挂监听只会白等满超时（每张坏图 3s）
     if (img.complete) return decode();
     return new Promise<void>((resolve) => {
-      const onFinish = () => {
-        img.removeEventListener("load", onFinish);
-        img.removeEventListener("error", onFinish);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        img.removeEventListener("load", finish);
+        img.removeEventListener("error", finish);
         void decode().then(resolve);
       };
-      img.addEventListener("load", onFinish);
-      img.addEventListener("error", onFinish);
+      const abort = () => {
+        if (done) return;
+        done = true;
+        img.removeEventListener("load", finish);
+        img.removeEventListener("error", finish);
+        resolve();
+      };
+      img.addEventListener("load", finish);
+      img.addEventListener("error", finish);
+      aborts.push(abort);
     });
   });
-  await Promise.race([
-    Promise.all(tasks),
-    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
-  ]);
+  // 返回是否在预算内全部完结：超时返回 false，由调用方作为可见降级告知（不静默当就绪）
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      for (const abort of aborts) abort();
+      resolve(false);
+    }, timeoutMs);
+  });
+  const allReady = Promise.all(tasks).then(() => true);
+  const result = await Promise.race([allReady, timedOut]);
+  // 全部就绪（或提前失败）时清掉未触发的超时计时器，避免 3s 悬挂定时器
+  if (timer !== undefined) clearTimeout(timer);
+  return result;
 }
 
 function escapeHTML(s: string): string {
@@ -525,40 +551,51 @@ class PopupClosedError extends Error {
   }
 }
 
+type WindowLoadOutcome = "loaded" | "timeout" | "closed";
+
 /**
  * 等独立窗口里的文档进入 load（就绪则立即返回）。
  * 加超时 + pagehide/closed 轮询：文档含慢/不可达外部资源时不能无限等 load，
  * 用户提前关闭窗口时要立即收敛，否则进度弹窗会卡在「等待资源就绪」。
+ *
+ * @returns `"loaded"`：load 正常完成；`"timeout"`：超时未完成（调用方须作为可见降级
+ *          告知，不能静默当就绪打印缺图 PDF）；`"closed"`：pagehide / 关窗 / 读取异常。
  */
-function waitForWindowLoad(win: Window, timeoutMs: number): Promise<void> {
+function waitForWindowLoad(win: Window, timeoutMs: number): Promise<WindowLoadOutcome> {
   return new Promise((resolve) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
-    const finish = () => {
+    const onLoad = () => finish("loaded");
+    const onPageHide = () => finish("closed");
+    const finish = (outcome: WindowLoadOutcome) => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       if (poll !== undefined) clearInterval(poll);
       try {
-        win.removeEventListener("load", finish);
-        win.removeEventListener("pagehide", finish);
+        win.removeEventListener("load", onLoad);
+        win.removeEventListener("pagehide", onPageHide);
       } catch {}
-      resolve();
+      resolve(outcome);
     };
-    timer = setTimeout(finish, timeoutMs);
+    timer = setTimeout(() => finish("timeout"), timeoutMs);
     try {
-      if (win.document.readyState === "complete" || win.closed) {
-        finish();
+      if (win.closed) {
+        finish("closed");
         return;
       }
-      win.addEventListener("load", finish, { once: true });
-      win.addEventListener("pagehide", finish, { once: true });
+      if (win.document.readyState === "complete") {
+        finish("loaded");
+        return;
+      }
+      win.addEventListener("load", onLoad, { once: true });
+      win.addEventListener("pagehide", onPageHide, { once: true });
       poll = setInterval(() => {
-        if (win.closed) finish();
+        if (win.closed) finish("closed");
       }, 50);
     } catch {
-      finish();
+      finish("closed");
     }
   });
 }
@@ -621,8 +658,13 @@ async function runInPlacePrint(
     mounted = mountPrintRoot(content.prepared.root);
     feedback.updatePdf("waiting-assets", "正在等待图片与字体就绪，避免打印出空白页…");
     // 打印前确保资源就位（#372 / #495 验收项）：脚本已内联图片，仍显式等解码
-    await waitForImages(mounted.root, IMAGE_WAIT_MS);
+    const imagesReady = await waitForImages(mounted.root, IMAGE_WAIT_MS);
     if (settled) return;
+    if (!imagesReady) {
+      warnings.push(
+        "打印图片等待超时：仍有图片未加载完成，打印结果可能缺图",
+      );
+    }
     if (typeof window.print !== "function") {
       settled = true;
       detachToken();
@@ -785,19 +827,28 @@ async function exportPdfViaPopup(
     if (popup.closed) throw new PopupClosedError();
     writePopupDocument(popup, fullHTML);
     feedback.updatePdf("waiting-assets", "正在等待打印页面中的图片与字体就绪…");
-    await waitForWindowLoad(popup, IMAGE_WAIT_MS);
+    const loadOutcome = await waitForWindowLoad(popup, IMAGE_WAIT_MS);
     if (token.cancelled) {
       closeWindowSafely(popup);
       return;
     }
-    if (popup.closed) throw new PopupClosedError();
+    if (popup.closed || loadOutcome === "closed") throw new PopupClosedError();
     // 打印前确保资源就位（#372 验收项）：`load` 之后仍显式等一次图片解码
-    await waitForImages(popup.document, IMAGE_WAIT_MS);
+    const imagesReady = await waitForImages(popup.document, IMAGE_WAIT_MS);
     if (token.cancelled) {
       closeWindowSafely(popup);
       return;
     }
     if (popup.closed) throw new PopupClosedError();
+    if (loadOutcome === "timeout" || !imagesReady) {
+      // 超时不能当成「已就绪」静默打印：作为降级告知挂在完成态，不自动收起
+      const pendingParts: string[] = [];
+      if (loadOutcome === "timeout") pendingParts.push("页面加载未完成");
+      if (!imagesReady) pendingParts.push("仍有图片未加载完成");
+      popupWarnings.push(
+        `打印页面资源等待超时：${pendingParts.join("、")}，打印结果可能缺图`,
+      );
+    }
   } catch (e) {
     if (token.cancelled) {
       closeWindowSafely(popup);
@@ -1094,6 +1145,7 @@ export async function exportPNG(
   document.body.appendChild(themeRoot);
 
   // 等待离屏容器内所有图片加载/解码完成（带 3s 超时保护）
+  // 返回值仅 PDF 两路用于「超时降级告知」；PNG 沿用既有有界等待后继续截图
   await waitForImages(themeRoot, IMAGE_WAIT_MS);
 
   try {
