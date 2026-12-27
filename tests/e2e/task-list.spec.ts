@@ -79,13 +79,25 @@ async function listMarkerNames(page: Page): Promise<string[]> {
   }
 }
 
-/** 等待 DOM 选区落到指定字符偏移（以浏览器真实选区为准，不靠固定按键次数赌时序） */
+/**
+ * 等待 DOM 选区落到指定字符偏移，并等 ProseMirror 的 state.selection 追上：
+ * 方向键 / Home / End 走浏览器原生选区变化，PM 在 selectionchange 后异步（flushSoon ~20ms）
+ * 才把 DOM 选区读回 state；只等 DOM 到位就按 Enter 会在慢机上切在旧位置（Linux CI 实测）。
+ */
 async function caretOffset(page: Page, expected: number): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => window.getSelection()?.anchorOffset ?? -1), {
       timeout: 5_000,
     })
     .toBe(expected);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => setTimeout(resolve, 120)),
+        );
+      }),
+  );
 }
 
 /** 页面内读取 --accent 的解析后 rgb 值（避免在测试里硬编码颜色） */
