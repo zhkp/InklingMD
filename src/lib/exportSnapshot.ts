@@ -407,8 +407,79 @@ function rebuildUnrenderedMath(clone: HTMLElement): string[] {
   return dedupe(notes);
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/**
+ * #496：任务项 NodeView 的复选框是编辑态控件（button + role=checkbox + tabindex +
+ * title + aria-label），产物里不能留——导出的独立 HTML 不该有能 Tab 聚焦却点不动的
+ * 死按钮，富文本粘贴更不该出现裸控件。
+ *
+ * 静态化为纯展示结构：<span class="task-checkbox task-checkbox-static"> 内嵌内联 SVG，
+ * 描边/填充用 presentation attribute（currentColor）自带，不依赖应用 CSS → 无样式的
+ * 富文本消费端里「未勾选」只显示空框、「已勾选」才显示勾；应用样式在场时（HTML/PDF/PNG）
+ * 再由 App.css 的 .task-checkbox-static 规则换用主题 token，与编辑器观感一致。
+ * 有序序号由 ol + li 的 UA marker 呈现（DOM 里本就没有序号元素），无需重建。
+ */
+function staticizeTaskItems(clone: HTMLElement): void {
+  for (const li of Array.from(clone.querySelectorAll<HTMLElement>('li[data-item-type="task"]'))) {
+    // 只看本项的直接子级：复选框在 .task-item-row 首位；嵌套子项在 .task-item-body 里
+    const row = Array.from(li.children).find((el) => el.classList.contains("task-item-row"));
+    const button = row
+      ? Array.from(row.children).find(
+          (el) => el.tagName === "BUTTON" && el.classList.contains("task-checkbox"),
+        )
+      : undefined;
+    if (!row || !button) continue;
+    button.replaceWith(buildStaticTaskCheckbox(li.dataset.checked === "true"));
+  }
+}
+
+function buildStaticTaskCheckbox(checked: boolean): HTMLElement {
+  const wrap = document.createElement("span");
+  wrap.className = "task-checkbox task-checkbox-static";
+  wrap.setAttribute("aria-hidden", "true");
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+
+  const outline = document.createElementNS(SVG_NS, "rect");
+  outline.setAttribute("class", "task-checkbox-outline");
+  outline.setAttribute("x", "1");
+  outline.setAttribute("y", "1");
+  outline.setAttribute("width", "16");
+  outline.setAttribute("height", "16");
+  outline.setAttribute("rx", "4.5");
+  outline.setAttribute("fill", "none");
+  outline.setAttribute("stroke", "currentColor");
+  outline.setAttribute("stroke-width", "1.5");
+  svg.appendChild(outline);
+
+  if (checked) {
+    // 已勾选才画勾；未勾选项没有这条 path（无 CSS 的消费端也不会显示勾）
+    const tick = document.createElementNS(SVG_NS, "path");
+    tick.setAttribute("class", "task-checkbox-tick");
+    tick.setAttribute("d", "M5 9.2l2.6 2.6L13 6.4");
+    tick.setAttribute("fill", "none");
+    tick.setAttribute("stroke", "currentColor");
+    tick.setAttribute("stroke-width", "2.2");
+    tick.setAttribute("stroke-linecap", "round");
+    tick.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(tick);
+  }
+
+  wrap.appendChild(svg);
+  return wrap;
+}
+
 /** 摘掉编辑态控件与属性（结构性删除，不靠 CSS 隐藏） */
 function stripChrome(clone: HTMLElement): void {
+  // 任务复选框先静态化（依赖原 button 定位），再删其余编辑态控件
+  staticizeTaskItems(clone);
   for (const el of Array.from(clone.querySelectorAll(CHROME_SELECTOR))) el.remove();
 
   for (const el of [clone, ...Array.from(clone.querySelectorAll(CHROME_CLASS_SELECTOR))]) {
