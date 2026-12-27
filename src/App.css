@@ -924,6 +924,126 @@ button.save-indicator:focus-visible {
   accent-color: var(--accent);
 }
 
+/* 任务列表（#496）：复选框由 task-list-item-view.ts 的 NodeView 渲染。
+   布局：li 为两列网格——复选框列与 ul/ol 左内边距等宽，li 同量左移，正文左缘
+   与普通列表项对齐；无序项不再画圆点，复选框落在圆点位置。有序任务项在最左侧
+   保留序号列（`1. [ ]`），正文仍与普通列表对齐。 */
+.editor-scroll .milkdown li.task-item {
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1.55rem minmax(0, 1fr);
+  align-items: start;
+  margin-left: -1.55rem;
+}
+.editor-scroll .milkdown li.task-item[data-list-type="ordered"] {
+  grid-template-columns: 1.3em 1.55rem minmax(0, 1fr);
+  margin-left: calc(-1.55rem - 1.3em);
+}
+.editor-scroll .milkdown .task-item-ordinal {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--content-line-height);
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+.editor-scroll .milkdown .task-item-body {
+  min-width: 0;
+}
+.editor-scroll .milkdown .task-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 24px;
+  height: calc(1em * var(--content-line-height));
+  min-height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+.editor-scroll .milkdown .task-checkbox-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--text-faint);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent-fg);
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
+}
+.editor-scroll .milkdown .task-checkbox-box svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+  opacity: 0;
+  transform: scale(0.6);
+  transition:
+    opacity var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
+}
+.editor-scroll .milkdown .task-checkbox:hover .task-checkbox-box {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+.editor-scroll .milkdown .task-checkbox:active .task-checkbox-box {
+  transform: scale(0.92);
+}
+.editor-scroll .milkdown .task-checkbox[aria-checked="true"] .task-checkbox-box {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.editor-scroll .milkdown .task-checkbox[aria-checked="true"] .task-checkbox-box svg {
+  opacity: 1;
+  transform: scale(1);
+}
+.editor-scroll .milkdown .task-checkbox[aria-checked="true"]:hover .task-checkbox-box {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+.editor-scroll .milkdown .task-checkbox:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.editor-scroll .milkdown .task-checkbox:disabled {
+  cursor: default;
+}
+.editor-scroll .milkdown .task-checkbox:disabled .task-checkbox-box {
+  opacity: 0.6;
+}
+/* 已完成项：文字弱化 + 删除线（不只靠颜色区分：勾选图形 + 删除线 + aria-checked）；
+   只作用于本项自己的段落，嵌套子项不受影响 */
+.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-body > p {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--text-faint);
+}
+@media (prefers-reduced-motion: reduce) {
+  .editor-scroll .milkdown .task-checkbox-box,
+  .editor-scroll .milkdown .task-checkbox-box svg {
+    transition: none;
+  }
+  .editor-scroll .milkdown .task-checkbox:active .task-checkbox-box {
+    transform: none;
+  }
+}
+
 /* 引用：细竖线 + 纸感底，段落继承引用色 */
 .editor-scroll .milkdown blockquote {
   margin: 1.4rem 0;

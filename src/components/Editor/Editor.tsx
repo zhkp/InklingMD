@@ -23,6 +23,7 @@ import "@milkdown/kit/prose/tables/style/tables.css";
 // TableToolbar 已提升到 App.tsx 的 topbar 下方作为固定非滚动行，
 // 此处不再内部渲染；inTable 状态通过 onInTableChange 回调外露。
 import { codeBlockView } from "./code-block-view";
+import { taskListItemView } from "./task-list-item-view";
 import { imageView, refreshImageDocumentPaths } from "./image-node-view";
 import { imageUploadPlugin } from "./image-upload";
 import { smartPastePlugin } from "./smart-paste";
@@ -337,6 +338,8 @@ function EditorInner({
           })
           .use(commonmark)
           .use(gfm)
+          // 任务列表：为 checked 为布尔的 list_item 渲染真实复选框并绑定切换（#496）
+          .use(taskListItemView)
           // 列宽拖拽调整（gfm 默认未启用，需单独引入）
           .use(columnResizingPlugin)
           // 代码块：CodeMirror 高亮 + 行号 + 语言切换

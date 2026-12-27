@@ -115,11 +115,14 @@
      --content-list-item-gap 掌管，而不是在 li 内再叠加 --content-paragraph-gap。 */
 .editor-scroll .milkdown td p,
 .editor-scroll .milkdown th p,
-.editor-scroll .milkdown li > p {
+.editor-scroll .milkdown li > p,
+.editor-scroll .milkdown li > .task-item-body > p {
   margin-block: 0;
 }
-/* 松列表：同一 li 内多个段落仍保留段间呼吸，不贴成一行 */
-.editor-scroll .milkdown li > p + p {
+/* 松列表：同一 li 内多个段落仍保留段间呼吸，不贴成一行
+   （#496 任务列表项的正文挂在 .task-item-body 包装下，同口径覆盖） */
+.editor-scroll .milkdown li > p + p,
+.editor-scroll .milkdown li > .task-item-body > p + p {
   margin-top: var(--content-list-item-gap);
 }
 .editor-scroll .milkdown ul,
@@ -131,7 +134,9 @@
   line-height: var(--content-line-height);
 }
 .editor-scroll .milkdown li > ul,
-.editor-scroll .milkdown li > ol {
+.editor-scroll .milkdown li > ol,
+.editor-scroll .milkdown li > .task-item-body > ul,
+.editor-scroll .milkdown li > .task-item-body > ol {
   margin-block: var(--content-nested-list-gap);
 }
 .editor-scroll .milkdown blockquote {
