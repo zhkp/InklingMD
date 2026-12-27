@@ -163,10 +163,15 @@ beforeEach(() => {
     writable: true,
     value: decodeMock,
   });
-  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-    cb(0);
-    return 0;
-  });
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    function (this: unknown, cb: FrameRequestCallback) {
+      // 浏览器/WebView2 的 rAF 是 Window 方法：脱离 receiver 调用会抛 Illegal invocation
+      if (this !== globalThis) throw new TypeError("Illegal invocation");
+      cb(0);
+      return 0;
+    },
+  );
 });
 
 afterEach(() => {
@@ -265,6 +270,30 @@ describe("#495 PDF 导出：桌面端当前 WebView 打印", () => {
     expect(useExportFeedback.getState().pdf.phase).toBe("done");
     expect(document.getElementById(PRINT_ROOT_ID)).toBeNull();
     expect(document.getElementById(PRINT_STYLE_ID)).toBeNull();
+  });
+
+  it("requestAnimationFrame 以 window 作为 receiver 调用（避免 Illegal invocation）", async () => {
+    isTauriMock.mockReturnValue(true);
+    overrideWindow("open", vi.fn(() => null));
+    const printMock = vi.fn();
+    overrideWindow("print", printMock);
+    let receiver: unknown = null;
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      function (this: unknown, cb: FrameRequestCallback) {
+        receiver = this;
+        if (this !== globalThis) throw new TypeError("Illegal invocation");
+        cb(0);
+        return 0;
+      },
+    );
+
+    const pending = exportPDF(() => editorWith("<h1>标题</h1>"));
+    await waitUntil(() => printMock.mock.calls.length === 1);
+    expect(receiver).toBe(globalThis);
+    window.dispatchEvent(new Event("afterprint"));
+    await pending;
+    expect(useExportFeedback.getState().pdf.phase).toBe("done");
   });
 
   it("打印后环境不派发 afterprint：提供取消等待通道，取消即清理打印副本并结束等待", async () => {
@@ -471,6 +500,28 @@ describe("#495 PDF 导出：浏览器独立打印窗口与回退", () => {
     expect(pdf.error?.detail).toContain("SecurityError");
     expect(pdf.actions.fallback?.label).toBe("在当前窗口打印");
     expect(pdf.actions.retry).toBeTypeOf("function");
+  });
+
+  it("rAF 调用异常时浏览器打印阶段收敛为错误态：不 uncaught、不卡在 printing、关闭孤立窗口", async () => {
+    isTauriMock.mockReturnValue(false);
+    const fake = makePopup();
+    overrideWindow("open", vi.fn(() => fake.popup));
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      function () {
+        throw new TypeError("Illegal invocation");
+      },
+    );
+
+    await exportPDF(() => editorWith("<h1>标题</h1>"));
+
+    const { pdf } = useExportFeedback.getState();
+    expect(pdf.phase).toBe("error");
+    expect(pdf.error?.code).toBe(PDF_ERROR_CODES.printFailed);
+    expect(pdf.error?.detail).toContain("Illegal invocation");
+    expect(fake.popup.closed).toBe(true);
+    expect(fake.popup.print).not.toHaveBeenCalled();
+    expect(pdf.actions.fallback?.label).toBe("在当前窗口打印");
   });
 
   it("写入打印文档失败：归因为 PDF_POPUP_WRITE_FAILED 并关闭孤立窗口", async () => {

@@ -337,7 +337,8 @@ function nextPaint(): Promise<void> {
       resolve();
     };
     timer = setTimeout(finish, 50);
-    raf(finish);
+    // rAF 是 Window 的方法：脱离 receiver 调用在浏览器/WebView2 会抛 Illegal invocation
+    raf.call(globalThis, finish);
   });
 }
 
@@ -743,7 +744,17 @@ async function exportPdfViaPopup(
     resolveWait?.();
   };
   cancelPrint = () => finish("cancel");
-  await nextPaint();
+  try {
+    await nextPaint();
+  } catch (e) {
+    if (!settled) {
+      settled = true;
+      detach();
+      closeWindowSafely(popup);
+      feedback.failPdf(pdfPrintFailedError(pdfErrorDetail(e)), { retry, fallback });
+    }
+    return;
+  }
   if (settled) return;
   if (popup.closed) {
     settled = true;
