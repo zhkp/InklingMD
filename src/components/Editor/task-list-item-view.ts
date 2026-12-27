@@ -1,10 +1,10 @@
-// 任务列表项 NodeView（issue #496）
+// 任务列表项 NodeView 与交互（issue #496）
 //
 // 背景：@milkdown/preset-gfm 的 extendListItemSchemaForTask 只给 list_item 增加 checked
 // 属性，并在 toDOM 输出 data-item-type="task" / data-checked 的 <li>——不生成真实复选框，
 // 也不绑定切换交互，于是 `- [x]` / `- [ ]` 在富文本视图里退化成普通列表。
 //
-// 本文件为任务项（checked 为布尔）提供 NodeView：
+// 本文件为任务项（checked 为布尔）提供 NodeView 与键盘交互：
 // - 渲染真实的 <button role="checkbox" aria-checked>，而不是 <input type="checkbox">：
 //   第三方 Typora 主题普遍用 `#write input[type=checkbox]` 隐藏原生 input 再自行绘制
 //   （drake / lapis 实测），原生 input 会被主题改写藏掉；button + role=checkbox 既有
@@ -14,11 +14,20 @@
 //   `- [x]` / `- [ ]`（markdown-serialize.ts 的 #284/#286 规整逻辑不变）。
 // - mousedown 阻止默认行为与冒泡（同 mermaid-view 工具栏按钮的既有约定），点击复选框
 //   不把焦点/选区从编辑器文本上抢走；Tab 聚焦后 Space/Enter 由按钮原生激活。
-// - 普通列表项（checked == null）返回 null，交回 ProseMirror 默认渲染，行为与 DOM 不变。
+// - Enter 切分：拆分出的新任务项一律 checked=false（上游 splitListItem 会复制原项的
+//   checked，勾选项后按 Enter 会得到一条「已完成」的空待办）；普通列表项仍走默认命令。
+// - DOM：li 保持 display:list-item（CSS 不改成 grid/flex），让 UA list-item 计数器对
+//   全部 li 连续自增——混合有序列表里普通项与任务项共用同一序号序列；行内容器
+//   .task-item-row 排「复选框 + 正文」，有序任务项用 UA 序号（与普通项同列同序）。
+// - 只读态：view.setProps({ editable }) 不会触发 NodeView.update，由配套插件在
+//   view 更新时把 disabled 同步到所有已挂载的复选框。
 
 import { $view } from "@milkdown/kit/utils";
 import { listItemSchema } from "@milkdown/kit/preset/commonmark";
 import type { Node as PMNode } from "@milkdown/kit/prose/model";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
+import { splitListItem } from "@milkdown/kit/prose/schema-list";
 import type {
   EditorView as PMView,
   NodeView,
@@ -45,17 +54,37 @@ function syncTaskAttrs(dom: HTMLElement, node: PMNode): void {
   dom.dataset.checked = String(checked);
 }
 
+/** 每个 EditorView 已挂载的任务项视图（editable 变化时由插件统一同步 disabled） */
+const taskViewsByEditor = new WeakMap<PMView, Set<TaskItemNodeView>>();
+
+function registerTaskView(view: PMView, item: TaskItemNodeView): void {
+  let set = taskViewsByEditor.get(view);
+  if (!set) {
+    set = new Set();
+    taskViewsByEditor.set(view, set);
+  }
+  set.add(item);
+}
+
+function unregisterTaskView(view: PMView, item: TaskItemNodeView): void {
+  taskViewsByEditor.get(view)?.delete(item);
+}
+
 /**
  * 任务列表项的 ProseMirror NodeView。
  *
  * DOM 结构：
  *   <li class="task-item" data-item-type="task" data-checked=…>
- *     <span class="task-item-ordinal" aria-hidden="true">1.</span>   ← 仅有序任务列表可见
- *     <button class="task-checkbox" role="checkbox" aria-checked=… aria-label=…>
- *       <span class="task-checkbox-box"><svg …/></span>
- *     </button>
- *     <div class="task-item-body">…ProseMirror 子节点…</div>
+ *     <div class="task-item-row">
+ *       <button class="task-checkbox" role="checkbox" aria-checked=… aria-label=…>
+ *         <span class="task-checkbox-box"><svg …/></span>
+ *       </button>
+ *       <div class="task-item-body">…ProseMirror 子节点…</div>
+ *     </div>
  *   </li>
+ *
+ * 有序任务项的序号由 UA 的 `::marker` 画在 li 的 gutter 里（与普通有序项同一列、
+ * 同一 list-item counter），DOM 里不再自带序号列。
  */
 export class TaskItemNodeView implements NodeView {
   dom: HTMLLIElement;
@@ -64,7 +93,7 @@ export class TaskItemNodeView implements NodeView {
   private view: PMView;
   private getPos: () => number | undefined;
   private checkbox: HTMLButtonElement;
-  private ordinal: HTMLSpanElement;
+  private row: HTMLDivElement;
 
   constructor(node: PMNode, view: PMView, getPos: () => number | undefined) {
     this.node = node;
@@ -74,10 +103,8 @@ export class TaskItemNodeView implements NodeView {
     this.dom = document.createElement("li");
     this.dom.className = "task-item";
 
-    // 有序任务列表保留序号（`1. [ ]`）；无序任务项的圆点位置让给复选框
-    this.ordinal = document.createElement("span");
-    this.ordinal.className = "task-item-ordinal";
-    this.ordinal.setAttribute("aria-hidden", "true");
+    this.row = document.createElement("div");
+    this.row.className = "task-item-row";
 
     this.checkbox = document.createElement("button");
     this.checkbox.type = "button";
@@ -101,7 +128,9 @@ export class TaskItemNodeView implements NodeView {
     this.contentDOM = document.createElement("div");
     this.contentDOM.className = "task-item-body";
 
-    this.dom.append(this.ordinal, this.checkbox, this.contentDOM);
+    this.row.append(this.checkbox, this.contentDOM);
+    this.dom.append(this.row);
+    registerTaskView(view, this);
     this.sync();
   }
 
@@ -145,11 +174,15 @@ export class TaskItemNodeView implements NodeView {
     this.checkbox.setAttribute("aria-checked", String(checked));
     this.checkbox.setAttribute("aria-label", taskItemAccessibleName(node));
     this.checkbox.title = checked ? "标记为未完成" : "标记为已完成";
-    this.checkbox.disabled = !this.view.editable;
+    this.syncEditable();
+  }
 
-    const ordered = node.attrs.listType === "ordered";
-    this.ordinal.hidden = !ordered;
-    this.ordinal.textContent = ordered ? String(node.attrs.label ?? "") : "";
+  /**
+   * 只读态同步：setProps({ editable }) 不会触发 NodeView.update，
+   * 由 taskListItemKeymapPlugin 的 view.update 在 editorView.editable 变化时调用。
+   */
+  syncEditable(): void {
+    this.checkbox.disabled = !this.view.editable;
   }
 
   update(node: PMNode): boolean {
@@ -175,7 +208,100 @@ export class TaskItemNodeView implements NodeView {
   destroy(): void {
     this.checkbox.removeEventListener("mousedown", this.onMouseDown);
     this.checkbox.removeEventListener("click", this.onClick);
+    unregisterTaskView(this.view, this);
   }
+}
+
+/** 选区所在（最近的）list_item 任务项深度；非任务项或不在列表项内返回 -1 */
+function taskItemDepthAt(state: EditorState): number {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    if (node.type.name !== "list_item") continue;
+    return typeof node.attrs.checked === "boolean" ? d : -1;
+  }
+  return -1;
+}
+
+/**
+ * Enter 切分任务项：沿用 splitListItem 处理段落/嵌套/选区映射，再把切出的新任务项
+ * 置为 checked=false（上游会复制原项的 checked，勾选项后按 Enter 会得到已完成空项）。
+ * - 原项（含其 checked）保持不变；
+ * - 普通列表项（checked 非布尔）返回 false，交回默认命令链，行为不变；
+ * - 空嵌套项分支由 createAndFill 建新项，会丢 label/listType/spread：沿用原任务项。
+ */
+export function splitTaskItem(
+  state: EditorState,
+  dispatch?: (tr: Transaction) => void,
+): boolean {
+  const depth = taskItemDepthAt(state);
+  if (depth < 0) return false;
+  const original = state.selection.$from.node(depth);
+
+  const holder: { tr: Transaction | null } = { tr: null };
+  const handled = splitListItem(original.type)(state, (tr) => {
+    holder.tr = tr;
+  });
+  if (!handled) return false;
+  if (!dispatch) return true;
+  const splitTr = holder.tr;
+  if (!splitTr) return false;
+
+  // 分割后选区落在新切出的列表项内（首段末尾 / 段中 / 空嵌套项三种分支都成立）
+  const $sel = splitTr.selection.$from;
+  for (let d = $sel.depth; d > 0; d--) {
+    const node = $sel.node(d);
+    if (node.type.name !== "list_item") continue;
+    if (node.attrs.checked !== false) {
+      splitTr.setNodeMarkup($sel.before(d), undefined, {
+        ...node.attrs,
+        label: original.attrs.label,
+        listType: original.attrs.listType,
+        spread: original.attrs.spread,
+        checked: false,
+      });
+    }
+    break;
+  }
+
+  dispatch(splitTr);
+  return true;
+}
+
+export const taskListItemPluginKey = new PluginKey("inkling-task-list-item");
+
+/**
+ * 任务列表配套插件（须在 prosePluginsCtx 中位于 keymap 之前，才能先于默认 Enter 生效）：
+ * - handleKeyDown：Enter 在任务项内走 splitTaskItem（新项未勾选）；
+ * - view.update：editorView.editable 变化时立即同步全部任务复选框的 disabled。
+ */
+export function taskListItemKeymapPlugin(): Plugin {
+  return new Plugin({
+    key: taskListItemPluginKey,
+    props: {
+      handleKeyDown(view, event) {
+        if (event.key !== "Enter") return false;
+        if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+        if (event.isComposing || event.keyCode === 229) return false;
+        return splitTaskItem(view.state, (tr) => view.dispatch(tr));
+      },
+    },
+    view(editorView) {
+      let editable = editorView.editable;
+      return {
+        update(view) {
+          if (view.editable === editable) return;
+          editable = view.editable;
+          const set = taskViewsByEditor.get(view);
+          if (!set) return;
+          for (const item of set) item.syncEditable();
+        },
+        destroy() {
+          taskViewsByEditor.delete(editorView);
+        },
+      };
+    },
+  });
 }
 
 /**

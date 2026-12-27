@@ -906,7 +906,18 @@ button.save-indicator:focus-visible {
 .editor-scroll .milkdown ul,
 .editor-scroll .milkdown ol {
   margin: 0.85rem 0;
-  padding-left: 1.55rem;
+  /* 列表 gutter（#496）：普通列表与任务列表布局共用同一变量，不再散落 1.55rem 字面量 */
+  --list-gutter: 1.55rem;
+  padding-left: var(--list-gutter);
+}
+/* 含任务项的列表把 gutter 加宽到能容纳控件且不越出列表盒：
+   - 无序：24px 复选框热区 + ≥8px 正文留白（复选框/普通圆点落在 gutter 中央）
+   - 有序：3 位序号（100.）+ 序号→复选框留白（序号由 UA ::marker 画在 gutter） */
+.editor-scroll .milkdown ul:has(> li.task-item) {
+  --list-gutter: 2.25rem;
+}
+.editor-scroll .milkdown ol:has(> li.task-item) {
+  --list-gutter: 2.75rem;
 }
 .editor-scroll .milkdown li {
   margin: 0.3rem 0;
@@ -925,36 +936,54 @@ button.save-indicator:focus-visible {
 }
 
 /* 任务列表（#496）：复选框由 task-list-item-view.ts 的 NodeView 渲染。
-   布局：li 为两列网格——复选框列与 ul/ol 左内边距等宽，li 同量左移，正文左缘
-   与普通列表项对齐；无序项不再画圆点，复选框落在圆点位置。有序任务项在最左侧
-   保留序号列（`1. [ ]`），正文仍与普通列表对齐。 */
-.editor-scroll .milkdown li.task-item {
+   - li 保持 display:list-item（不改成 grid/flex）：UA 的 list-item 计数器对全部 li
+     连续自增，混合有序列表里普通项与任务项共用同一序号序列，不会从 1 重启；
+   - 无序任务项不画圆点（list-style:none 仍参与 counter）；有序任务项保留 UA 序号，
+     与普通有序项同列同序（DOM 不再自带序号列，3 位以上序号也不溢出）；
+   - 行内容器 .task-item-row 排「复选框 + 正文」；无序行用负 margin 拉回所在 ul 的
+     gutter（只填列表自身 padding，不越出列表盒，引用块/表格单元格内不侵入父容器）。 */
+.editor-scroll .milkdown ul > li.task-item {
   list-style: none;
+}
+.editor-scroll .milkdown li.task-item > .task-item-row {
   display: grid;
-  grid-template-columns: 1.55rem minmax(0, 1fr);
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 8px;
   align-items: start;
-  margin-left: -1.55rem;
 }
-.editor-scroll .milkdown li.task-item[data-list-type="ordered"] {
-  grid-template-columns: 1.3em 1.55rem minmax(0, 1fr);
-  margin-left: calc(-1.55rem - 1.3em);
+.editor-scroll .milkdown ul > li.task-item > .task-item-row {
+  grid-template-columns: var(--list-gutter) minmax(0, 1fr);
+  column-gap: 0;
+  margin-left: calc(-1 * var(--list-gutter));
 }
-.editor-scroll .milkdown .task-item-ordinal {
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  line-height: var(--content-line-height);
-  text-align: right;
-  user-select: none;
+/* 混合无序列表（普通项 + 任务项）：普通项圆点改画在与复选框同一 gutter 列（gutter 中央），
+   否则 UA 圆点贴近正文、复选框居中，两列错位 */
+.editor-scroll .milkdown ul:has(> li.task-item) > li:not(.task-item) {
+  list-style: none;
+  position: relative;
+}
+.editor-scroll .milkdown ul:has(> li.task-item) > li:not(.task-item)::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--list-gutter) / -2 - 0.17em);
+  top: calc((1em * var(--content-line-height) - 0.34em) / 2);
+  width: 0.34em;
+  height: 0.34em;
+  border-radius: 50%;
+  background: var(--accent);
   pointer-events: none;
 }
 .editor-scroll .milkdown .task-item-body {
   min-width: 0;
 }
+/* 复选框：24px 点击热区（≥24×24）+ 18px 视觉方框；无序项居中于 gutter（与圆点同列），
+   有序项占行首 24px 列（序号后与正文前各留 6px 序号留白 / 8px 列间留白） */
 .editor-scroll .milkdown .task-checkbox {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
+  justify-self: center;
+  width: 24px;
   min-width: 24px;
   height: calc(1em * var(--content-line-height));
   min-height: 24px;
@@ -997,11 +1026,12 @@ button.save-indicator:focus-visible {
     opacity var(--duration) var(--ease),
     transform var(--duration) var(--ease);
 }
-.editor-scroll .milkdown .task-checkbox:hover .task-checkbox-box {
+/* hover / active 只对可用按钮生效：禁用态不出现强调色描边、底色或按压缩放 */
+.editor-scroll .milkdown button.task-checkbox:not(:disabled):hover .task-checkbox-box {
   border-color: var(--accent);
   background: var(--accent-subtle);
 }
-.editor-scroll .milkdown .task-checkbox:active .task-checkbox-box {
+.editor-scroll .milkdown button.task-checkbox:not(:disabled):active .task-checkbox-box {
   transform: scale(0.92);
 }
 .editor-scroll .milkdown .task-checkbox[aria-checked="true"] .task-checkbox-box {
@@ -1012,23 +1042,44 @@ button.save-indicator:focus-visible {
   opacity: 1;
   transform: scale(1);
 }
-.editor-scroll .milkdown .task-checkbox[aria-checked="true"]:hover .task-checkbox-box {
+.editor-scroll .milkdown button.task-checkbox[aria-checked="true"]:not(:disabled):hover .task-checkbox-box {
   border-color: var(--accent-hover);
   background: var(--accent-hover);
 }
-.editor-scroll .milkdown .task-checkbox:focus-visible {
+.editor-scroll .milkdown button.task-checkbox:focus-visible {
   outline: none;
   box-shadow: var(--ring);
 }
-.editor-scroll .milkdown .task-checkbox:disabled {
+.editor-scroll .milkdown button.task-checkbox:disabled {
   cursor: default;
 }
-.editor-scroll .milkdown .task-checkbox:disabled .task-checkbox-box {
-  opacity: 0.6;
+.editor-scroll .milkdown button.task-checkbox:disabled .task-checkbox-box {
+  opacity: 0.55;
+}
+/* 导出/富文本复制的静态复选框（exportSnapshot 静态化后）：无 CSS 时靠 SVG 自身
+   currentColor 呈现「空框 / 带勾」，应用样式在场时（HTML/PDF/PNG）与编辑器观感一致 */
+.editor-scroll .milkdown .task-checkbox-static {
+  cursor: default;
+  pointer-events: none;
+}
+.editor-scroll .milkdown .task-checkbox-static svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.editor-scroll .milkdown .task-checkbox-static .task-checkbox-outline {
+  stroke: var(--text-faint);
+}
+.editor-scroll .milkdown li.task-item[data-checked="true"] .task-checkbox-static .task-checkbox-outline {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+.editor-scroll .milkdown li.task-item[data-checked="true"] .task-checkbox-static .task-checkbox-tick {
+  stroke: var(--accent-fg);
 }
 /* 已完成项：文字弱化 + 删除线（不只靠颜色区分：勾选图形 + 删除线 + aria-checked）；
    只作用于本项自己的段落，嵌套子项不受影响 */
-.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-body > p {
+.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-row > .task-item-body > p {
   color: var(--text-muted);
   text-decoration: line-through;
   text-decoration-thickness: 1px;
@@ -1039,7 +1090,7 @@ button.save-indicator:focus-visible {
   .editor-scroll .milkdown .task-checkbox-box svg {
     transition: none;
   }
-  .editor-scroll .milkdown .task-checkbox:active .task-checkbox-box {
+  .editor-scroll .milkdown button.task-checkbox:active .task-checkbox-box {
     transform: none;
   }
 }

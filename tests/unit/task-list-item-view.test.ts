@@ -13,6 +13,7 @@ import {
   defaultValueCtx,
   editorViewCtx,
   parserCtx,
+  prosePluginsCtx,
   rootCtx,
   serializerCtx,
 } from "@milkdown/kit/core";
@@ -24,8 +25,10 @@ import { Fragment, type Node as PMNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
-  taskListItemView,
+  splitTaskItem,
   taskItemAccessibleName,
+  taskListItemKeymapPlugin,
+  taskListItemView,
 } from "../../src/components/Editor/task-list-item-view";
 
 interface Harness {
@@ -44,6 +47,8 @@ async function createEditor(markdown: string): Promise<Harness> {
     .config((ctx) => {
       ctx.set(rootCtx, host);
       ctx.set(defaultValueCtx, markdown);
+      // 与 Editor.tsx 同口径：Enter 切分任务项 + editable 变化同步（须在默认 keymap 之前）
+      ctx.update(prosePluginsCtx, (ps) => [...ps, taskListItemKeymapPlugin()]);
     })
     .use(commonmark)
     .use(gfm)
@@ -157,7 +162,7 @@ describe("任务列表渲染（#496）", () => {
     expect(serialize(view.state.doc)).toBe("* 普通条目\n\n* [ ] 任务条目\n");
   });
 
-  it("嵌套任务与有序任务列表同样渲染复选框（有序项保留序号）", async () => {
+  it("嵌套任务与有序任务列表同样渲染复选框（有序序号由 UA ::marker 承担，DOM 不再自带序号列）", async () => {
     const { view, serialize } = await createEditor(
       "- [ ] 父任务\n  - [x] 子任务\n\n1. [ ] 第一步\n2. [x] 第二步\n",
     );
@@ -176,15 +181,21 @@ describe("任务列表渲染（#496）", () => {
     expect(parent.querySelector("li.task-item")).toBe(child);
     expect(checkboxOf(parent)).not.toBe(checkboxOf(child));
 
-    // 有序任务项：保留序号列，正文项无序号文本
+    // 行容器结构：li > .task-item-row > (button.task-checkbox + .task-item-body)
+    for (const li of items) {
+      const row = li.children[0] as HTMLElement;
+      expect(row.classList.contains("task-item-row")).toBe(true);
+      expect(row.children[0]).toBe(checkboxOf(li));
+      expect(row.children[1].classList.contains("task-item-body")).toBe(true);
+    }
+
+    // 有序任务项：不再自带序号元素（序号由 UA ::marker 与普通有序项同列同序渲染）；
+    // data-* 镜像保留（序列化与 Typora 主题选择器口径）
     const ordered = items.filter((li) => li.getAttribute("data-list-type") === "ordered");
     expect(ordered).toHaveLength(2);
-    expect(ordered.map((li) => li.querySelector(".task-item-ordinal")?.textContent)).toEqual([
-      "1.",
-      "2.",
-    ]);
-    expect(parent.querySelector(".task-item-ordinal")?.textContent).toBe("");
-    expect(parent.querySelector<HTMLElement>(".task-item-ordinal")!.hidden).toBe(true);
+    expect(ordered.map((li) => li.querySelector(".task-item-ordinal"))).toEqual([null, null]);
+    expect(ordered.map((li) => li.getAttribute("data-label"))).toEqual(["1.", "2."]);
+    expect(parent.getAttribute("data-list-type")).toBe("bullet");
 
     // 序列化往返后四个任务项仍在
     const md = serialize(view.state.doc);
@@ -275,16 +286,141 @@ describe("切换完成状态（#496）", () => {
     expect(buttonOf(view).getAttribute("aria-checked")).toBe("false");
   });
 
-  it("只读态（view.editable=false）点击复选框不修改文档", async () => {
+  it("只读态：setProps({ editable:false }) 无文档变更也立即 disabled，点击无效；恢复可编辑后立即可用", async () => {
     const { view, serialize } = await createEditor("- [ ] 预约民宿\n");
-    view.setProps({ editable: () => false });
     const [li] = taskItems(view);
     const btn = checkboxOf(li);
+    expect(btn.disabled).toBe(false);
 
+    // 不产生任何文档变更：disabled 必须立即同步（不能等下一次 update(node)）
+    view.setProps({ editable: () => false });
+    expect(btn.disabled).toBe(true);
     btn.click();
     expect(listItems(view)[0].node.attrs.checked).toBe(false);
     expect(btn.getAttribute("aria-checked")).toBe("false");
     expect(serialize(view.state.doc)).toBe("* [ ] 预约民宿\n");
+
+    // 恢复可编辑：立即恢复可用，点击重新生效
+    view.setProps({ editable: () => true });
+    expect(btn.disabled).toBe(false);
+    btn.click();
+    expect(listItems(view)[0].node.attrs.checked).toBe(true);
+    expect(btn.getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+/** 在编辑器根节点派发真实 Enter keydown（走 PM editHandlers → 插件 handleKeyDown 链路） */
+function pressEnter(view: EditorView): void {
+  view.dom.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+  );
+}
+
+/** 把光标放到指定段落的末尾 */
+function cursorToParagraphEnd(view: EditorView, text: string): void {
+  const para = paragraphPos(view, text);
+  const end = para + 1 + text.length;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)));
+}
+
+describe("Enter 切分任务项（#496 评审 1）", () => {
+  it("已完成项末尾按 Enter：新项 checked=false，原项保持已完成，序列化为 [ ]", async () => {
+    const { view, serialize } = await createEditor("- [x] 已完成项\n");
+    cursorToParagraphEnd(view, "已完成项");
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items[0].node.attrs.checked).toBe(true);
+    expect(items[1].node.attrs.checked).toBe(false);
+    expect(items[0].node.textContent).toBe("已完成项");
+    expect(items[1].node.textContent).toBe("");
+
+    // DOM：两项都是任务项，新项渲染为未勾选复选框
+    const lis = taskItems(view);
+    expect(lis).toHaveLength(2);
+    expect(checkboxOf(lis[1]).getAttribute("aria-checked")).toBe("false");
+
+    const md = serialize(view.state.doc);
+    expect(md).toContain("[x] 已完成项");
+    expect(md).toMatch(/\* \[ \]/);
+    expect(md).not.toMatch(/\* \[x\]\s*\n/);
+  });
+
+  it("光标在已完成项中间按 Enter：前段保持已完成，后段（新项）未完成", async () => {
+    const { view, serialize } = await createEditor("- [x] 已完成项\n");
+    const para = paragraphPos(view, "已完成项");
+    // 「已完|成项」：光标在已完之后
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, para + 1 + 2)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items[0].node.attrs.checked).toBe(true);
+    expect(items[0].node.textContent).toBe("已完");
+    expect(items[1].node.attrs.checked).toBe(false);
+    expect(items[1].node.textContent).toBe("成项");
+
+    const md = serialize(view.state.doc);
+    expect(md).toContain("[x] 已完");
+    expect(md).toContain("[ ] 成项");
+  });
+
+  it("嵌套任务项内按 Enter：新项为同级未完成任务项，父项与原项不变", async () => {
+    const { view, serialize } = await createEditor("- [ ] 父任务\n  - [x] 子任务\n");
+    cursorToParagraphEnd(view, "子任务");
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([false, true, false]);
+    expect(items[1].node.textContent).toBe("子任务");
+    expect(items[2].node.type.name).toBe("list_item");
+    // 新项与原子项同级（同属内层 bullet_list，位于父任务项内部）
+    expect(view.state.doc.resolve(items[2].pos).parent.type.name).toBe("bullet_list");
+    expect(items[2].pos).toBeGreaterThan(items[0].pos);
+    const lis = taskItems(view);
+    expect(lis).toHaveLength(3);
+    expect(lis[0].querySelectorAll("li.task-item")).toHaveLength(2);
+    expect(checkboxOf(lis[2]).getAttribute("aria-checked")).toBe("false");
+
+    const md = serialize(view.state.doc);
+    expect(md).toContain("[ ] 父任务");
+    expect(md).toContain("[x] 子任务");
+    // 新切出的空任务项：序列化为未勾选任务项（写盘前由 normalizeListPlaceholders 规整空段落）
+    expect(md).toMatch(/\n\s*\* \[ \]/);
+  });
+
+  it("普通列表项按 Enter 行为不变：新项仍是普通列表项（无复选框、checked=null）", async () => {
+    const { view, serialize } = await createEditor("- 普通项\n");
+    cursorToParagraphEnd(view, "普通项");
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([null, null]);
+    expect(taskItems(view)).toHaveLength(0);
+    expect(view.dom.querySelectorAll("li")).toHaveLength(2);
+    expect(view.dom.querySelector('button[role="checkbox"]')).toBeNull();
+    expect(serialize(view.state.doc)).toContain("普通项");
+  });
+
+  it("splitTaskItem 的 can() 探测（不传 dispatch）返回 true 且不修改文档；非任务项返回 false", async () => {
+    const taskHarness = await createEditor("- [x] 已完成项\n");
+    cursorToParagraphEnd(taskHarness.view, "已完成项");
+    const before = taskHarness.view.state.doc;
+    expect(splitTaskItem(taskHarness.view.state)).toBe(true);
+    expect(taskHarness.view.state.doc).toBe(before);
+    expect(listItems(taskHarness.view)).toHaveLength(1);
+
+    const plainHarness = await createEditor("- 普通项\n");
+    cursorToParagraphEnd(plainHarness.view, "普通项");
+    expect(splitTaskItem(plainHarness.view.state)).toBe(false);
   });
 });
 

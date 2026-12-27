@@ -1,37 +1,70 @@
-// 任务列表复选框样式回归（issue #496）
+// 任务列表样式契约（issue #496 + 评审修订 3/4/5）
 //
 // 断言分两类：
 // 1. 真实对比度（从 App.css 的 token 声明解析，不复制颜色）：未选描边/选中勾/已完成文字/
 //    hover 态在浅色与深色下分别达到 WCAG 1.4.11（≥3:1）或 AA 正文（≥4.5:1）；
-// 2. 关键视觉契约（源码事实断言）：18px 圆角方框、青瓷强调色只用于选中/焦点、
-//    已完成用删除线+弱化文字（不只靠颜色）、prefers-reduced-motion 关闭过渡。
+// 2. 布局与交互契约（源码事实断言）：
+//    - 列表 gutter 用 --list-gutter 变量统一，不再散落 1.55rem 字面量；
+//    - 任务 li 保持 display:list-item（UA list-item 计数器对全部 li 连续 → 混合有序列表
+//      共用同一序号序列），有序任务项保留 UA 序号、DOM 无序号列；
+//    - 无序任务行只把行容器拉回所在 ul 的 gutter（负 margin = -1 × gutter，不越出列表盒）；
+//    - 混合无序列表普通项圆点与复选框同一视觉列；复选框→正文 8px 列距；
+//    - 禁用态无强调色 hover / active；导出静态复选框与编辑器观感一致。
 
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse, type Rule, type AtRule } from "postcss";
+import { parse, type AtRule, type Rule } from "postcss";
 import { appThemeTokens, contrastRatio, type TokenResolver } from "../helpers/theme-color";
 
 const APP_CSS = readFileSync(resolve(process.cwd(), "src/App.css"), "utf8");
+const PREFS_CSS = readFileSync(resolve(process.cwd(), "src/theme/preferences.css"), "utf8");
 const root = parse(APP_CSS);
+const prefsRoot = parse(PREFS_CSS);
 
 const norm = (selector: string) => selector.replace(/\s+/g, " ").trim();
 
-/** 取某选择器在 App.css 顶层/媒体查询内的声明（最后一次出现为准） */
-function decl(selector: string, prop: string): string | undefined {
+function declIn(r: typeof root, selector: string, prop: string): string | undefined {
   let value: string | undefined;
-  root.walkRules((rule: Rule) => {
-    if (norm(rule.selector) !== norm(selector)) return;
+  r.walkRules((rule: Rule) => {
+    const parts = rule.selector.split(",").map(norm);
+    if (!parts.includes(norm(selector))) return;
     rule.walkDecls(prop, (d) => {
       value = d.value.trim();
     });
   });
   return value;
 }
+const decl = (selector: string, prop: string) => declIn(root, selector, prop);
+
+/** 选择器列表里是否有某一段满足 predicate（拆开逗号逐段判断，避免误配后代选择器） */
+function selectorPartsMatching(
+  predicate: (part: string) => boolean,
+  opts: { skipMedia?: boolean } = {},
+): Array<{ selector: string; part: string; decls: Record<string, string> }> {
+  const out: Array<{ selector: string; part: string; decls: Record<string, string> }> = [];
+  root.walkRules((rule) => {
+    // App.css 整体包在 @layer base 里（parent 是 atrule），这里只排除 @media 内的规则
+    if (opts.skipMedia && rule.parent?.type === "atrule" && (rule.parent as AtRule).name === "media") {
+      return;
+    }
+    const decls: Record<string, string> = {};
+    rule.walkDecls((d) => {
+      decls[d.prop] = d.value.trim();
+    });
+    for (const part of rule.selector.split(",").map(norm)) {
+      if (predicate(part)) out.push({ selector: norm(rule.selector), part, decls });
+    }
+  });
+  return out;
+}
 
 const CHECKBOX = ".editor-scroll .milkdown .task-checkbox";
 const BOX = `${CHECKBOX}-box`;
 const BOX_SVG = `${BOX} svg`;
+const STATIC_BOX = ".editor-scroll .milkdown .task-checkbox-static";
+const UL_WITH_TASKS = ".editor-scroll .milkdown ul:has(> li.task-item)";
+const OL_WITH_TASKS = ".editor-scroll .milkdown ol:has(> li.task-item)";
 
 function expectAA(label: string, ratio: number): void {
   expect(ratio, `${label} 对比度 ${ratio.toFixed(2)}:1 低于 WCAG AA 4.5:1`).toBeGreaterThanOrEqual(4.5);
@@ -52,10 +85,90 @@ function ratioOn(theme: TokenResolver, fgToken: string, baseToken: string, layer
   return contrastRatio(theme.get(fgToken), bg);
 }
 
+describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
+  it("列表缩进统一走 --list-gutter 变量，不再散落 1.55rem 字面量", () => {
+    const base = ".editor-scroll .milkdown ul";
+    expect(decl(base, "--list-gutter")).toBe("1.55rem");
+    expect(decl(base, "padding-left")).toBe("var(--list-gutter)");
+    expect(decl(".editor-scroll .milkdown ol", "--list-gutter")).toBe("1.55rem");
+    expect(decl(UL_WITH_TASKS, "--list-gutter")).toBe("2.25rem");
+    expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("2.75rem");
+    // 旧实现的字面量布局已移除
+    expect(APP_CSS).not.toMatch(/grid-template-columns:\s*1\.55rem/);
+    expect(APP_CSS).not.toMatch(/margin-left:\s*calc\(-1\.55rem/);
+  });
+
+  it("任务 li 不设 display:grid/flex：保持 list-item，UA 计数器对全部 li 连续自增", () => {
+    // 只看主体正好是任务 li 的规则（不含 li 内部后代 .task-item-row 等）
+    const displays = selectorPartsMatching((p) => p.endsWith("li.task-item")).flatMap((r) =>
+      r.decls.display ? [{ selector: r.part, value: r.decls.display }] : [],
+    );
+    // 任何命中任务 li 的规则都不得改 display（否则该 li 退出 list-item 计数序列）
+    expect(displays).toEqual([]);
+  });
+
+  it("无序任务项隐藏圆点（list-style:none 仍参与计数）；有序任务项保留 UA 序号，DOM 无序号列", () => {
+    expect(decl(".editor-scroll .milkdown ul > li.task-item", "list-style")).toBe("none");
+    // 有序任务项没有任何覆盖 list-style 的规则（继承 ol 的序号标记）
+    const olNone = selectorPartsMatching((p) => p.endsWith("ol > li.task-item")).filter(
+      (r) => r.decls["list-style"] === "none",
+    );
+    expect(olNone).toEqual([]);
+    // 旧实现的序号列已删除
+    expect(APP_CSS).not.toContain(".task-item-ordinal");
+    expect(APP_CSS).not.toContain("data-list-type=\"ordered\"");
+  });
+
+  it("行容器网格：有序列 24px + 8px 列距；无序把行拉回所在 ul 的 gutter（负 margin 只等于 gutter）", () => {
+    const row = ".editor-scroll .milkdown li.task-item > .task-item-row";
+    expect(decl(row, "display")).toBe("grid");
+    expect(decl(row, "grid-template-columns")).toBe("24px minmax(0, 1fr)");
+    expect(decl(row, "column-gap")).toBe("8px");
+    const ulRow = ".editor-scroll .milkdown ul > li.task-item > .task-item-row";
+    expect(decl(ulRow, "grid-template-columns")).toBe("var(--list-gutter) minmax(0, 1fr)");
+    expect(decl(ulRow, "column-gap")).toBe("0");
+    expect(decl(ulRow, "margin-left")).toBe("calc(-1 * var(--list-gutter))");
+    // 任务项 li 自身不再有负 margin（不会把 li 盒拉出列表盒/侵入引用块与表格单元格）
+    const liNegative = selectorPartsMatching((p) => p.endsWith("li.task-item")).filter((r) =>
+      (r.decls["margin-left"] ?? "").includes("-"),
+    );
+    expect(liNegative).toEqual([]);
+  });
+
+  it("混合无序列表：普通项圆点画在 gutter 中央（与复选框同一视觉列）", () => {
+    expect(decl(`${UL_WITH_TASKS} > li:not(.task-item)`, "list-style")).toBe("none");
+    expect(decl(`${UL_WITH_TASKS} > li:not(.task-item)`, "position")).toBe("relative");
+    const dot = `${UL_WITH_TASKS} > li:not(.task-item)::before`;
+    expect(decl(dot, "content")).toBe('""');
+    expect(decl(dot, "position")).toBe("absolute");
+    // 圆点中心 = li 内容盒左缘 - gutter/2（与 justify-self:center 的复选框中心重合）
+    expect(decl(dot, "left")).toBe("calc(var(--list-gutter) / -2 - 0.17em)");
+    expect(decl(dot, "width")).toBe("0.34em");
+    expect(decl(dot, "border-radius")).toBe("50%");
+    expect(decl(dot, "background")).toBe("var(--accent)");
+    expect(decl(CHECKBOX, "justify-self")).toBe("center");
+  });
+
+  it("preferences 节奏规则覆盖 .task-item-body 包装层（松列表/嵌套列表同口径）", () => {
+    const sel = ".editor-scroll .milkdown .task-item-body > p";
+    expect(declIn(prefsRoot, sel, "margin-block")).toBe("0");
+    expect(
+      declIn(prefsRoot, ".editor-scroll .milkdown .task-item-body > p + p", "margin-top"),
+    ).toBe("var(--content-list-item-gap)");
+    for (const nested of [
+      ".editor-scroll .milkdown .task-item-body > ul",
+      ".editor-scroll .milkdown .task-item-body > ol",
+    ]) {
+      expect(declIn(prefsRoot, nested, "margin-block")).toBe("var(--content-nested-list-gap)");
+    }
+  });
+});
+
 describe("任务列表视觉契约（#496）", () => {
   it("复选框是 18px 视觉方框 + ≥24px 点击热区", () => {
     expect(decl(BOX, "width")).toBe("18px");
     expect(decl(BOX, "height")).toBe("18px");
+    expect(decl(CHECKBOX, "width")).toBe("24px");
     expect(decl(CHECKBOX, "min-width")).toBe("24px");
     expect(decl(CHECKBOX, "min-height")).toBe("24px");
     expect(decl(CHECKBOX, "height")).toBe("calc(1em * var(--content-line-height))");
@@ -71,29 +184,49 @@ describe("任务列表视觉契约（#496）", () => {
     expect(decl(`${CHECKBOX}[aria-checked="true"] .task-checkbox-box`, "border-color")).toBe(
       "var(--accent)",
     );
-    expect(decl(`${CHECKBOX}:focus-visible`, "box-shadow")).toBe("var(--ring)");
+    expect(decl(".editor-scroll .milkdown button.task-checkbox:focus-visible", "box-shadow")).toBe(
+      "var(--ring)",
+    );
   });
 
-  it("已完成项不只靠颜色：勾选图形 + 文字弱化 + 删除线", () => {
+  it("已完成项不只靠颜色：勾选图形 + 文字弱化 + 删除线（只作用于本项段落）", () => {
     expect(decl(`${BOX_SVG}`, "opacity")).toBe("0");
     expect(decl(`${CHECKBOX}[aria-checked="true"] .task-checkbox-box svg`, "opacity")).toBe("1");
-    const done = '.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-body > p';
+    const done =
+      '.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-row > .task-item-body > p';
     expect(decl(done, "color")).toBe("var(--text-muted)");
     expect(decl(done, "text-decoration")).toBe("line-through");
-    // 只影响本项自己的段落：嵌套子项（li 里的 ul/li）不继承删除线
-    expect(done).toContain("> .task-item-body > p");
+    expect(done).toContain("> .task-item-row > .task-item-body > p");
   });
 
-  it("任务项不再显示列表圆点，正文与普通列表项左缘对齐（网格列 = ul 左内边距）", () => {
-    const li = ".editor-scroll .milkdown li.task-item";
-    expect(decl(li, "list-style")).toBe("none");
-    expect(decl(li, "display")).toBe("grid");
-    expect(decl(li, "grid-template-columns")).toBe("1.55rem minmax(0, 1fr)");
-    expect(decl(li, "margin-left")).toBe("-1.55rem");
-    // 与 ul/ol 的 padding-left 同值（正文左缘对齐的前提）
+  it("禁用态没有强调色 hover / active：所有 hover/active 规则都带 :not(:disabled) 门控", () => {
+    const hover = selectorPartsMatching((p) => /task-checkbox.*:hover/.test(p), { skipMedia: true });
+    expect(hover.length).toBeGreaterThan(0);
+    for (const r of hover) expect(r.part, r.selector).toContain(":not(:disabled)");
+    const active = selectorPartsMatching((p) => /task-checkbox.*:active/.test(p), { skipMedia: true });
+    expect(active.length).toBeGreaterThan(0);
+    for (const r of active) expect(r.part, r.selector).toContain(":not(:disabled)");
+    // 禁用态自身有降权视觉（opacity）与默认光标
+    expect(decl(".editor-scroll .milkdown button.task-checkbox:disabled", "cursor")).toBe("default");
     expect(
-      decl(".editor-scroll .milkdown ul, .editor-scroll .milkdown ol", "padding-left"),
-    ).toBe("1.55rem");
+      decl(".editor-scroll .milkdown button.task-checkbox:disabled .task-checkbox-box", "opacity"),
+    ).toBe("0.55");
+  });
+
+  it("导出静态复选框：无 CSS 靠 SVG currentColor 自洽，有 CSS 时换用主题 token", () => {
+    expect(decl(`${STATIC_BOX}`, "pointer-events")).toBe("none");
+    expect(decl(`${STATIC_BOX} svg`, "width")).toBe("18px");
+    expect(decl(`${STATIC_BOX} .task-checkbox-outline`, "stroke")).toBe("var(--text-faint)");
+    const checked = '.editor-scroll .milkdown li.task-item[data-checked="true"]';
+    expect(decl(`${checked} .task-checkbox-static .task-checkbox-outline`, "fill")).toBe(
+      "var(--accent)",
+    );
+    expect(decl(`${checked} .task-checkbox-static .task-checkbox-outline`, "stroke")).toBe(
+      "var(--accent)",
+    );
+    expect(decl(`${checked} .task-checkbox-static .task-checkbox-tick`, "stroke")).toBe(
+      "var(--accent-fg)",
+    );
   });
 
   it("prefers-reduced-motion: reduce 关闭所有过渡与按压缩放", () => {
