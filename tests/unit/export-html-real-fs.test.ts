@@ -46,6 +46,7 @@ vi.mock("../../src/components/Editor/markdown-publisher", () => ({
   flushMarkdownPublishersForPath: vi.fn(),
 }));
 vi.mock("../../src/lib/exportTheme", () => ({
+  EXPORT_FRAMING_CSS: "",
   collectDocumentCss: async () => ({ sheets: [], skipped: [] }),
   currentThemeDescriptor: () => ({ id: "builtin:light", mode: "light" }),
   buildThemedStandaloneHTML: (body: string, title: string) =>

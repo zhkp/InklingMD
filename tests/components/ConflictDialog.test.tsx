@@ -70,6 +70,23 @@ describe("ConflictDialog", () => {
     expect(screen.getByText(/继续编辑/)).toBeTruthy();
   });
 
+  it("被上层模态 inert 覆盖时 Esc 不关闭冲突确认；inert 解除后重新接管焦点（#495 复审）", async () => {
+    openConflict();
+    const { container } = render(<ConflictDialog />);
+    const overlay = container.querySelector(".conflict-overlay")!;
+    const primary = overlay.querySelector<HTMLButtonElement>(".conflict-btn-primary")!;
+    // 模拟上层模态刚打开：先让背景失焦，再标记 inert
+    overlay.setAttribute("inert", "");
+    primary.blur();
+    expect(document.activeElement).not.toBe(primary);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useConflict.getState().conflict, "隐藏的冲突确认不得被 Esc 静默消除").not.toBeNull();
+    overlay.removeAttribute("inert");
+    await waitFor(() => expect(document.activeElement).toBe(primary));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(useConflict.getState().conflict).toBeNull();
+  });
+
   it("另存副本：写入 backup 文件并重载磁盘", async () => {
     openConflict();
     render(<ConflictDialog />);

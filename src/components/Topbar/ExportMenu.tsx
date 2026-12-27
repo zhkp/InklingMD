@@ -25,8 +25,19 @@ interface ExportMenuProps {
 
 export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: ExportMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   // #188：打开聚焦首项 + 方向键导航（Esc 关闭由 EditorTopbar 统一处理）
   useMenuA11y({ ref: menuRef, enabled: open, focusFirstOnOpen: true });
+
+  /**
+   * 关闭菜单并把焦点还给触发按钮（#495 复审）：
+   * 菜单项随关闭被卸载，若焦点停在菜单项上会回落到 <body>，导出反馈弹窗
+   * 关闭后就没有可归还的焦点目标；先聚焦仍在 DOM 的「导出」按钮。
+   */
+  const closeMenu = () => {
+    onOpenChange(false);
+    triggerRef.current?.focus();
+  };
 
   /** 富文本类导出的源码模式守卫；被拦截时返回 true */
   const blockedBySourceMode = () => {
@@ -40,6 +51,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
   return (
     <div className="export-menu">
       <button
+        ref={triggerRef}
         className="topbar-btn topbar-btn-label"
         onClick={() => onOpenChange(!open)}
         title="导出"
@@ -57,7 +69,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 if (blockedBySourceMode()) return;
                 void copyRichText(getEditor).then((ok) => {
                   if (!ok) void showMessage("复制失败，请检查浏览器剪贴板权限", { kind: "error" });
@@ -69,7 +81,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 void copyMarkdown().then((ok) => {
                   if (!ok) void showMessage("复制失败，请检查浏览器剪贴板权限", { kind: "error" });
                 });
@@ -81,7 +93,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 if (blockedBySourceMode()) return;
                 void exportHTML(getEditor);
               }}
@@ -91,7 +103,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 void exportDocx().then((r) => {
                   if (!r.ok && r.error) void showMessage(r.error, { kind: "error" });
                 });
@@ -102,7 +114,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 if (blockedBySourceMode()) return;
                 void exportPDF(getEditor);
               }}
@@ -112,7 +124,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 if (blockedBySourceMode()) return;
                 void exportPNG(getEditor);
               }}
@@ -122,7 +134,7 @@ export function ExportMenu({ open, onOpenChange, getEditor, sourceMode }: Export
             <button
               className="export-item" role="menuitem"
               onClick={() => {
-                onOpenChange(false);
+                closeMenu();
                 void exportOutline();
               }}
             >
