@@ -92,7 +92,8 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(base, "padding-left")).toBe("var(--list-gutter)");
     expect(decl(".editor-scroll .milkdown ol", "--list-gutter")).toBe("1.55rem");
     expect(decl(UL_WITH_TASKS, "--list-gutter")).toBe("2.25rem");
-    expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("2.75rem");
+    // 有序三列预算：序号列 1.9em + 4px + 复选框热区 24px + 5px（方框→正文 8px）
+    expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("calc(1.9em + 33px)");
     // 旧实现的字面量布局已移除
     expect(APP_CSS).not.toMatch(/grid-template-columns:\s*1\.55rem/);
     expect(APP_CSS).not.toMatch(/margin-left:\s*calc\(-1\.55rem/);
@@ -107,19 +108,27 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(displays).toEqual([]);
   });
 
-  it("无序任务项隐藏圆点（list-style:none 仍参与计数）；有序任务项保留 UA 序号，DOM 无序号列", () => {
+  it("有序任务列表：序号/复选框/正文三列——隐藏 UA marker，序号由 li::before 取 data-label 画在 gutter 左列，DOM 无序号列", () => {
     expect(decl(".editor-scroll .milkdown ul > li.task-item", "list-style")).toBe("none");
-    // 有序任务项没有任何覆盖 list-style 的规则（继承 ol 的序号标记）
-    const olNone = selectorPartsMatching((p) => p.endsWith("ol > li.task-item")).filter(
-      (r) => r.decls["list-style"] === "none",
-    );
-    expect(olNone).toEqual([]);
-    // 旧实现的序号列已删除
+    // 含任务项的有序列表：全部 li（普通项与任务项）隐藏 UA marker，保持 list-item 计数
+    expect(decl(`${OL_WITH_TASKS} > li`, "list-style")).toBe("none");
+    expect(decl(`${OL_WITH_TASKS} > li`, "position")).toBe("relative");
+    const before = `${OL_WITH_TASKS} > li::before`;
+    expect(decl(before, "content")).toBe("attr(data-label)");
+    expect(decl(before, "position")).toBe("absolute");
+    expect(decl(before, "left")).toBe("calc(-1 * var(--list-gutter))");
+    expect(decl(before, "width")).toBe("1.9em"); // 容纳 3 位 100.（约 1.67em）
+    expect(decl(before, "text-align")).toBe("right");
+    expect(decl(before, "font-variant-numeric")).toBe("tabular-nums");
+    expect(decl(before, "color")).toBe("var(--text-muted)");
+    expect(decl(before, "line-height")).toBe("var(--content-line-height)");
+    expect(decl(before, "pointer-events")).toBe("none");
+    // 旧实现的自定义序号元素已删除（序号不再由 NodeView DOM 承担）
     expect(APP_CSS).not.toContain(".task-item-ordinal");
     expect(APP_CSS).not.toContain("data-list-type=\"ordered\"");
   });
 
-  it("行容器网格：有序列 24px + 8px 列距；无序把行拉回所在 ul 的 gutter（负 margin 只等于 gutter）", () => {
+  it("行容器网格：无序行拉回所在 ul 的 gutter；有序行左移 29px 让正文回到列表内容左缘（三列稳定）", () => {
     const row = ".editor-scroll .milkdown li.task-item > .task-item-row";
     expect(decl(row, "display")).toBe("grid");
     expect(decl(row, "grid-template-columns")).toBe("24px minmax(0, 1fr)");
@@ -128,6 +137,11 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(ulRow, "grid-template-columns")).toBe("var(--list-gutter) minmax(0, 1fr)");
     expect(decl(ulRow, "column-gap")).toBe("0");
     expect(decl(ulRow, "margin-left")).toBe("calc(-1 * var(--list-gutter))");
+    // 有序任务行：正文列 = 列表内容左缘（行左移 29px = 24px 热区 + 5px 尾部 → 方框→正文 8px）
+    const olRow = `${OL_WITH_TASKS} > li.task-item > .task-item-row`;
+    expect(decl(olRow, "grid-template-columns")).toBe("24px minmax(0, 1fr)");
+    expect(decl(olRow, "column-gap")).toBe("5px");
+    expect(decl(olRow, "margin-left")).toBe("-29px");
     // 任务项 li 自身不再有负 margin（不会把 li 盒拉出列表盒/侵入引用块与表格单元格）
     const liNegative = selectorPartsMatching((p) => p.endsWith("li.task-item")).filter((r) =>
       (r.decls["margin-left"] ?? "").includes("-"),

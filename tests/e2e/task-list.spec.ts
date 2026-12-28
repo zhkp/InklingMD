@@ -1,11 +1,13 @@
-// E2E：任务列表复选框、键盘交互与布局（issue #496 + 评审修订 1/3/4/5）
+// E2E：任务列表复选框、键盘交互与布局（issue #496 + 两轮评审修订）
 //
 // 验收场景（真实 Chromium）：
 // - T1–T4：可访问复选框渲染、点击切换落盘、关闭重开保持、Tab + Space/Enter、点击不抢焦点选区；
 // - T5/T6：嵌套/有序任务切换落盘；普通列表不受影响；
 // - T7：输入 `- [ ] ` 把普通列表项升级为任务项；
-// - T8/T9：Enter 切分任务项（末尾 / 段中）——新项必须未勾选、原项状态不变；
-// - T10/T11：混合有序列表序号连续（AX 树 ListMarker 真实渲染值）、混合无序圆点与复选框同列；
+// - T8/T9/T14：Enter 切分任务项（末尾 / 段中 / 段首，含已勾选与有序）——真正新建的项必须
+//   未勾选、原项文字与勾选不变、有序序号连续重排；
+// - T10/T11：混合有序列表序号连续（::before 取 data-label 的渲染值）+ 序号/复选框/正文三列
+//   稳定、任务与普通项正文左缘一致、静态导出 DOM 同列；混合无序圆点与复选框同列；
 // - T12：10+ 项与 100.+ 序号不溢出/不换行；引用块与表格单元格内不越出容器；
 // - T13：禁用态没有强调色 hover。
 //
@@ -61,22 +63,19 @@ const boxIn = (scope: Locator) =>
   scope.locator(':scope > .task-item-row > button[role="checkbox"] > .task-checkbox-box');
 
 /**
- * 读取浏览器渲染出来的列表序号（Accessibility 树 ListMarker 节点的 name）。
- * 这是 UA list-item 计数器的真实渲染结果，能验证「混合有序列表序号不重启」
- * 这类只在 ::marker 上体现的问题。
+ * 读取有序列表 li 上浏览器解析后的序号文本：`::before { content: attr(data-label) }` 的
+ * 计算值（Chrome 会把 attr() 解析成带引号的字符串，如 `"1."`；非这类列表为 "none"）。
+ * 有序任务列表的序号列由 li::before + data-label（Milkdown syncListOrderPlugin 对全部
+ * 有序 li 连续维护）承担，据此可验证「混合列表序号连续不重启」。
  */
-async function listMarkerNames(page: Page): Promise<string[]> {
-  const client = await page.context().newCDPSession(page);
-  try {
-    const { nodes } = (await client.send("Accessibility.getFullAXTree")) as {
-      nodes: Array<{ role?: { value?: string }; name?: { value?: string } }>;
-    };
-    return nodes
-      .filter((n) => n.role?.value === "ListMarker")
-      .map((n) => (n.name?.value ?? "").trim());
-  } finally {
-    await client.detach();
-  }
+async function ordinalTexts(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).map((li) => {
+      const content = getComputedStyle(li, "::before").content;
+      if (content === "none" || content === "normal" || content === "") return "";
+      return content.replace(/^"|"$/g, "");
+    }),
+  );
 }
 
 /**
@@ -254,7 +253,7 @@ test.describe("任务列表复选框渲染与交互（#496）", () => {
     await expect(para).toContainText("!");
   });
 
-  test("T5 嵌套任务与有序任务列表同样可切换并正确写盘（有序序号由 UA 渲染）", async ({ page }) => {
+  test("T5 嵌套任务与有序任务列表同样可切换并正确写盘（序号/复选框/正文三列）", async ({ page }) => {
     await reopenTodoWith(page, "- [ ] 父任务\n  - [x] 子任务\n\n1. [ ] 第一步\n2. [x] 第二步\n");
 
     const items = taskItems(page);
@@ -269,7 +268,8 @@ test.describe("任务列表复选框渲染与交互（#496）", () => {
     expect(childBox!.x).toBeGreaterThan(parentBox!.x + 24);
     await expect(checkboxIn(child)).toHaveAttribute("aria-checked", "true");
 
-    // 有序任务项：DOM 不再自带序号列；序号由 UA ::marker 渲染，AX 树可读到 1./2.
+    // 有序任务项：DOM 无序号元素；li 保持 list-item，UA marker 隐藏、序号由 ::before 取
+    // data-label 画在 gutter 左列（1./2.），复选框与正文两列稳定
     const ordered = page.locator('.ProseMirror li.task-item[data-list-type="ordered"]');
     await expect(ordered).toHaveCount(2);
     await expect(page.locator(".ProseMirror .task-item-ordinal")).toHaveCount(0);
@@ -280,10 +280,10 @@ test.describe("任务列表复选框渲染与交互（#496）", () => {
       }),
     );
     expect(orderedStyles).toEqual([
-      { display: "list-item", listStyleType: "decimal" },
-      { display: "list-item", listStyleType: "decimal" },
+      { display: "list-item", listStyleType: "none" },
+      { display: "list-item", listStyleType: "none" },
     ]);
-    expect(await listMarkerNames(page)).toEqual(["1.", "2."]);
+    expect(await ordinalTexts(page)).toEqual(["1.", "2."]);
 
     await checkboxIn(child).click();
     await expect(checkboxIn(child)).toHaveAttribute("aria-checked", "false");
@@ -399,20 +399,76 @@ test.describe("Enter 切分任务项（#496 评审 1）", () => {
     // 原项「任务1」已被切成两项：不再存在完整行
     expect(written).not.toContain("[x] 任务1");
   });
+
+  test("T14 段首按 Enter（已勾选 + 有序）：只在原项上方新建未勾选空项，原项保持 [x]，有序序号连续重排", async ({
+    page,
+  }) => {
+    await reopenTodoWith(page, "- [x] 任务一\n- [ ] 任务二\n\n1. [x] 第一项\n2. [ ] 第二项\n");
+
+    // 第一步：已勾选「任务一」段首 Enter → 上方新建未勾选空项，原项文字与勾选不变
+    await taskItems(page).nth(0).locator(".task-item-body p").click();
+    await page.keyboard.press(IS_MAC ? "Meta+ArrowLeft" : "Home");
+    await caretOffset(page, 0);
+    await page.keyboard.press("Enter");
+
+    // 第二步：有序已勾选「第一项」段首 Enter → 同上，序号连续重排
+    await page.locator(".task-item-body p", { hasText: "第一项" }).click();
+    await page.keyboard.press(IS_MAC ? "Meta+ArrowLeft" : "Home");
+    await caretOffset(page, 0);
+    await page.keyboard.press("Enter");
+
+    const items = taskItems(page);
+    await expect(items).toHaveCount(6);
+    // 顺序：新空项(未勾选) → 任务一(保持 [x]) → 任务二 → 有序新空项(未勾选) → 第一项(保持 [x]) → 第二项
+    await expect(items.nth(0)).toHaveAttribute("data-checked", "false");
+    await expect(items.nth(0).locator(".task-item-body p")).toHaveText("");
+    await expect(checkboxIn(items.nth(1))).toHaveAttribute("aria-checked", "true");
+    await expect(items.nth(1).locator(".task-item-body p")).toHaveText("任务一");
+    await expect(checkboxIn(items.nth(2))).toHaveAttribute("aria-checked", "false");
+    await expect(items.nth(2).locator(".task-item-body p")).toHaveText("任务二");
+    await expect(items.nth(3)).toHaveAttribute("data-checked", "false");
+    await expect(items.nth(3).locator(".task-item-body p")).toHaveText("");
+    await expect(checkboxIn(items.nth(4))).toHaveAttribute("aria-checked", "true");
+    await expect(items.nth(4).locator(".task-item-body p")).toHaveText("第一项");
+    await expect(checkboxIn(items.nth(5))).toHaveAttribute("aria-checked", "false");
+    await expect(items.nth(5).locator(".task-item-body p")).toHaveText("第二项");
+
+    // 有序列表序号连续重排 1./2./3.（::before 渲染 + data-label 双口径）
+    expect(await ordinalTexts(page)).toEqual(["1.", "2.", "3."]);
+    const orderedLabels = await page
+      .locator('.ProseMirror li.task-item[data-list-type="ordered"]')
+      .evaluateAll((els) => els.map((el) => (el as HTMLElement).dataset.label));
+    expect(orderedLabels).toEqual(["1.", "2.", "3."]);
+
+    // Ctrl+S 落盘：两个新空项都是未勾选（[ ]），原项保持 [x]，有序序号连续
+    await page.keyboard.press(`${MOD}+s`);
+    await expect
+      .poll(async () => (await readMockContent(page, TODO_PATH)).includes("[x] 任务一"))
+      .toBe(true);
+    const written = await readMockContent(page, TODO_PATH);
+    expect(written).toContain("[x] 任务一");
+    expect(written).toContain("[x] 第一项");
+    expect(written).toMatch(/^\* \[ \]/m); // 顶部新空项未勾选
+    expect(written).toMatch(/^1\. \[ \]/m); // 有序新空项未勾选
+    expect(written).toMatch(/^2\. \[x\] 第一项/m);
+    expect(written).not.toMatch(/^1\. \[x\] 第一项/m);
+    expect(written).not.toMatch(/^\* \[x\] <br/m);
+  });
 });
 
 test.describe("混合列表布局（#496 评审 3/4）", () => {
-  test("T10 混合有序列表：任务项与普通项共用同一序号序列（1./2./3./4.），普通项不从 1 重启", async ({
+  test("T10 混合有序列表：序号连续 1.–4.；序号/复选框/正文三列稳定，任务与普通项正文左缘一致；静态导出 DOM 同样对齐", async ({
     page,
   }) => {
     await openMockWorkspace(page);
     await openFile(page, "todo.md");
     await reopenTodoWith(
       page,
-      "1. [ ] 任务一\n2. 普通第二项\n3. [x] 任务三\n4. 普通第四项\n",
+      "1. [ ] 任务一\n2. 普通第二项\n3. [x] 任务三\n4. 普通第四项\n\n分隔段落。\n\n1. 普通参照一\n2. 普通参照二\n",
     );
 
-    // 所有 li 都是 list-item（无一退出计数器）；有序任务项保留 decimal 标记
+    // 所有 li 都是 list-item；含任务项的有序列表隐藏 UA marker，序号由 ::before 取
+    // data-label 画在 gutter 左列（混合列表 1./2./3./4. 连续）；普通参照列表保持 UA marker
     const info = await page.evaluate(() =>
       Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).map((li) => {
         const cs = getComputedStyle(li);
@@ -425,14 +481,118 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       }),
     );
     expect(info).toEqual([
-      { cls: true, display: "list-item", listStyleType: "decimal", label: "1." },
+      { cls: true, display: "list-item", listStyleType: "none", label: "1." },
+      { cls: false, display: "list-item", listStyleType: "none", label: "2." },
+      { cls: true, display: "list-item", listStyleType: "none", label: "3." },
+      { cls: false, display: "list-item", listStyleType: "none", label: "4." },
+      // 普通参照列表（无任务项）：UA 序号保留
+      { cls: false, display: "list-item", listStyleType: "decimal", label: "1." },
       { cls: false, display: "list-item", listStyleType: "decimal", label: "2." },
-      { cls: true, display: "list-item", listStyleType: "decimal", label: "3." },
-      { cls: false, display: "list-item", listStyleType: "decimal", label: "4." },
     ]);
 
-    // 浏览器真实渲染出来的序号（Accessibility 树 ListMarker）：1./2./3./4. 连续
-    expect(await listMarkerNames(page)).toEqual(["1.", "2.", "3.", "4."]);
+    // 渲染序号：::before 计算值（attr(data-label) 解析后）1./2./3./4. 连续
+    const ordinals = await ordinalTexts(page);
+    expect(ordinals.slice(0, 4)).toEqual(["1.", "2.", "3.", "4."]);
+
+    // 几何（评审 2）：
+    // - 同一有序列表内任务项与普通项正文左缘一致，且 = 列表内容左缘（无额外缩进）；
+    // - 相对普通有序列表参照列，正文差值只 = gutter 差（三列预算），不再是 51.2px 漂移；
+    // - 任务行：复选框在 gutter 内（序号列与正文之间），方框→正文 8px；普通行无复选框。
+    const geo = await page.evaluate(() => {
+      const fmt = (n: number) => +n.toFixed(2);
+      const ols = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol"));
+      const measure = (list: HTMLElement) => {
+        const cs = getComputedStyle(list);
+        const rect = list.getBoundingClientRect();
+        const items = Array.from(list.querySelectorAll<HTMLElement>(":scope > li"));
+        return {
+          gutter: fmt(parseFloat(cs.paddingLeft)),
+          contentLeft: fmt(rect.left + parseFloat(cs.paddingLeft)),
+          rows: items.map((li) => {
+            const p = li.querySelector<HTMLElement>(".task-item-body > p, :scope > p")!;
+            const range = document.createRange();
+            range.selectNodeContents(p);
+            const textLeft = range.getClientRects()[0].left;
+            const box = li.querySelector<HTMLElement>(".task-checkbox-box");
+            const liLeft = li.getBoundingClientRect().left;
+            const before = getComputedStyle(li, "::before");
+            return {
+              cls: li.classList.contains("task-item") ? "task" : "plain",
+              textLeft: fmt(textLeft),
+              liLeft: fmt(liLeft),
+              boxLeft: box ? fmt(box.getBoundingClientRect().left) : null,
+              boxRight: box ? fmt(box.getBoundingClientRect().right) : null,
+              ordinalColRight: fmt(liLeft + parseFloat(before.left) + parseFloat(before.width)),
+            };
+          }),
+        };
+      };
+      return { mixed: measure(ols[0]), plainRef: measure(ols[1]) };
+    });
+
+    // 同一有序列表：任务项与普通项正文左缘一致，并都等于列表内容左缘
+    for (const row of geo.mixed.rows) {
+      expect(row.textLeft).toBeCloseTo(geo.mixed.contentLeft, 1);
+    }
+    expect(geo.mixed.rows[0].textLeft).toBeCloseTo(geo.mixed.rows[1].textLeft, 1);
+
+    // 普通有序列表参照：参照列正文同样在自身内容左缘；两者差值只 = gutter 差（三列预算）
+    expect(geo.plainRef.rows[0].textLeft).toBeCloseTo(geo.plainRef.contentLeft, 1);
+    const drift = geo.mixed.rows[0].textLeft - geo.plainRef.rows[0].textLeft;
+    expect(drift).toBeCloseTo(geo.mixed.gutter - geo.plainRef.gutter, 1);
+    expect(drift).toBeLessThan(51.2); // 回归护栏：旧实现多缩进 32px → 合计 51.2px 漂移
+
+    // 任务行：复选框在 gutter 内（序号列与正文之间），方框→正文恰 8px、序号列→热区 4px
+    for (const row of geo.mixed.rows) {
+      if (row.cls === "task") {
+        expect(row.boxLeft!).toBeLessThan(row.liLeft);
+        expect(row.liLeft - (row.boxRight as number)).toBeCloseTo(8, 0);
+        expect(row.boxLeft! - row.ordinalColRight).toBeGreaterThanOrEqual(4);
+      } else {
+        expect(row.boxLeft).toBeNull();
+      }
+    }
+
+    // 导出静态化 DOM（HTML/PDF/PNG 同 CSS；富文本无 CSS）：把任务行里的 button 换成
+    // exportSnapshot 产出的 span.task-checkbox-static 后，三列几何与编辑器一致
+    const staticAlign = await page.evaluate(() => {
+      const ol = document.querySelector<HTMLElement>(".ProseMirror ol")!;
+      const taskLi = ol.querySelector<HTMLElement>("li.task-item")!;
+      const plainLi = ol.querySelector<HTMLElement>("li:not(.task-item)")!;
+      const cloneTask = taskLi.cloneNode(true) as HTMLElement;
+      const btn = cloneTask.querySelector<HTMLElement>("button.task-checkbox")!;
+      const marker = document.createElement("span");
+      marker.className = "task-checkbox task-checkbox-static";
+      marker.setAttribute("role", "img");
+      marker.setAttribute("aria-label", "未完成");
+      btn.replaceWith(marker);
+      const host = document.createElement("div");
+      host.className = "ProseMirror probe-static-fixture";
+      const fixtureOl = document.createElement("ol");
+      fixtureOl.append(cloneTask, plainLi.cloneNode(true));
+      host.append(fixtureOl);
+      document.querySelector(".editor-scroll .milkdown")!.appendChild(host);
+      const pLeft = (li: Element) => {
+        const p = li.querySelector("p")!;
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        return range.getClientRects()[0].left;
+      };
+      const out = {
+        taskTextLeft: pLeft(cloneTask),
+        plainTextLeft: pLeft(fixtureOl.querySelector("li:not(.task-item)")!),
+        olContentLeft:
+          fixtureOl.getBoundingClientRect().left + parseFloat(getComputedStyle(fixtureOl).paddingLeft),
+        markerLeft: marker.getBoundingClientRect().left,
+        markerWidth: marker.getBoundingClientRect().width,
+      };
+      host.remove();
+      return out;
+    });
+    expect(staticAlign.taskTextLeft).toBeCloseTo(staticAlign.plainTextLeft, 1);
+    expect(staticAlign.taskTextLeft).toBeCloseTo(staticAlign.olContentLeft, 1);
+    expect(staticAlign.markerWidth).toBeCloseTo(24, 0);
+    expect(staticAlign.markerLeft).toBeLessThan(staticAlign.taskTextLeft - 8);
   });
 
   test("T11 混合无序列表：普通圆点与复选框同一视觉列，正文左缘对齐，复选框→正文 ≥ 8px", async ({
@@ -516,11 +676,11 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       ].join("\n"),
     );
 
-    // 1) 12 项有序任务：序号 1..12 全部渲染，所有 li 单行不换行（高度 < 2 行）
-    const markers = await listMarkerNames(page);
-    expect(markers.slice(0, 12)).toEqual(Array.from({ length: 12 }, (_, i) => `${i + 1}.`));
-    expect(markers).toContain("100.");
-    expect(markers).toContain("101.");
+    // 1) 12 项有序任务 + 100./101. + 引用块有序任务：渲染序号（::before 计算值）1..12 / 100. / 101.
+    const ordinals = await ordinalTexts(page);
+    expect(ordinals.slice(0, 12)).toEqual(Array.from({ length: 12 }, (_, i) => `${i + 1}.`));
+    expect(ordinals).toContain("100.");
+    expect(ordinals).toContain("101.");
     const heights = await page.evaluate(() =>
       Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).map((li) => {
         const cs = getComputedStyle(li);
@@ -532,54 +692,76 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       expect(h).toBeLessThan(lineHeight * 2);
     }
 
-    // 2) 100. 序号列容纳 3 位数：gutter(44px) ≥ 序号文字宽 + ≥8px 留白（用 marker 的真实字体量宽）
+    // 2) 100. 序号列容纳 3 位数：序号列宽（1.9em）≥ 序号文字宽（用 ::before 的真实字体量宽），
+    //    序号不溢出、不换行、不与复选框重叠；复选框在序号列与正文之间、方框→正文 8px
     const hundred = await page.evaluate(() => {
       const li = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).find(
         (el) => el.dataset.label === "100.",
       )!;
-      const cs = getComputedStyle(li);
-      const marker = getComputedStyle(li, "::marker");
+      const before = getComputedStyle(li, "::before");
       const ol = li.closest("ol")!;
+      const colWidth = parseFloat(before.width);
+      const liLeft = li.getBoundingClientRect().left;
+      const colLeft = liLeft + parseFloat(before.left);
       const canvas = document.createElement("canvas");
       const c2d = canvas.getContext("2d")!;
-      c2d.font = `${marker.fontSize} ${marker.fontFamily}`;
+      c2d.font = `${before.fontSize} ${before.fontFamily}`;
       const markerWidth = c2d.measureText("100.").width;
-      const liLeft = li.getBoundingClientRect().left;
-      const gut = parseFloat(getComputedStyle(ol).paddingLeft);
       const box = li.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
       return {
         markerWidth,
-        gutter: gut,
+        colWidth,
+        colLeft,
         liLeft,
+        olLeft: ol.getBoundingClientRect().left,
         boxLeft: box.left,
+        boxRight: box.right,
         boxWidth: box.width,
-        display: cs.display,
-        listStyleType: cs.listStyleType,
+        content: before.content,
+        display: getComputedStyle(li).display,
       };
     });
     expect(hundred.display).toBe("list-item");
-    expect(hundred.listStyleType).toBe("decimal");
-    expect(hundred.markerWidth).toBeLessThanOrEqual(hundred.gutter - 8);
-    // 序号在 gutter 内（内容左缘前），复选框在内容盒起点、与序号不重叠
-    expect(hundred.boxLeft).toBeGreaterThanOrEqual(hundred.liLeft + 2);
+    expect(hundred.content).toBe('"100."');
+    expect(hundred.markerWidth).toBeLessThanOrEqual(hundred.colWidth); // 100. 完整落在序号列内
+    // 序号列在列表盒内（gutter 左列），复选框在序号列与正文之间，不重叠
+    expect(hundred.colLeft).toBeGreaterThanOrEqual(hundred.olLeft - 0.5);
+    expect(hundred.colLeft + hundred.colWidth).toBeLessThanOrEqual(hundred.boxLeft);
+    expect(hundred.liLeft - hundred.boxRight).toBeCloseTo(8, 0);
     expect(hundred.boxWidth).toBeCloseTo(18, 0);
 
-    // 3) 引用块：任务行只到列表自身 gutter，不侵入引用内边距、不贴引用竖线
+    // 3) 引用块：任务行只到列表自身 gutter，不侵入引用内边距、不贴引用竖线；
+    //    引用里的有序任务正文 = 引用内列表内容左缘（与同列表普通项/普通有序列表同列）
     const quote = await page.evaluate(() => {
       const q = document.querySelector<HTMLElement>(".ProseMirror blockquote")!;
       const qcs = getComputedStyle(q);
       const qRect = q.getBoundingClientRect();
       const contentLeft = qRect.left + parseFloat(qcs.borderLeftWidth) + parseFloat(qcs.paddingLeft);
+      const ol = q.querySelector<HTMLElement>("ol");
+      const olContentLeft = ol
+        ? ol.getBoundingClientRect().left + parseFloat(getComputedStyle(ol).paddingLeft)
+        : null;
       const rows = Array.from(q.querySelectorAll<HTMLElement>("li.task-item")).map((li) => {
         const row = li.querySelector<HTMLElement>(":scope > .task-item-row")!;
         const box = li.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
+        const p = li.querySelector<HTMLElement>(".task-item-body p")!;
+        const range = document.createRange();
+        range.selectNodeContents(p);
         return {
           rowLeft: row.getBoundingClientRect().left,
           boxLeft: box.left,
           liLeft: li.getBoundingClientRect().left,
+          textLeft: range.getClientRects()[0].left,
+          isOrdered: li.closest("ol") !== null,
         };
       });
-      return { contentLeft, borderLeft: parseFloat(qcs.borderLeftWidth), paddingLeft: parseFloat(qcs.paddingLeft), rows };
+      return {
+        contentLeft,
+        borderLeft: parseFloat(qcs.borderLeftWidth),
+        paddingLeft: parseFloat(qcs.paddingLeft),
+        olContentLeft,
+        rows,
+      };
     });
     expect(quote.rows).toHaveLength(2);
     expect(quote.borderLeft).toBeGreaterThanOrEqual(2);
@@ -587,37 +769,44 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
     for (const row of quote.rows) {
       expect(row.rowLeft).toBeGreaterThanOrEqual(quote.contentLeft - 0.5);
       expect(row.boxLeft).toBeGreaterThanOrEqual(quote.contentLeft);
-      expect(row.liLeft).toBeGreaterThanOrEqual(quote.contentLeft);
+      expect(row.liLeft).toBeGreaterThanOrEqual(quote.contentLeft - 0.5);
+      if (row.isOrdered) {
+        expect(row.textLeft).toBeCloseTo(quote.olContentLeft as number, 1);
+      }
     }
 
-    // 4) 表格单元格内放同样的任务列表 DOM（Milkdown table_cell 只允许 paragraph，
-    //    这里验证 CSS 契约）：复选框/行都不越出单元格内容区
+    // 4) 表格单元格内放同样的有序任务列表 DOM（Milkdown table_cell 只允许 paragraph，
+    //    这里验证 CSS 契约）：序号列 / 行 / 复选框都不越出单元格内容区
     const table = await page.evaluate(() => {
       const taskHtml = document.querySelector<HTMLElement>(".ProseMirror li.task-item")!.outerHTML;
       const fixture = document.createElement("div");
       fixture.className = "ProseMirror probe-table-fixture";
-      fixture.innerHTML = `<table><tbody><tr><td><ul>${taskHtml}</ul></td></tr></tbody></table>`;
+      fixture.innerHTML = `<table><tbody><tr><td><ol>${taskHtml}</ol></td></tr></tbody></table>`;
       document.querySelector(".editor-scroll .milkdown")!.appendChild(fixture);
       const td = fixture.querySelector<HTMLElement>("td")!;
       const tdcs = getComputedStyle(td);
       const tdRect = td.getBoundingClientRect();
       const contentLeft = tdRect.left + parseFloat(tdcs.borderLeftWidth) + parseFloat(tdcs.paddingLeft);
-      const ul = fixture.querySelector<HTMLElement>("ul")!;
+      const ol = fixture.querySelector<HTMLElement>("ol")!;
+      const li = fixture.querySelector<HTMLElement>("li")!;
       const row = fixture.querySelector<HTMLElement>(".task-item-row")!;
       const box = fixture.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
+      const before = getComputedStyle(li, "::before");
       const result = {
         tdLeft: tdRect.left,
         contentLeft,
-        ulLeft: ul.getBoundingClientRect().left,
+        olLeft: ol.getBoundingClientRect().left,
         rowLeft: row.getBoundingClientRect().left,
         boxLeft: box.left,
+        ordinalColLeft: li.getBoundingClientRect().left + parseFloat(before.left),
       };
       fixture.remove();
       return result;
     });
     expect(table.rowLeft).toBeGreaterThanOrEqual(table.contentLeft - 1);
     expect(table.boxLeft).toBeGreaterThanOrEqual(table.contentLeft);
-    expect(table.ulLeft).toBeGreaterThanOrEqual(table.tdLeft);
+    expect(table.ordinalColLeft).toBeGreaterThanOrEqual(table.contentLeft - 1);
+    expect(table.olLeft).toBeGreaterThanOrEqual(table.tdLeft);
   });
 
   test("T13 禁用态复选框没有强调色 hover / active 视觉", async ({ page }) => {

@@ -395,6 +395,69 @@ describe("Enter 切分任务项（#496 评审 1）", () => {
     expect(md).toMatch(/\n\s*\* \[ \]/);
   });
 
+  it("已完成项段首按 Enter：在它上方新建未勾选空项，原项文字与勾选不变（评审 2）", async () => {
+    const { view, serialize } = await createEditor("- [x] 任务一\n- [ ] 任务二\n");
+    // 光标放到「任务一」段首
+    const para = paragraphPos(view, "任务一");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, para + 1)));
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(3);
+    // 新空项在上且未勾选；原项（任务一）保留正文与 checked=true
+    expect(items[0].node.attrs.checked).toBe(false);
+    expect(items[0].node.textContent).toBe("");
+    expect(items[1].node.attrs.checked).toBe(true);
+    expect(items[1].node.textContent).toBe("任务一");
+    expect(items[2].node.attrs.checked).toBe(false);
+    expect(items[2].node.textContent).toBe("任务二");
+
+    // DOM：同样是三个任务项，顺序与勾选态一致
+    const lis = taskItems(view);
+    expect(lis).toHaveLength(3);
+    expect(lis.map((li) => checkboxOf(li).getAttribute("aria-checked"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(lis[0].querySelector(".task-item-body")?.textContent).toBe("");
+    expect(lis[1].querySelector(".task-item-body")?.textContent).toBe("任务一");
+
+    const md = serialize(view.state.doc);
+    expect(md).toContain("[x] 任务一");
+    // 新空项在上（未勾选）——不会被序列化成已完成
+    expect(md).toMatch(/^\* \[ \]/m);
+  });
+
+  it("有序已完成项段首按 Enter：新空项在上未勾选，原项保留 [x] 且序号连续重排 1./2./3.", async () => {
+    const { view, serialize } = await createEditor("1. [x] 第一项\n2. [ ] 第二项\n");
+    const para = paragraphPos(view, "第一项");
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, para + 1)));
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(3);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([false, true, false]);
+    expect(items.map((it) => it.node.textContent)).toEqual(["", "第一项", "第二项"]);
+    // 序号连续重排（Milkdown syncListOrderPlugin 更新 label）
+    expect(items.map((it) => it.node.attrs.label)).toEqual(["1.", "2.", "3."]);
+
+    const lis = taskItems(view);
+    expect(lis.map((li) => li.getAttribute("data-label"))).toEqual(["1.", "2.", "3."]);
+    expect(lis.map((li) => checkboxOf(li).getAttribute("aria-checked"))).toEqual([
+      "false",
+      "true",
+      "false",
+    ]);
+
+    const md = serialize(view.state.doc);
+    expect(md).toContain("2. [x] 第一项");
+    expect(md).toContain("3. [ ] 第二项");
+    expect(md).toMatch(/^1\. \[ \]/m);
+  });
+
   it("普通列表项按 Enter 行为不变：新项仍是普通列表项（无复选框、checked=null）", async () => {
     const { view, serialize } = await createEditor("- 普通项\n");
     cursorToParagraphEnd(view, "普通项");

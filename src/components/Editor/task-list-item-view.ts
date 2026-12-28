@@ -224,11 +224,16 @@ function taskItemDepthAt(state: EditorState): number {
 }
 
 /**
- * Enter 切分任务项：沿用 splitListItem 处理段落/嵌套/选区映射，再把切出的新任务项
- * 置为 checked=false（上游会复制原项的 checked，勾选项后按 Enter 会得到已完成空项）。
- * - 原项（含其 checked）保持不变；
- * - 普通列表项（checked 非布尔）返回 false，交回默认命令链，行为不变；
- * - 空嵌套项分支由 createAndFill 建新项，会丢 label/listType/spread：沿用原任务项。
+ * Enter 切分任务项：沿用 splitListItem 处理段落/嵌套/选区映射，再把**真正新建的**
+ * 任务项置为 checked=false（上游会复制原项的 checked，勾选项后按 Enter 会得到已完成项）。
+ *
+ * 新项定位（不能用切分后的选区：段首切分时选区落在保留正文的右半项，不是新项）：
+ * - 段首切分（光标在列表项首块开头且首块非空）：左半是新建空项（位于原项起点），
+ *   右半保留原正文与 checked；按 Enter 的直觉即「在上方插入一个空待办」；
+ * - 段中 / 段尾：左半保留原项（位置不变），新项紧随其后；
+ * - 空嵌套项分支（createAndFill 建新项，会丢 label/listType/spread）：新项同样紧随其后，
+ *   沿用原任务项的列表字段。
+ * 普通列表项（checked 非布尔）返回 false，交回默认命令链，行为不变。
  */
 export function splitTaskItem(
   state: EditorState,
@@ -236,7 +241,14 @@ export function splitTaskItem(
 ): boolean {
   const depth = taskItemDepthAt(state);
   if (depth < 0) return false;
-  const original = state.selection.$from.node(depth);
+  const { $from } = state.selection;
+  const original = $from.node(depth);
+  // 光标在列表项首块的开头（且首块非空）：拆出的空项在前，原内容项在后
+  const splitAtItemStart =
+    $from.parent.isTextblock &&
+    $from.parentOffset === 0 &&
+    $from.parent.content.size > 0 &&
+    $from.index(depth) === 0;
 
   const holder: { tr: Transaction | null } = { tr: null };
   const handled = splitListItem(original.type)(state, (tr) => {
@@ -247,21 +259,30 @@ export function splitTaskItem(
   const splitTr = holder.tr;
   if (!splitTr) return false;
 
-  // 分割后选区落在新切出的列表项内（首段末尾 / 段中 / 空嵌套项三种分支都成立）
-  const $sel = splitTr.selection.$from;
-  for (let d = $sel.depth; d > 0; d--) {
-    const node = $sel.node(d);
-    if (node.type.name !== "list_item") continue;
-    if (node.attrs.checked !== false) {
-      splitTr.setNodeMarkup($sel.before(d), undefined, {
-        ...node.attrs,
-        label: original.attrs.label,
-        listType: original.attrs.listType,
-        spread: original.attrs.spread,
-        checked: false,
-      });
+  // 原列表项起点（切分点在项内，起点位置不变）：段首时该位置是新建空项，
+  // 其余分支该位置是保留的原项，新项在其后（= nodeAt(itemStart).nodeSize 之后）
+  const itemStart = $from.before(depth);
+  let newItemPos: number;
+  if (splitAtItemStart) {
+    newItemPos = itemStart;
+  } else {
+    const kept = splitTr.doc.nodeAt(itemStart);
+    if (!kept || kept.type.name !== "list_item") {
+      // 结构不符合预期：不动属性，保持 splitListItem 原结果（不猜、不越界写）
+      dispatch(splitTr);
+      return true;
     }
-    break;
+    newItemPos = itemStart + kept.nodeSize;
+  }
+  const newItem = splitTr.doc.nodeAt(newItemPos);
+  if (newItem && newItem.type.name === "list_item" && newItem.attrs.checked !== false) {
+    splitTr.setNodeMarkup(newItemPos, undefined, {
+      ...newItem.attrs,
+      label: original.attrs.label,
+      listType: original.attrs.listType,
+      spread: original.attrs.spread,
+      checked: false,
+    });
   }
 
   dispatch(splitTr);

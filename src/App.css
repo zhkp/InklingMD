@@ -912,12 +912,13 @@ button.save-indicator:focus-visible {
 }
 /* 含任务项的列表把 gutter 加宽到能容纳控件且不越出列表盒：
    - 无序：24px 复选框热区 + ≥8px 正文留白（复选框/普通圆点落在 gutter 中央）
-   - 有序：3 位序号（100.）+ 序号→复选框留白（序号由 UA ::marker 画在 gutter） */
+   - 有序：序号 / 复选框 / 正文三列稳定——序号列 1.9em（容纳 3 位 100.）+ 4px
+     + 复选框热区 24px + 5px（方框 18px 居中后 → 正文恰 8px），共 calc(1.9em + 33px) */
 .editor-scroll .milkdown ul:has(> li.task-item) {
   --list-gutter: 2.25rem;
 }
 .editor-scroll .milkdown ol:has(> li.task-item) {
-  --list-gutter: 2.75rem;
+  --list-gutter: calc(1.9em + 33px);
 }
 .editor-scroll .milkdown li {
   margin: 0.3rem 0;
@@ -938,8 +939,7 @@ button.save-indicator:focus-visible {
 /* 任务列表（#496）：复选框由 task-list-item-view.ts 的 NodeView 渲染。
    - li 保持 display:list-item（不改成 grid/flex）：UA 的 list-item 计数器对全部 li
      连续自增，混合有序列表里普通项与任务项共用同一序号序列，不会从 1 重启；
-   - 无序任务项不画圆点（list-style:none 仍参与 counter）；有序任务项保留 UA 序号，
-     与普通有序项同列同序（DOM 不再自带序号列，3 位以上序号也不溢出）；
+   - 无序任务项不画圆点（list-style:none 仍参与 counter）；
    - 行内容器 .task-item-row 排「复选框 + 正文」；无序行用负 margin 拉回所在 ul 的
      gutter（只填列表自身 padding，不越出列表盒，引用块/表格单元格内不侵入父容器）。 */
 .editor-scroll .milkdown ul > li.task-item {
@@ -955,6 +955,38 @@ button.save-indicator:focus-visible {
   grid-template-columns: var(--list-gutter) minmax(0, 1fr);
   column-gap: 0;
   margin-left: calc(-1 * var(--list-gutter));
+}
+/* 含任务项的有序列表（#496 评审 2）：序号 / 复选框 / 正文三列稳定，正文左缘 = 列表内容
+   左缘（与同列表普通项、普通有序列表的正文同一列）。
+   - 隐藏这些列表里全部 li 的 UA marker（混合列表普通项也一样），序号改由 li::before
+     画在 gutter 左列：content 取 attr(data-label)——Milkdown 的 syncListOrderPlugin
+     对全部有序 li 连续维护 data-label（1./2./3./4.），li 仍是 display:list-item，
+     UA 计数器照常递增（不使用 counter 重排，不靠 ::marker 定位）；
+   - 序号列宽 1.9em：3 位 100.（约 1.67em）不溢出、右对齐，列内留白即「序号→复选框」间距；
+   - 任务行把「复选框 + 正文」整体左移 29px（24px 热区 + 尾部 5px）：复选框落在序号列
+     与正文之间，正文回到列表内容左缘；负 margin 仍在 gutter（1.9em+33px ≥ 29px）内，
+     不越出列表盒，引用块/表格/导出一致。 */
+.editor-scroll .milkdown ol:has(> li.task-item) > li {
+  list-style: none;
+  position: relative;
+}
+.editor-scroll .milkdown ol:has(> li.task-item) > li::before {
+  content: attr(data-label);
+  position: absolute;
+  left: calc(-1 * var(--list-gutter));
+  top: 0;
+  width: 1.9em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  line-height: var(--content-line-height);
+  pointer-events: none;
+  user-select: none;
+}
+.editor-scroll .milkdown ol:has(> li.task-item) > li.task-item > .task-item-row {
+  grid-template-columns: 24px minmax(0, 1fr);
+  column-gap: 5px;
+  margin-left: -29px;
 }
 /* 混合无序列表（普通项 + 任务项）：普通项圆点改画在与复选框同一 gutter 列（gutter 中央），
    否则 UA 圆点贴近正文、复选框居中，两列错位 */
@@ -977,7 +1009,7 @@ button.save-indicator:focus-visible {
   min-width: 0;
 }
 /* 复选框：24px 点击热区（≥24×24）+ 18px 视觉方框；无序项居中于 gutter（与圆点同列），
-   有序项占行首 24px 列（序号后与正文前各留 6px 序号留白 / 8px 列间留白） */
+   有序项占 gutter 内 24px 列（行左移 29px 后：序号列→热区 4px，方框右缘→正文 8px） */
 .editor-scroll .milkdown .task-checkbox {
   display: inline-flex;
   align-items: center;
