@@ -473,6 +473,26 @@ describe("Enter 切分任务项（#496 评审 1）", () => {
     expect(serialize(view.state.doc)).toContain("普通项");
   });
 
+  it("只读态（view.editable=false）按 Enter 不切分、不改文档；恢复可编辑后 Enter 正常切分", async () => {
+    const { view, serialize } = await createEditor("- [x] 已完成项\n");
+    cursorToParagraphEnd(view, "已完成项");
+    const before = serialize(view.state.doc);
+
+    // 只读：真实 Enter keydown 走 PM 事件链 → 不得建新项/改 checked/改 doc
+    view.setProps({ editable: () => false });
+    pressEnter(view);
+    expect(listItems(view)).toHaveLength(1);
+    expect(serialize(view.state.doc)).toBe(before);
+
+    // 恢复可编辑：Enter 重新生效（新项未勾选）
+    view.setProps({ editable: () => true });
+    pressEnter(view);
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items[0].node.attrs.checked).toBe(true);
+    expect(items[1].node.attrs.checked).toBe(false);
+  });
+
   it("splitTaskItem 的 can() 探测（不传 dispatch）返回 true 且不修改文档；非任务项返回 false", async () => {
     const taskHarness = await createEditor("- [x] 已完成项\n");
     cursorToParagraphEnd(taskHarness.view, "已完成项");

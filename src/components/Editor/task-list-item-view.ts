@@ -301,6 +301,9 @@ export function taskListItemKeymapPlugin(): Plugin {
     key: taskListItemPluginKey,
     props: {
       handleKeyDown(view, event) {
+        // 只读态（view.editable=false）不得切分/改文档：PROSEMIRROR 的 keydown 入口在不同
+        // 版本/路径下不一定都先判 editable，这里显式守一道（Codex P2）
+        if (!view.editable) return false;
         if (event.key !== "Enter") return false;
         if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
         if (event.isComposing || event.keyCode === 229) return false;

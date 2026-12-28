@@ -92,8 +92,17 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(base, "padding-left")).toBe("var(--list-gutter)");
     expect(decl(".editor-scroll .milkdown ol", "--list-gutter")).toBe("1.55rem");
     expect(decl(UL_WITH_TASKS, "--list-gutter")).toBe("2.25rem");
-    // 有序三列预算：序号列 1.9em + 4px + 复选框热区 24px + 5px（方框→正文 8px）
-    expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("calc(1.9em + 33px)");
+    // 有序三列预算：序号列 + 4px + 复选框热区 24px + 5px（方框→正文 8px）= 序号列 + 33px；
+    // 序号列按列表项数分档：≤9 项 1.3em（1 位）/ 10–999 项 2.2em（3 位 100.）/ 1000+ 项 2.95em
+    expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("calc(1.3em + 33px)");
+    // 10+ 项，或显式 start（如从 100. 起的 2 项列表 label 已是 3 位）→ 3 位序号列档位
+    expect(decl(`${OL_WITH_TASKS}:has(> li:nth-child(10))`, "--list-gutter")).toBe(
+      "calc(2.2em + 33px)",
+    );
+    expect(decl(`${OL_WITH_TASKS}[start]`, "--list-gutter")).toBe("calc(2.2em + 33px)");
+    expect(decl(`${OL_WITH_TASKS}:has(> li:nth-child(1000))`, "--list-gutter")).toBe(
+      "calc(2.95em + 33px)",
+    );
     // 旧实现的字面量布局已移除
     expect(APP_CSS).not.toMatch(/grid-template-columns:\s*1\.55rem/);
     expect(APP_CSS).not.toMatch(/margin-left:\s*calc\(-1\.55rem/);
@@ -117,7 +126,8 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(before, "content")).toBe("attr(data-label)");
     expect(decl(before, "position")).toBe("absolute");
     expect(decl(before, "left")).toBe("calc(-1 * var(--list-gutter))");
-    expect(decl(before, "width")).toBe("1.9em"); // 容纳 3 位 100.（约 1.67em）
+    // 序号列宽 = gutter 扣掉「4px + 24px 热区 + 5px」；列宽按项数档位（≥2.2em）容纳 3 位 100.
+    expect(decl(before, "width")).toBe("calc(var(--list-gutter) - 33px)");
     expect(decl(before, "text-align")).toBe("right");
     expect(decl(before, "font-variant-numeric")).toBe("tabular-nums");
     expect(decl(before, "color")).toBe("var(--text-muted)");

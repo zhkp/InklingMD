@@ -692,8 +692,9 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       expect(h).toBeLessThan(lineHeight * 2);
     }
 
-    // 2) 100. 序号列容纳 3 位数：序号列宽（1.9em）≥ 序号文字宽（用 ::before 的真实字体量宽），
-    //    序号不溢出、不换行、不与复选框重叠；复选框在序号列与正文之间、方框→正文 8px
+    // 2) 100. 序号列容纳 3 位数：真实渲染宽度（span + ::before 同字体设置，含 tabular-nums）
+    //    ≤ 序号列宽（10+ 项档位 2.2em）；序号不溢出、不换行、不与复选框重叠；
+    //    复选框在序号列与正文之间、方框→正文 8px
     const hundred = await page.evaluate(() => {
       const li = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).find(
         (el) => el.dataset.label === "100.",
@@ -703,10 +704,14 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       const colWidth = parseFloat(before.width);
       const liLeft = li.getBoundingClientRect().left;
       const colLeft = liLeft + parseFloat(before.left);
-      const canvas = document.createElement("canvas");
-      const c2d = canvas.getContext("2d")!;
-      c2d.font = `${before.fontSize} ${before.fontFamily}`;
-      const markerWidth = c2d.measureText("100.").width;
+      // 用真实 span 量「100.」渲染宽度：canvas 不会带上 ::before 的 tabular-nums（Windows 实测
+      // 比例数字 27.3px vs tabular 29.9px；Linux fallback 字体更宽约 31.8px）
+      const probe = document.createElement("span");
+      probe.textContent = "100.";
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:${before.fontSize};font-family:${before.fontFamily};font-variant-numeric:${before.fontVariantNumeric};letter-spacing:${before.letterSpacing};`;
+      li.appendChild(probe);
+      const markerWidth = probe.getBoundingClientRect().width;
+      probe.remove();
       const box = li.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
       return {
         markerWidth,
