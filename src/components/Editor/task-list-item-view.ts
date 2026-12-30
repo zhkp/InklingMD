@@ -350,50 +350,160 @@ function applyOrdinalDigits(view: PMView, el: HTMLElement, value: string | null)
   }
 }
 
+interface ChangedRange {
+  from: number;
+  to: number;
+}
+interface OrdinalSyncState {
+  /** 最近一次文档变更事务影响的新文档坐标范围；null = 初始化 / 需全量同步 */
+  ranges: ChangedRange[] | null;
+  /**
+   * ranges 计算前的基准文档（变更链起点之前的文档）：view 侧要求它等于上次同步的 lastDoc，
+   * 否则说明有事务绕过 view.update 被合并应用（范围只覆盖最后一条事务）→ 退回全量
+   */
+  baseDoc: PMNode | null;
+}
+/** 增量事务步数上限：超过后（如长列表重排 label 的批量 setNodeMarkup）直接退回全量，避免范围映射 O(S²) */
+const MAX_INCREMENTAL_STEPS = 64;
+
+function mergeRanges(ranges: ChangedRange[]): ChangedRange[] {
+  if (ranges.length <= 1) return ranges;
+  const sorted = [...ranges].sort((a, b) => a.from - b.from || a.to - b.to);
+  const merged: ChangedRange[] = [];
+  for (const r of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && r.from <= last.to) {
+      if (r.to > last.to) last.to = r.to;
+    } else {
+      merged.push({ from: r.from, to: r.to });
+    }
+  }
+  return merged;
+}
+
 /**
- * 按「该有序列表实际最大序号位数」把档位写到 ol 的 data-ordinal-digits：
+ * 计算有序列表的档位值（null = 不含任务项，应移除旧属性）：
  * 序号列宽（CSS）无法按 attr(data-label) 的长度算，纯 CSS 只能按项数 / start 属性猜
  * （start≥1000 的短列表就会被给成 3 位列宽，4 位 label 压到复选框）；这里按
  * max(已同步 label 数值, order + 子项数 - 1, 1) 的十进制位数计算，并取已同步 label 去掉
  * 末尾句点后的字符数作下界（兼容前导零 / 负号等非规范 label 的实际渲染宽度），1..6 位封顶。
- * 只处理直接子项里含任务项的有序列表（与 CSS `ol:has(> li.task-item)` 同口径）；嵌套列表
- * 继续向下遍历；列表不再含任务项时移除旧属性。
+ * 只处理直接子项里含任务项的有序列表（与 CSS `ol:has(> li.task-item)` 同口径）。
  */
-function syncOrdinalDigits(view: PMView): HTMLElement[] {
-  const tagged: HTMLElement[] = [];
-  view.state.doc.descendants((node, pos) => {
-    if (node.type.name !== "ordered_list") return true;
-    let hasTask = false;
-    let maxLabelNumber = 0;
-    let maxLabelChars = 0;
-    node.forEach((child) => {
-      if (child.type.name !== "list_item") return;
-      if (typeof child.attrs.checked === "boolean") hasTask = true;
-      const label = child.attrs.label == null ? "" : String(child.attrs.label);
-      if (!label) return;
-      // 已同步的 label（如 "1000."）：数值决定位数；去点后的字符数兜底前导零 / 负号
-      const body = label.replace(/\.$/, "");
-      const n = parseInt(body, 10);
-      if (Number.isFinite(n) && n > maxLabelNumber) maxLabelNumber = n;
-      if (body.length > maxLabelChars) maxLabelChars = body.length;
-    });
-    const el = view.nodeDOM(pos);
-    if (!(el instanceof HTMLElement)) return true;
-    if (!hasTask) {
-      applyOrdinalDigits(view, el, null);
-      return true;
+function ordinalDigitsValue(node: PMNode): string | null {
+  let hasTask = false;
+  let maxLabelNumber = 0;
+  let maxLabelChars = 0;
+  node.forEach((child) => {
+    if (child.type.name !== "list_item") return;
+    if (typeof child.attrs.checked === "boolean") hasTask = true;
+    const label = child.attrs.label == null ? "" : String(child.attrs.label);
+    if (!label) return;
+    // 已同步的 label（如 "1000."）：数值决定位数；去点后的字符数兜底前导零 / 负号
+    const body = label.replace(/\.$/, "");
+    const n = parseInt(body, 10);
+    if (Number.isFinite(n) && n > maxLabelNumber) maxLabelNumber = n;
+    if (body.length > maxLabelChars) maxLabelChars = body.length;
+  });
+  if (!hasTask) return null;
+  const order = typeof node.attrs.order === "number" ? node.attrs.order : 1;
+  // label 尚未同步时用 order + 子项数 - 1（最后一项序号）兜底，与 syncListOrderPlugin 同值
+  const upper = order + node.childCount - 1;
+  const digits = Math.max(
+    String(Math.max(maxLabelNumber, upper, 1)).length,
+    maxLabelChars,
+    1,
+  );
+  return String(Math.min(digits, ORDINAL_DIGITS_MAX));
+}
+
+/** 对单个有序列表（当前文档坐标 pos）重算并写档位，维护已打标元素集合 */
+function syncOrdinalListAt(
+  view: PMView,
+  pos: number,
+  node: PMNode,
+  tagged: Set<HTMLElement>,
+): void {
+  const el = view.nodeDOM(pos);
+  if (!(el instanceof HTMLElement)) return;
+  const value = ordinalDigitsValue(node);
+  applyOrdinalDigits(view, el, value);
+  if (value === null) tagged.delete(el);
+  else tagged.add(el);
+}
+
+/**
+ * 只遍历与 [from, to] 相交的节点，收集其中有序列表的文档位置。
+ * 不用 doc.nodesBetween：Fragment.nodesBetween 从索引 0 逐个累加前置兄弟，文档后部的小
+ * 编辑仍要扫过全部前置兄弟（O(文档)）；这里用 doc.resolve(from) 的解析路径 O(1) 定位首个
+ * 可能相交的子节点，跳过高位偏移之前的兄弟，只沿与范围相交的分支向下，代价只与范围相关。
+ */
+function collectOrderedListsInRange(
+  doc: PMNode,
+  from: number,
+  to: number,
+  positions: Set<number>,
+): void {
+  const $from = doc.resolve(from);
+  const walk = (node: PMNode, contentStart: number, depth: number): void => {
+    const contentEnd = contentStart + node.content.size;
+    if (contentStart >= to || contentEnd <= from) return;
+    let index = 0;
+    let childPos = contentStart;
+    if (from > contentStart) {
+      // from 位于本节点内容内部（或子节点边界上）：从 $from 路径取首个可能相交的子节点；
+      // depth 与 $from 路径不匹配属于异常情况，保留 index=0 / childPos=contentStart 保守遍历
+      if ($from.depth > depth) {
+        index = $from.index(depth);
+        childPos = $from.before(depth + 1);
+      } else if ($from.depth === depth) {
+        index = $from.index(depth);
+        childPos = $from.pos;
+      }
     }
-    const order = typeof node.attrs.order === "number" ? node.attrs.order : 1;
-    // label 尚未同步时用 order + 子项数 - 1（最后一项序号）兜底，与 syncListOrderPlugin 同值
-    const upper = order + node.childCount - 1;
-    const digits = Math.max(
-      String(Math.max(maxLabelNumber, upper, 1)).length,
-      maxLabelChars,
-      1,
-    );
-    const value = String(Math.min(digits, ORDINAL_DIGITS_MAX));
-    applyOrdinalDigits(view, el, value);
-    tagged.push(el);
+    for (let i = index; i < node.childCount && childPos < to; i++) {
+      const child = node.child(i);
+      const childEnd = childPos + child.nodeSize;
+      if (childEnd > from) {
+        if (child.type.name === "ordered_list") positions.add(childPos);
+        if (child.content.size > 0) walk(child, childPos + 1, depth + 1);
+      }
+      childPos = childEnd;
+    }
+  };
+  walk(doc, 0, 0);
+}
+
+/**
+ * 收集本次事务影响到的有序列表位置（新文档坐标）：
+ * - 变更范围内部 / 边界上的有序列表（新建、替换、移动列表）；
+ * - 变更点所在或所指向的有序列表祖先（插入 / 删除列表项；属性变更如 setNodeAttribute 的 checked / order）。
+ */
+function collectAffectedOrderedListPositions(doc: PMNode, ranges: ChangedRange[]): number[] {
+  const positions = new Set<number>();
+  const max = doc.content.size;
+  const addAt = (pos: number) => {
+    const clamped = Math.max(0, Math.min(pos, max));
+    const $pos = doc.resolve(clamped);
+    if ($pos.nodeAfter && $pos.nodeAfter.type.name === "ordered_list") positions.add(clamped);
+    for (let d = $pos.depth; d > 0; d--) {
+      if ($pos.node(d).type.name === "ordered_list") positions.add($pos.before(d));
+    }
+  };
+  for (const { from, to } of mergeRanges(ranges)) {
+    const start = Math.max(0, Math.min(from, max));
+    const end = Math.max(start, Math.min(to, max));
+    addAt(start);
+    addAt(end);
+    collectOrderedListsInRange(doc, start, end, positions);
+  }
+  return Array.from(positions).sort((a, b) => a - b);
+}
+
+/** 全量刷新（初始化 / redraw 重建 DOM / 外部换文档时）：遍历整篇文档找有序列表 */
+function syncAllOrdinalDigits(view: PMView): Set<HTMLElement> {
+  const tagged = new Set<HTMLElement>();
+  view.state.doc.descendants((node, pos) => {
+    if (node.type.name === "ordered_list") syncOrdinalListAt(view, pos, node, tagged);
     return true;
   });
   return tagged;
@@ -402,12 +512,73 @@ function syncOrdinalDigits(view: PMView): HTMLElement[] {
 /**
  * 任务列表配套插件（须在 prosePluginsCtx 中位于 keymap 之前，才能先于默认 Enter 生效）：
  * - handleKeyDown：Enter 在任务项内走 splitTaskItem（新项未勾选）；只读态直接放行；
+ * - state：记录每个文档事务影响到的范围（新文档坐标），供 view.update 只重算受影响的有序列表；
  * - view.update：editorView.editable 变化时立即同步全部任务复选框的 disabled；
- *   文档变化或已打标 ol 重建（失联）时按实际最大序号位数刷新有序列表的序号列位宽档位。
+ *   文档变化时只重算本次事务影响到的有序列表（代价 O(变更范围) + O(已打标列表数)，不做全文档扫描）；
+ *   初始化 / redraw 重建 / 已打标 ol 失联 / 外部换文档 / 合并应用事务时退回全量刷新。
  */
 export function taskListItemKeymapPlugin(): Plugin {
   return new Plugin({
     key: taskListItemPluginKey,
+    state: {
+      init: (_config: unknown): OrdinalSyncState => ({ ranges: null, baseDoc: null }),
+      apply: (
+        tr: Transaction,
+        value: OrdinalSyncState,
+        oldState: EditorState,
+      ): OrdinalSyncState => {
+        // 无文档变更（选区/仅 meta 等，含 appendTransaction 追加的空事务）：保留上一次记录的
+        // ranges；若后续追加事务在此之上改文档，其 baseDoc 仍早于当前 lastDoc → 校验不通过走全量
+        if (!tr.docChanged) return value;
+        const appended = tr.getMeta("appendedTransaction");
+        // baseDoc = 变更链起点之前的文档：根事务取 oldState.doc，同批追加事务继承链起点的基准；
+        // 绕过 view.update 合并应用多条事务时 baseDoc !== lastDoc → 校验失败退回全量
+        const baseDoc: PMNode | null = appended ? value.baseDoc : oldState.doc;
+        // 步数过多（如长列表重排 label 的批量 setNodeMarkup → ReplaceAroundStep）：直接全量，避免逐 step 映射的 O(S²)
+        if (tr.steps.length > MAX_INCREMENTAL_STEPS) return { ranges: null, baseDoc };
+        const local: ChangedRange[] = [];
+        for (let i = 0; i < tr.steps.length; i++) {
+          const step = tr.steps[i];
+          const toFinal = tr.mapping.slice(i + 1);
+          let hasMappedRange = false;
+          step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+            hasMappedRange = true;
+            local.push({
+              from: toFinal.map(newStart, -1),
+              to: toFinal.map(newEnd, 1),
+            });
+          });
+          if (!hasMappedRange) {
+            // AttrStep（tr.setNodeAttribute 产生的 checked / order / label 等属性）的 getMap() 是
+            // StepMap.empty，不改位置映射；直接用其 pos 补目标位置。checkbox 切换与重排 label 走
+            // setNodeMarkup 生成 ReplaceAroundStep（getMap 非空，走上面的分支）；纯 mark 步骤
+            // 不影响档位相关属性，跳过
+            const attrStep = step as unknown as { pos?: unknown; attr?: unknown };
+            if (typeof attrStep.pos === "number" && typeof attrStep.attr === "string") {
+              local.push({
+                from: toFinal.map(attrStep.pos, -1),
+                to: toFinal.map(attrStep.pos, 1),
+              });
+            }
+          }
+        }
+        // appendTransaction 追加的事务属于同一次 dispatch：把前序 ranges 映射到新文档后合并，
+        // 避免丢失根事务里的变更（如插入/删除列表项）；前序 ranges 为 null 时保持 null（全量）
+        let ranges: ChangedRange[] | null = local;
+        if (appended) {
+          if (value.ranges === null) {
+            ranges = null;
+          } else if (value.ranges) {
+            const prior = value.ranges.map(({ from, to }) => ({
+              from: tr.mapping.map(from, -1),
+              to: tr.mapping.map(to, 1),
+            }));
+            ranges = [...prior, ...local];
+          }
+        }
+        return { ranges, baseDoc };
+      },
+    },
     props: {
       handleKeyDown(view, event) {
         // 只读态（view.editable=false）不得切分/改文档：PROSEMIRROR 的 keydown 入口在不同
@@ -422,15 +593,36 @@ export function taskListItemKeymapPlugin(): Plugin {
     view(editorView) {
       let editable = editorView.editable;
       let lastDoc: PMNode | null = null;
-      let tagged: HTMLElement[] = [];
+      let tagged = new Set<HTMLElement>();
       const syncDocState = (view: PMView) => {
         const docChanged = view.state.doc !== lastDoc;
         // redraw（如启动时的 props/插件更新）会在 doc 不变的情况下重建 ol DOM，
         // 之前打上的 data-ordinal-digits 随之丢失 → 已打标元素不在当前编辑器 DOM 时也要重打
-        const domRebuilt = tagged.some((el) => !view.dom.contains(el));
+        let domRebuilt = false;
+        for (const el of tagged) {
+          if (!view.dom.contains(el)) {
+            domRebuilt = true;
+            break;
+          }
+        }
         if (!docChanged && !domRebuilt) return;
-        // 先算完再提交状态：syncOrdinalDigits 抛错时下次 update 仍会重试，不会静默丢档位
-        const next = syncOrdinalDigits(view);
+        const meta = taskListItemPluginKey.getState(view.state) as OrdinalSyncState | undefined;
+        // 增量：只重算本次事务影响到的有序列表（代价 O(变更范围) + O(已打标列表数)）；
+        // 初始化 / redraw / 外部换文档（新 EditorState 的 plugin state 初始 ranges=null）/
+        // 绕过 view.update 合并应用事务（meta.baseDoc !== lastDoc）/ 旧打标元素失联时退回全量
+        if (docChanged && !domRebuilt && meta && meta.ranges && meta.baseDoc === lastDoc) {
+          // domRebuilt 为 false 已保证 tagged 中元素全部仍挂在当前编辑器 DOM 上，可原地维护
+          for (const pos of collectAffectedOrderedListPositions(view.state.doc, meta.ranges)) {
+            const node = view.state.doc.nodeAt(pos);
+            if (node && node.type.name === "ordered_list") {
+              syncOrdinalListAt(view, pos, node, tagged);
+            }
+          }
+          lastDoc = view.state.doc;
+          return;
+        }
+        // 先算完再提交状态：同步抛错时下次 update 仍会重试，不会静默丢档位
+        const next = syncAllOrdinalDigits(view);
         tagged = next;
         lastDoc = view.state.doc;
       };

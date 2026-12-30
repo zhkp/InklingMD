@@ -736,6 +736,197 @@ describe("有序任务列表序号列位宽档位（#496 Codex P2）", () => {
     expect(digits(view)).toEqual([null]);
   });
 
+  it("列表外的普通文本编辑不做全文档档位扫描（增量更新，不调用 nodeDOM）", async () => {
+    const { view } = await createEditor("1. [ ] 甲\n\n普通段落。\n\n1. [ ] 乙\n");
+    expect(digits(view)).toEqual(["1", "1"]);
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+    const para = paragraphPos(view, "普通段落。");
+    view.dispatch(view.state.tr.insertText("改", para + 1 + "普通段落。".length));
+
+    expect(paragraphPos(view, "普通段落。改")).toBeGreaterThan(0);
+    expect(digits(view)).toEqual(["1", "1"]);
+    // 全量扫描会对每个有序列表调用 nodeDOM（≥2 次）；增量路径此处不受影响 → 0 次
+    expect(nodeDomSpy).not.toHaveBeenCalled();
+  });
+
+  it("列表内文本编辑只重算所在有序列表，不触碰其他列表", async () => {
+    const { view } = await createEditor("1. [ ] 甲\n\n分隔段。\n\n1. [ ] 乙\n");
+    const ols = Array.from(view.dom.querySelectorAll("ol"));
+    expect(ols).toHaveLength(2);
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+    const para = paragraphPos(view, "甲");
+    view.dispatch(view.state.tr.insertText("改", para + 1 + "甲".length));
+
+    expect(digits(view)).toEqual(["1", "1"]);
+    // 只对第一个有序列表调用一次 nodeDOM；第二个列表不受影响
+    expect(nodeDomSpy).toHaveBeenCalledTimes(1);
+    expect(nodeDomSpy.mock.results[0].value).toBe(ols[0]);
+  });
+
+  it("AttrStep（setNodeAttribute）：改 checked 时增量只重算所在有序列表；改 order 得正确档位", async () => {
+    const { view } = await createEditor("1. [ ] 甲\n\n分隔段。\n\n1. [x] 乙\n");
+    const ols = Array.from(view.dom.querySelectorAll("ol"));
+    expect(ols).toHaveLength(2);
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+
+    // checked 变 null（AttrStep）：第一个列表不再含任务项 → 移除属性，只触碰第一个 ol
+    const firstItem = listItems(view)[0];
+    view.dispatch(view.state.tr.setNodeAttribute(firstItem.pos, "checked", null));
+    expect(digits(view)).toEqual([null, "1"]);
+    expect(nodeDomSpy).toHaveBeenCalledTimes(1);
+    expect(nodeDomSpy.mock.results[0].value).toBe(ols[0]);
+
+    // 恢复任务项（checked=false）→ 档位 1；再切 checked=true：均只重算第一个 ol
+    const restored = listItems(view)[0];
+    view.dispatch(view.state.tr.setNodeAttribute(restored.pos, "checked", false));
+    expect(digits(view)).toEqual(["1", "1"]);
+    const toggled = listItems(view)[0];
+    view.dispatch(view.state.tr.setNodeAttribute(toggled.pos, "checked", true));
+    expect(digits(view)).toEqual(["1", "1"]);
+    expect(nodeDomSpy).toHaveBeenCalledTimes(3);
+    expect(nodeDomSpy.mock.results[1].value).toBe(ols[0]);
+    expect(nodeDomSpy.mock.results[2].value).toBe(ols[0]);
+
+    // order AttrStep（pos 指向 ordered_list 自身；属性变更会重建 ol → 全量兜底）仍得正确档位
+    view.dispatch(view.state.tr.setNodeAttribute(0, "order", 100000));
+    expect(digits(view)).toEqual(["6", "1"]);
+  });
+
+  it("checkbox 点击切换只重算所在有序列表（不触碰其他列表）", async () => {
+    const { view } = await createEditor("1. [ ] 甲\n\n分隔段。\n\n1. [x] 乙\n");
+    const ols = Array.from(view.dom.querySelectorAll("ol"));
+    expect(ols).toHaveLength(2);
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+    checkboxOf(taskItems(view)[0]).click();
+
+    expect(digits(view)).toEqual(["1", "1"]);
+    expect(nodeDomSpy).toHaveBeenCalledTimes(1);
+    expect(nodeDomSpy.mock.results[0].value).toBe(ols[0]);
+  });
+
+  it("大事务（>64 步批量 setNodeMarkup 重排 label）退回全量仍算出正确档位", async () => {
+    const items = Array.from({ length: 70 }, (_, i) => `${i + 1}. [ ] 第${i + 1}项`).join("\n");
+    const { view } = await createEditor(`${items}\n\n分隔段。\n\n1. [ ] 独立列表\n`);
+    expect(digits(view)).toEqual(["2", "1"]);
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+    cursorToParagraphEnd(view, "第1项");
+    pressEnter(view);
+
+    expect(listItems(view)).toHaveLength(72);
+    expect(digits(view)).toEqual(["2", "1"]);
+    // 追加事务 70 步 > 64 → ranges=null 退回全量：两个有序列表都会被 nodeDOM 触碰
+    expect(nodeDomSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("多条事务合并到一次 view 更新（绕过 dispatch 的 updateState）时退回全量，档位不遗漏", async () => {
+    const nine = Array.from({ length: 9 }, (_, i) => `${i + 1}. [ ] 第${i + 1}项`).join("\n");
+    const { view, serialize } = await createEditor(`${nine}\n\n独立段落。\n`);
+    expect(digits(view)).toEqual(["1"]);
+
+    // 事务一：第 9 项末尾 Enter 切出第 10 项（列表 9→10 跨位数边界，档位 1→2），
+    // 只应用到 state，不经过 view.dispatch / view.update
+    cursorToParagraphEnd(view, "第9项");
+    let state = view.state;
+    const splitHandled = splitTaskItem(state, (tr) => {
+      state = state.apply(tr);
+    });
+    expect(splitHandled).toBe(true);
+    const ninePlus = state.doc.firstChild!;
+    expect(ninePlus.childCount).toBe(10);
+
+    // 事务二：列表外段落加字（范围不含任何有序列表）
+    let paraPos = -1;
+    state.doc.descendants((node, pos) => {
+      if (node.type.name === "paragraph" && node.textContent === "独立段落。") paraPos = pos;
+      return paraPos < 0;
+    });
+    expect(paraPos).toBeGreaterThan(0);
+    state = state.apply(
+      state.tr.insertText("改", paraPos + 1 + "独立段落。".length),
+    );
+
+    // 一次 updateState 提交两次事务的累积结果
+    view.updateState(state);
+
+    expect(listItems(view)).toHaveLength(10);
+    expect(serialize(view.state.doc)).toContain("10. [ ]");
+    expect(paragraphPos(view, "独立段落。改")).toBeGreaterThan(0);
+    // 增量范围只覆盖最后一次事务（段落），若不做基准文档校验就会漏掉列表档位
+    expect(digits(view)).toEqual(["2"]);
+  });
+
+  it("根事务与 appendTransaction（重排 label）同批：合并范围增量刷新两处列表，不触碰无关列表", async () => {
+    const markdown = [
+      "1. [ ] 甲一",
+      "",
+      "分隔一。",
+      "",
+      "1. [x] 乙一",
+      "2. [ ] 乙二",
+      "3. [ ] 乙三",
+      "",
+      "分隔二。",
+      "",
+      "1. [ ] 丙一",
+      "",
+    ].join("\n");
+    const { view } = await createEditor(markdown);
+    const ols = Array.from(view.dom.querySelectorAll("ol"));
+    expect(ols).toHaveLength(3);
+    const items = listItems(view);
+    const aPara = paragraphPos(view, "甲一");
+    const bSecond = items.find((it) => it.node.textContent === "乙二")!;
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+
+    // 单个根事务两步：先删 B 的第 2 项（B 的 "3." 过期 → syncListOrderPlugin 追加事务重排 label），
+    // 再改 A 首项文本（两步在同一次 dispatch 中分别影响 A、B 两个列表）
+    const tr = view.state.tr.delete(bSecond.pos, bSecond.pos + bSecond.node.nodeSize);
+    tr.insertText("改", aPara + 1 + "甲一".length);
+    view.dispatch(tr);
+
+    const bItems = listItems(view).filter((it) => /乙/.test(it.node.textContent));
+    expect(bItems.map((it) => it.node.attrs.label)).toEqual(["1.", "2."]);
+    expect(paragraphPos(view, "甲一改")).toBeGreaterThan(0);
+    expect(digits(view)).toEqual(["1", "1", "1"]);
+    // 追加事务的 label 重排范围必须与根事务范围合并：只触碰 A/B 两个受影响列表，C 不触碰
+    // （去掉合并时 baseDoc 校验仍通过，但 ranges 只剩追加事务自身范围 → 只刷新 B、漏掉根事务
+    // 改动的 A，nodeDOM 仅 1 次；若整段退回全量则会触碰全部 3 个列表）
+    expect(nodeDomSpy).toHaveBeenCalledTimes(2);
+    expect(nodeDomSpy.mock.results.map((r) => r.value)).toEqual([ols[0], ols[1]]);
+  });
+
+  it("大文档（多顶层块 + 长有序列表）末尾编辑只触碰所在列表，不触发全量扫描", async () => {
+    const blocks = Array.from({ length: 1500 }, (_, i) => `段落 ${i + 1}。`).join("\n\n");
+    const tail = Array.from({ length: 9 }, (_, i) => `${i + 1}. [ ] 尾${i + 1}项`).join("\n");
+    // 远端另放一个无关有序任务列表：全量刷新会触碰 2 个列表，增量只触碰所在列表
+    const { view } = await createEditor(`${blocks}\n\n1. [ ] 远端项\n\n分隔。\n\n${tail}\n`);
+    expect(digits(view)).toEqual(["1", "1"]);
+    const ols = Array.from(view.dom.querySelectorAll("ol"));
+    expect(ols).toHaveLength(2);
+
+    // 尾部列表末项文本编辑：只触碰尾部列表 1 次（全量刷新会触碰 2 个列表，远端列表不触碰）
+    const nodeDomSpy = vi.spyOn(view, "nodeDOM");
+    cursorToParagraphEnd(view, "尾9项");
+    view.dispatch(view.state.tr.insertText("改"));
+    expect(digits(view)).toEqual(["1", "1"]);
+    expect(nodeDomSpy).toHaveBeenCalledTimes(1);
+    expect(nodeDomSpy.mock.results[0].value).toBe(ols[1]);
+
+    // 前置 1500 段中的中部段落编辑：不触碰任何有序列表
+    nodeDomSpy.mockClear();
+    const mid = paragraphPos(view, "段落 1000。");
+    view.dispatch(view.state.tr.insertText("改", mid + 1 + "段落 1000。".length));
+    expect(paragraphPos(view, "段落 1000。改")).toBeGreaterThan(0);
+    expect(digits(view)).toEqual(["1", "1"]);
+    expect(nodeDomSpy).not.toHaveBeenCalled();
+
+    // 尾部列表 9→10 项跨位数边界：档位 1→2 仍正确刷新（远端列表不受影响）
+    cursorToParagraphEnd(view, "尾9项改");
+    pressEnter(view);
+    expect(listItems(view)).toHaveLength(11);
+    expect(digits(view)).toEqual(["1", "2"]);
+  });
+
   it("依赖探针：写 data-ordinal-digits 时成对调用 PM domObserver.stop/start（避免 MutationObserver 重建 ol）", async () => {
     const { view } = await createEditor("1. [ ] 甲\n");
     const observer = (
