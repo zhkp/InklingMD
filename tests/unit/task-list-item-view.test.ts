@@ -7,7 +7,7 @@
 // 文档用真实 Milkdown 解析器（commonmark + gfm + taskListItemView + history）构造，
 // 与 Editor.tsx 的插件装配同口径，断言面是真实 DOM 与序列化文本。
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import {
   Editor,
   defaultValueCtx,
@@ -25,6 +25,7 @@ import { Fragment, type Node as PMNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
+  ORDINAL_DIGITS_ATTR,
   splitTaskItem,
   taskItemAccessibleName,
   taskListItemKeymapPlugin,
@@ -162,7 +163,7 @@ describe("任务列表渲染（#496）", () => {
     expect(serialize(view.state.doc)).toBe("* 普通条目\n\n* [ ] 任务条目\n");
   });
 
-  it("嵌套任务与有序任务列表同样渲染复选框（有序序号由 UA ::marker 承担，DOM 不再自带序号列）", async () => {
+  it("嵌套任务与有序任务列表同样渲染复选框（可见序号走 li::before 取 data-label，DOM 不含序号元素）", async () => {
     const { view, serialize } = await createEditor(
       "- [ ] 父任务\n  - [x] 子任务\n\n1. [ ] 第一步\n2. [x] 第二步\n",
     );
@@ -189,8 +190,8 @@ describe("任务列表渲染（#496）", () => {
       expect(row.children[1].classList.contains("task-item-body")).toBe(true);
     }
 
-    // 有序任务项：不再自带序号元素（序号由 UA ::marker 与普通有序项同列同序渲染）；
-    // data-* 镜像保留（序列化与 Typora 主题选择器口径）
+    // 有序任务项：DOM 不含序号元素（可见序号由 App.css 的 li::before 取 data-label 绘制，
+    // 与普通有序项同列同序）；data-* 镜像保留（序列化与 Typora 主题选择器口径）
     const ordered = items.filter((li) => li.getAttribute("data-list-type") === "ordered");
     expect(ordered).toHaveLength(2);
     expect(ordered.map((li) => li.querySelector(".task-item-ordinal"))).toEqual([null, null]);
@@ -504,6 +505,257 @@ describe("Enter 切分任务项（#496 评审 1）", () => {
     const plainHarness = await createEditor("- 普通项\n");
     cursorToParagraphEnd(plainHarness.view, "普通项");
     expect(splitTaskItem(plainHarness.view.state)).toBe(false);
+  });
+
+  it("空嵌套任务项（末项）按 Enter：新外层项是未勾选任务项，父项保持原勾选", async () => {
+    const { view, serialize } = await createEditor("- [x] 父任务\n  - [x] 子任务\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([true, false]);
+    expect(items[0].node.textContent).toBe("父任务");
+    expect(items[1].node.textContent).toBe("");
+    const lis = taskItems(view);
+    expect(lis).toHaveLength(2);
+    expect(lis.map((li) => checkboxOf(li).getAttribute("aria-checked"))).toEqual([
+      "true",
+      "false",
+    ]);
+    const md = serialize(view.state.doc);
+    expect(md).toContain("[x] 父任务");
+    expect(md).toMatch(/\* \[ \]/);
+  });
+
+  it("空嵌套任务项（内层列表多项的末项）按 Enter：新外层项未勾选，原内层项勾选不变", async () => {
+    const { view } = await createEditor("- [ ] 父任务\n  - [ ] 第一子\n  - [x] 子任务\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    const first = items.find((it) => it.node.textContent === "第一子");
+    expect(first).toBeDefined();
+    expect(first!.node.attrs.checked).toBe(false);
+    const newest = items[items.length - 1];
+    expect(newest.node.textContent).toBe("");
+    expect(newest.node.attrs.checked).toBe(false);
+    expect(view.state.doc.resolve(newest.pos).depth).toBe(1);
+    const newestLi = taskItems(view).find((li) => li.textContent === "");
+    expect(newestLi).toBeDefined();
+    expect(checkboxOf(newestLi!).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("空嵌套任务项（内层项多段，空尾段）按 Enter：新外层项未勾选，保留的原任务项仍已完成", async () => {
+    const { view } = await createEditor("- [ ] 父任务\n  - [x] 子任务\n\n    续段\n");
+    const para = paragraphPos(view, "续段");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "续段".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    const kept = items.find((it) => it.node.textContent.startsWith("子任务"));
+    expect(kept).toBeDefined();
+    expect(kept!.node.attrs.checked).toBe(true);
+    const newest = items.find(
+      (it) => it.node.textContent === "" && view.state.doc.resolve(it.pos).depth === 1,
+    );
+    expect(newest).toBeDefined();
+    expect(newest!.node.attrs.checked).toBe(false);
+  });
+
+  it("空嵌套有序任务项（末项）按 Enter：新外层项补未勾选，序号连续重排", async () => {
+    const { view, serialize } = await createEditor("1. [ ] 父任务\n   1. [x] 子任务\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(2);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([false, false]);
+    expect(items.map((it) => it.node.attrs.label)).toEqual(["1.", "2."]);
+    expect(items.map((it) => it.node.attrs.listType)).toEqual(["ordered", "ordered"]);
+    expect(taskItems(view)).toHaveLength(2);
+    const md = serialize(view.state.doc);
+    expect(md).toContain("1. [ ] 父任务");
+    expect(md).toMatch(/2\. \[ \]/);
+  });
+
+  it("空嵌套任务项（非末项，后续已完成任务）按 Enter：不误改后续兄弟项", async () => {
+    const { view } = await createEditor("- [ ] 父任务\n  - [ ] 子任务\n  - [x] 第二项\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const second = listItems(view).find((it) => it.node.textContent === "第二项");
+    expect(second).toBeDefined();
+    expect(second!.node.attrs.checked).toBe(true);
+    expect(second!.node.attrs.label).toBe("•");
+    expect(second!.node.attrs.listType).toBe("bullet");
+    const secondLi = taskItems(view).find((li) => li.textContent === "第二项");
+    expect(secondLi).toBeDefined();
+    expect(checkboxOf(secondLi!).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("空嵌套任务项（非末项，后续普通项）按 Enter：不把后续普通项变成任务项", async () => {
+    const { view } = await createEditor("- [ ] 父任务\n  - [ ] 子任务\n  - 普通项\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const plain = listItems(view).find((it) => it.node.textContent === "普通项");
+    expect(plain).toBeDefined();
+    expect(plain!.node.attrs.checked).toBeNull();
+    const plainLi = Array.from(view.dom.querySelectorAll<HTMLElement>("li")).find(
+      (li) => li.textContent === "普通项",
+    );
+    expect(plainLi).toBeDefined();
+    expect(plainLi!.hasAttribute("data-item-type")).toBe(false);
+    expect(plainLi!.querySelector('[role="checkbox"]')).toBeNull();
+  });
+});
+
+describe("有序任务列表序号列位宽档位（#496 Codex P2）", () => {
+  const digits = (view: EditorView) =>
+    Array.from(view.dom.querySelectorAll<HTMLElement>("ol")).map((ol) =>
+      ol.getAttribute(ORDINAL_DIGITS_ATTR),
+    );
+
+  it("按该列表实际最大序号位数写 data-ordinal-digits（含 start=1000 的短列表）；普通列表不写", async () => {
+    const { view } = await createEditor(
+      [
+        "1. [ ] 甲",
+        "",
+        "分隔一。",
+        "",
+        "1. 普通参照",
+        "",
+        "分隔二。",
+        "",
+        "100. [ ] 百位项",
+        "",
+        "分隔三。",
+        "",
+        "1000. [ ] 千位项",
+        "",
+        "分隔四。",
+        "",
+        Array.from({ length: 10 }, (_, i) => `${i + 1}. [ ] 第${i + 1}项`).join("\n"),
+        "",
+        "分隔五。",
+        "",
+        "100000. [ ] 十万位项",
+        "",
+      ].join("\n"),
+    );
+    // 1 位档 / 普通列表不写 / 100→3 位 / 1000→4 位 / 10 项→2 位 / 100000→6 位
+    expect(digits(view)).toEqual(["1", null, "3", "4", "2", "6"]);
+  });
+
+  it("列表变长跨过位数边界时档位随文档更新（9 项 → 10 项：1 位档 → 2 位档）", async () => {
+    const { view } = await createEditor(
+      "1. [ ] 甲\n2. [x] 乙\n3. [ ] 丙\n4. [ ] 丁\n5. [ ] 戊\n6. [ ] 己\n7. [ ] 庚\n8. [ ] 辛\n9. [ ] 壬\n",
+    );
+    expect(digits(view)).toEqual(["1"]);
+
+    cursorToParagraphEnd(view, "壬");
+    pressEnter(view);
+
+    expect(listItems(view)).toHaveLength(10);
+    expect(listItems(view)[9].node.attrs.label).toBe("10.");
+    expect(digits(view)).toEqual(["2"]);
+  });
+
+  it("嵌套有序任务列表各自按自身位数分档", async () => {
+    const { view } = await createEditor("1. [ ] 外层\n\n   1000. [ ] 内层\n");
+    expect(digits(view)).toEqual(["1", "4"]);
+  });
+
+  it("doc 不变、redraw 重建 ol DOM 后重新打标（data-ordinal-digits 不丢失）", async () => {
+    const { view } = await createEditor("1000. [ ] 千位项\n");
+    expect(digits(view)).toEqual(["4"]);
+    const oldOl = view.dom.querySelector("ol")!;
+
+    // 换一组 nodeViews 函数标识触发 PM redraw：doc 实例不变，ol DOM 重建（新元素无属性）
+    const nodeViews = view.props.nodeViews as Record<string, unknown>;
+    const wrapped = Object.fromEntries(
+      Object.entries(nodeViews).map(([name, ctor]) => [
+        name,
+        typeof ctor === "function"
+          ? (...args: unknown[]) => (ctor as (...a: unknown[]) => unknown)(...args)
+          : ctor,
+      ]),
+    ) as typeof view.props.nodeViews;
+    view.setProps({ nodeViews: wrapped });
+
+    const freshOl = view.dom.querySelector("ol")!;
+    expect(freshOl).not.toBe(oldOl);
+    expect(freshOl.getAttribute(ORDINAL_DIGITS_ATTR)).toBe("4");
+    expect(digits(view)).toEqual(["4"]);
+  });
+
+  it("列表不再含任务项时移除旧的 data-ordinal-digits", async () => {
+    const { view } = await createEditor("1. [ ] 任务项\n");
+    expect(digits(view)).toEqual(["1"]);
+    const item = listItems(view)[0];
+    view.dispatch(
+      view.state.tr.setNodeMarkup(item.pos, undefined, { ...item.node.attrs, checked: null }),
+    );
+    expect(view.dom.querySelector("ol")!.hasAttribute(ORDINAL_DIGITS_ATTR)).toBe(false);
+    expect(digits(view)).toEqual([null]);
+  });
+
+  it("依赖探针：写 data-ordinal-digits 时成对调用 PM domObserver.stop/start（避免 MutationObserver 重建 ol）", async () => {
+    const { view } = await createEditor("1. [ ] 甲\n");
+    const observer = (
+      view as unknown as { domObserver?: { stop: () => void; start: () => void } }
+    ).domObserver;
+    expect(typeof observer?.stop).toBe("function");
+    expect(typeof observer?.start).toBe("function");
+    const stopSpy = vi.spyOn(observer!, "stop");
+    const startSpy = vi.spyOn(observer!, "start");
+
+    // 把列表 start 改为 1000：档位 1 → 4，写属性走 stop/start
+    const olNode = view.state.doc.firstChild!;
+    view.dispatch(
+      view.state.tr.setNodeMarkup(0, undefined, { ...olNode.attrs, order: 1000 }),
+    );
+
+    expect(digits(view)).toEqual(["4"]);
+    // PM 自身在 updateStateInner 里已 stop/start 一次；applyOrdinalDigits 写属性必须再成对调用一次
+    expect(stopSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(stopSpy.mock.calls.length).toBe(startSpy.mock.calls.length);
   });
 });
 

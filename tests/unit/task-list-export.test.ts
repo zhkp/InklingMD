@@ -3,18 +3,23 @@
 // 导出快照（HTML/PDF/PNG/富文本复制四路共用）不得残留编辑态控件：
 // 任务项的复选框是 button[role=checkbox] + tabindex/title/aria-label，产物里必须
 // 静态化为纯展示结构（span + 内联 SVG，currentColor 自洽）——已勾选项有勾、未勾选项
-// 没有勾（无应用 CSS 的富文本消费端也成立）；有序序号由 ol/li 的 UA 标记承担，
+// 没有勾（无应用 CSS 的富文本消费端也成立）；有序序号在无应用 CSS 时由 ol/li 的 UA 标记
+// 呈现，带应用 CSS 时含任务项的有序列表隐藏 UA marker、由 li::before 取 data-label 并配合
+// data-ordinal-digits 决定列宽绘制，快照克隆保留这些属性；
 // 产物 DOM 里不出现任何可聚焦/可点击的控件语义；
 // 同时勾选态必须对辅助技术可读（role="img" + aria-label「已完成/未完成」，非交互、不可聚焦），
 // 不能靠 aria-hidden 把唯一的完成态视觉线索藏掉。
 
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { Editor, defaultValueCtx, editorViewCtx, rootCtx } from "@milkdown/kit/core";
+import { Editor, defaultValueCtx, editorViewCtx, prosePluginsCtx, rootCtx } from "@milkdown/kit/core";
 import { commonmark } from "@milkdown/kit/preset/commonmark";
 import { gfm } from "@milkdown/kit/preset/gfm";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { buildExportSnapshot } from "../../src/lib/exportSnapshot";
-import { taskListItemView } from "../../src/components/Editor/task-list-item-view";
+import {
+  taskListItemKeymapPlugin,
+  taskListItemView,
+} from "../../src/components/Editor/task-list-item-view";
 
 const { showMessageMock } = vi.hoisted(() => ({ showMessageMock: vi.fn() }));
 vi.mock("../../src/lib/dialogs", () => ({ showMessage: showMessageMock }));
@@ -50,6 +55,8 @@ async function createEditor(markdown: string): Promise<Harness> {
     .config((ctx) => {
       ctx.set(rootCtx, host);
       ctx.set(defaultValueCtx, markdown);
+      // 与 Editor.tsx 同口径：有序任务列表的 data-ordinal-digits 档位由该插件写入
+      ctx.update(prosePluginsCtx, (ps) => [...ps, taskListItemKeymapPlugin()]);
     })
     .use(commonmark)
     .use(gfm)
@@ -169,6 +176,8 @@ describe("buildExportSnapshot：任务项静态化（#496 评审 2）", () => {
     expect(ordered).toHaveLength(2);
     expect(ordered.map((li) => li.getAttribute("data-label"))).toEqual(["1.", "2."]);
     expect(ordered.map((li) => li.getAttribute("data-list-type"))).toEqual(["ordered", "ordered"]);
+    // 序号列宽档位随快照保留（CSS 依赖 ol[data-ordinal-digits] 选 --list-gutter）
+    expect(ol!.getAttribute("data-ordinal-digits")).toBe("1");
 
     const nested = root.querySelector('li[data-item-type="task"] li[data-item-type="task"]');
     expect(nested, "嵌套任务结构应保留").not.toBeNull();
@@ -219,7 +228,7 @@ describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）
     } as never;
   }
 
-  it("剪贴板 HTML 无 button / role=checkbox / tabindex / title / aria-label / contenteditable，且勾选状态正确", async () => {
+  it("剪贴板 HTML 无 button / role=checkbox / tabindex / title / contenteditable；静态标记带 role=img + aria-label（已完成/未完成）且勾选状态正确", async () => {
     const { view } = await createEditor(MIXED_TASKS);
 
     await expect(copyRichText(() => editorOf(view))).resolves.toBe(true);

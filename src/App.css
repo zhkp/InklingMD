@@ -913,22 +913,31 @@ button.save-indicator:focus-visible {
 /* 含任务项的列表把 gutter 加宽到能容纳控件且不越出列表盒：
    - 无序：24px 复选框热区 + ≥8px 正文留白（复选框/普通圆点落在 gutter 中央）
    - 有序：序号 / 复选框 / 正文三列稳定——序号列 + 4px + 复选框热区 24px + 5px（方框
-     18px 居中后 → 正文恰 8px）= calc(序号列宽 + 33px)。序号列宽按序号位数分档，既让
-     3 位 100. 在更宽字体（Linux fallback 实测 100. ≈ 1.95em）下不溢出，也不让常见小
-     列表无谓变宽：默认 1.3em（1 位）/ 10+ 项或带 start 的列表 2.2em（3 位）/
-     1000+ 项 2.95em（4 位）。 */
+     18px 居中后 → 正文恰 8px）= calc(序号列宽 + 33px)。序号列宽按该列表实际最大序号
+     位数分档（插件按 max(已同步 label 数值, order + 子项数 - 1, 1) 的十进制位数并取
+     已同步 label 去点字符数下界，写到 ol 的 data-ordinal-digits，1..6 位封顶）：1 位 1.3em / 2 位 1.95em / 3 位 2.2em（100.）/
+     4 位 2.95em（start=1000 的短列表也按 4 位给）/ 5 位 3.7em / 6 位 4.45em。既让 100.
+     在更宽字体（Linux fallback 实测 100. ≈ 1.95em）下不溢出，也不让常见小列表无谓变宽。 */
 .editor-scroll .milkdown ul:has(> li.task-item) {
   --list-gutter: 2.25rem;
 }
 .editor-scroll .milkdown ol:has(> li.task-item) {
   --list-gutter: calc(1.3em + 33px);
 }
-.editor-scroll .milkdown ol:has(> li.task-item):has(> li:nth-child(10)),
-.editor-scroll .milkdown ol:has(> li.task-item)[start] {
+.editor-scroll .milkdown ol:has(> li.task-item)[data-ordinal-digits="2"] {
+  --list-gutter: calc(1.95em + 33px);
+}
+.editor-scroll .milkdown ol:has(> li.task-item)[data-ordinal-digits="3"] {
   --list-gutter: calc(2.2em + 33px);
 }
-.editor-scroll .milkdown ol:has(> li.task-item):has(> li:nth-child(1000)) {
+.editor-scroll .milkdown ol:has(> li.task-item)[data-ordinal-digits="4"] {
   --list-gutter: calc(2.95em + 33px);
+}
+.editor-scroll .milkdown ol:has(> li.task-item)[data-ordinal-digits="5"] {
+  --list-gutter: calc(3.7em + 33px);
+}
+.editor-scroll .milkdown ol:has(> li.task-item)[data-ordinal-digits="6"] {
+  --list-gutter: calc(4.45em + 33px);
 }
 .editor-scroll .milkdown li {
   margin: 0.3rem 0;
@@ -967,12 +976,12 @@ button.save-indicator:focus-visible {
   margin-left: calc(-1 * var(--list-gutter));
 }
 /* 含任务项的有序列表（#496 评审 2）：序号 / 复选框 / 正文三列稳定，正文左缘 = 列表内容
-   左缘（与同列表普通项、普通有序列表的正文同一列）。
+   左缘（与同列表普通项同一列；相对普通有序列表正文恰差两列表 gutter 之差）。
    - 隐藏这些列表里全部 li 的 UA marker（混合列表普通项也一样），序号改由 li::before
      画在 gutter 左列：content 取 attr(data-label)——Milkdown 的 syncListOrderPlugin
      对全部有序 li 连续维护 data-label（1./2./3./4.），li 仍是 display:list-item，
      UA 计数器照常递增（不使用 counter 重排，不靠 ::marker 定位）；
-   - 序号列宽 = gutter − 33px（按列表项数分档，见上方规则）：右对齐、tabular-nums，
+   - 序号列宽 = gutter − 33px（data-ordinal-digits 位宽分档，见上方规则）：右对齐、tabular-nums，
      3 位 100. 在宽字体（Linux fallback）下也不溢出；列内留白即「序号→复选框」间距；
    - 任务行把「复选框 + 正文」整体左移 29px（24px 热区 + 尾部 5px）：复选框落在序号列
      与正文之间，正文回到列表内容左缘；负 margin 仍在 gutter（至少 1.3em+33px ≥ 29px）内，

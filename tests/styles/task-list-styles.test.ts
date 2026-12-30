@@ -6,9 +6,10 @@
 // 2. 布局与交互契约（源码事实断言）：
 //    - 列表 gutter 用 --list-gutter 变量统一，不再散落 1.55rem 字面量；
 //    - 任务 li 保持 display:list-item（UA list-item 计数器对全部 li 连续 → 混合有序列表
-//      共用同一序号序列），有序任务项保留 UA 序号、DOM 无序号列；
+//      共用同一序号序列）；有序任务列表隐藏 UA marker，可见序号由 li::before 取
+//      attr(data-label) 画在 gutter 左列，DOM 无序号列；
 //    - 无序任务行只把行容器拉回所在 ul 的 gutter（负 margin = -1 × gutter，不越出列表盒）；
-//    - 混合无序列表普通项圆点与复选框同一视觉列；复选框→正文 8px 列距；
+//    - 混合无序列表普通项圆点与复选框同一视觉列；复选框→正文 9px（E2E 断言门槛 ≥8px）；
 //    - 禁用态无强调色 hover / active；导出静态复选框与编辑器观感一致。
 
 import { describe, it, expect } from "vitest";
@@ -93,16 +94,22 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(".editor-scroll .milkdown ol", "--list-gutter")).toBe("1.55rem");
     expect(decl(UL_WITH_TASKS, "--list-gutter")).toBe("2.25rem");
     // 有序三列预算：序号列 + 4px + 复选框热区 24px + 5px（方框→正文 8px）= 序号列 + 33px；
-    // 序号列按列表项数分档：≤9 项 1.3em（1 位）/ 10–999 项 2.2em（3 位 100.）/ 1000+ 项 2.95em
+    // 序号列宽按该列表实际最大序号位数分档：1 位 1.3em / 2 位 1.95em / 3 位 2.2em（100.）/
+    // 4 位 2.95em（start=1000 的短列表）/ 5 位 3.7em / 6 位 4.45em
     expect(decl(OL_WITH_TASKS, "--list-gutter")).toBe("calc(1.3em + 33px)");
-    // 10+ 项，或显式 start（如从 100. 起的 2 项列表 label 已是 3 位）→ 3 位序号列档位
-    expect(decl(`${OL_WITH_TASKS}:has(> li:nth-child(10))`, "--list-gutter")).toBe(
-      "calc(2.2em + 33px)",
-    );
-    expect(decl(`${OL_WITH_TASKS}[start]`, "--list-gutter")).toBe("calc(2.2em + 33px)");
-    expect(decl(`${OL_WITH_TASKS}:has(> li:nth-child(1000))`, "--list-gutter")).toBe(
-      "calc(2.95em + 33px)",
-    );
+    // 插件按 max(已同步 label 数值, order + 子项数 - 1, 1) 的十进制位数写 data-ordinal-digits
+    // （1..6 位封顶），CSS 按属性值选档
+    const tier = (d: string) =>
+      decl(`${OL_WITH_TASKS}[data-ordinal-digits="${d}"]`, "--list-gutter");
+    expect(tier("2")).toBe("calc(1.95em + 33px)");
+    expect(tier("3")).toBe("calc(2.2em + 33px)");
+    expect(tier("4")).toBe("calc(2.95em + 33px)");
+    expect(tier("5")).toBe("calc(3.7em + 33px)");
+    expect(tier("6")).toBe("calc(4.45em + 33px)");
+    // 不再用项数 / start 属性猜列宽（start=1000 的 2 项列表会被猜成 3 位档而溢出）
+    expect(APP_CSS).not.toContain(":has(> li:nth-child(10))");
+    expect(APP_CSS).not.toContain(":has(> li:nth-child(1000))");
+    expect(APP_CSS).not.toMatch(/ol:has\(> li\.task-item\)\[start\]/);
     // 旧实现的字面量布局已移除
     expect(APP_CSS).not.toMatch(/grid-template-columns:\s*1\.55rem/);
     expect(APP_CSS).not.toMatch(/margin-left:\s*calc\(-1\.55rem/);
@@ -126,7 +133,8 @@ describe("列表 gutter 与任务项计数器（#496 评审 3/4）", () => {
     expect(decl(before, "content")).toBe("attr(data-label)");
     expect(decl(before, "position")).toBe("absolute");
     expect(decl(before, "left")).toBe("calc(-1 * var(--list-gutter))");
-    // 序号列宽 = gutter 扣掉「4px + 24px 热区 + 5px」；列宽按项数档位（≥2.2em）容纳 3 位 100.
+    // 序号列宽 = gutter 扣掉「4px + 24px 热区 + 5px」；列宽按 data-ordinal-digits 分档
+    // （3 位档 2.2em）容纳 3 位 100.
     expect(decl(before, "width")).toBe("calc(var(--list-gutter) - 33px)");
     expect(decl(before, "text-align")).toBe("right");
     expect(decl(before, "font-variant-numeric")).toBe("tabular-nums");

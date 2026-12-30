@@ -418,7 +418,9 @@ const SVG_NS = "http://www.w3.org/2000/svg";
  * 描边/填充用 presentation attribute（currentColor）自带，不依赖应用 CSS → 无样式的
  * 富文本消费端里「未勾选」只显示空框、「已勾选」才显示勾；应用样式在场时（HTML/PDF/PNG）
  * 再由 App.css 的 .task-checkbox-static 规则换用主题 token，与编辑器观感一致。
- * 有序序号由 ol + li 的 UA marker 呈现（DOM 里本就没有序号元素），无需重建。
+ * 有序序号：无应用 CSS 的消费端由 ol + li 的 UA marker 呈现；带应用 CSS 时含任务项的
+ * 有序列表隐藏 UA marker，由 li::before 取 data-label 绘制（data-ordinal-digits 决定列宽），
+ * 快照克隆自 live DOM 会原样保留这些属性，无需重建。
  *
  * 可访问性：静态标记用 role="img" + aria-label（已完成 / 未完成）向读屏软件暴露勾选态，
  * 且不可聚焦、不可点击（无 button / role=checkbox / tabindex / title）——不能让

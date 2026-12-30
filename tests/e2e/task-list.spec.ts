@@ -8,7 +8,7 @@
 //   未勾选、原项文字与勾选不变、有序序号连续重排；
 // - T10/T11：混合有序列表序号连续（::before 取 data-label 的渲染值）+ 序号/复选框/正文三列
 //   稳定、任务与普通项正文左缘一致、静态导出 DOM 同列；混合无序圆点与复选框同列；
-// - T12：10+ 项与 100.+ 序号不溢出/不换行；引用块与表格单元格内不越出容器；
+// - T12：10+ 项与 100.+ / 1000.+（start≥1000 短列表）序号不溢出/不换行；引用块与表格单元格内不越出容器；
 // - T13：禁用态没有强调色 hover。
 //
 // mock 侧写盘落在 MOCK_FILE_CONTENT（fs.ts 浏览器分支），通过 Vite dev
@@ -513,7 +513,8 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
             const range = document.createRange();
             range.selectNodeContents(p);
             const textLeft = range.getClientRects()[0].left;
-            const box = li.querySelector<HTMLElement>(".task-checkbox-box");
+            const btn = li.querySelector<HTMLElement>(".task-checkbox");
+            const box = btn?.querySelector<HTMLElement>(".task-checkbox-box") ?? null;
             const liLeft = li.getBoundingClientRect().left;
             const before = getComputedStyle(li, "::before");
             return {
@@ -522,6 +523,7 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
               liLeft: fmt(liLeft),
               boxLeft: box ? fmt(box.getBoundingClientRect().left) : null,
               boxRight: box ? fmt(box.getBoundingClientRect().right) : null,
+              hotLeft: btn ? fmt(btn.getBoundingClientRect().left) : null,
               ordinalColRight: fmt(liLeft + parseFloat(before.left) + parseFloat(before.width)),
             };
           }),
@@ -542,12 +544,12 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
     expect(drift).toBeCloseTo(geo.mixed.gutter - geo.plainRef.gutter, 1);
     expect(drift).toBeLessThan(51.2); // 回归护栏：旧实现多缩进 32px → 合计 51.2px 漂移
 
-    // 任务行：复选框在 gutter 内（序号列与正文之间），方框→正文恰 8px、序号列→热区 4px
+    // 任务行：复选框在 gutter 内（序号列与正文之间），方框→正文恰 8px、序号列→复选框热区 4px
     for (const row of geo.mixed.rows) {
       if (row.cls === "task") {
         expect(row.boxLeft!).toBeLessThan(row.liLeft);
         expect(row.liLeft - (row.boxRight as number)).toBeCloseTo(8, 0);
-        expect(row.boxLeft! - row.ordinalColRight).toBeGreaterThanOrEqual(4);
+        expect(row.hotLeft! - row.ordinalColRight).toBeGreaterThanOrEqual(4);
       } else {
         expect(row.boxLeft).toBeNull();
       }
@@ -653,7 +655,7 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
     }
   });
 
-  test("T12 10+ 项与 100.+ 有序任务：序号不溢出、不换行；引用块与表格单元格内不越出容器", async ({
+  test("T12 10+ 项与 100.+ / 1000.+ 有序任务：序号不溢出、不换行；引用块与表格单元格内不越出容器", async ({
     page,
   }) => {
     await openMockWorkspace(page);
@@ -664,11 +666,16 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       [
         dozen,
         "",
-        // 段落分隔：让后面的 100. 另起一个 start=100 的有序列表
+        // 段落分隔：让后面的 100. / 1000. 各自另起一个不同 start 的有序列表
         "分隔段落。",
         "",
         "100. [ ] 第一百项",
         "101. [x] 第一百零一项",
+        "",
+        "分隔段落二。",
+        "",
+        "1000. [ ] 千位项",
+        "1001. [x] 千位第二项",
         "",
         "> - [ ] 引用里的任务",
         "> 1. [x] 引用有序任务",
@@ -676,11 +683,13 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       ].join("\n"),
     );
 
-    // 1) 12 项有序任务 + 100./101. + 引用块有序任务：渲染序号（::before 计算值）1..12 / 100. / 101.
+    // 1) 12 项 + 100./101. + 1000./1001. + 引用块有序任务：渲染序号（::before 计算值）全部正确
     const ordinals = await ordinalTexts(page);
     expect(ordinals.slice(0, 12)).toEqual(Array.from({ length: 12 }, (_, i) => `${i + 1}.`));
     expect(ordinals).toContain("100.");
     expect(ordinals).toContain("101.");
+    expect(ordinals).toContain("1000.");
+    expect(ordinals).toContain("1001.");
     const heights = await page.evaluate(() =>
       Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).map((li) => {
         const cs = getComputedStyle(li);
@@ -692,48 +701,75 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
       expect(h).toBeLessThan(lineHeight * 2);
     }
 
-    // 2) 100. 序号列容纳 3 位数：真实渲染宽度（span + ::before 同字体设置，含 tabular-nums）
-    //    ≤ 序号列宽（10+ 项档位 2.2em）；序号不溢出、不换行、不与复选框重叠；
-    //    复选框在序号列与正文之间、方框→正文 8px
-    const hundred = await page.evaluate(() => {
-      const li = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).find(
-        (el) => el.dataset.label === "100.",
-      )!;
-      const before = getComputedStyle(li, "::before");
-      const ol = li.closest("ol")!;
-      const colWidth = parseFloat(before.width);
-      const liLeft = li.getBoundingClientRect().left;
-      const colLeft = liLeft + parseFloat(before.left);
-      // 用真实 span 量「100.」渲染宽度：canvas 不会带上 ::before 的 tabular-nums（Windows 实测
-      // 比例数字 27.3px vs tabular 29.9px；Linux fallback 字体更宽约 31.8px）
-      const probe = document.createElement("span");
-      probe.textContent = "100.";
-      probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:${before.fontSize};font-family:${before.fontFamily};font-variant-numeric:${before.fontVariantNumeric};letter-spacing:${before.letterSpacing};`;
-      li.appendChild(probe);
-      const markerWidth = probe.getBoundingClientRect().width;
-      probe.remove();
-      const box = li.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
+    // 2) 100.（3 位）与 1000.（4 位，start=1000 的 2 项短列表）序号列都容纳得下：
+    //    真实渲染宽度（span + ::before 同字体设置，含 tabular-nums）≤ 序号列宽；
+    //    序号不溢出、不换行、不与复选框重叠；复选框在序号列与正文之间、方框→正文 8px
+    const fit = await page.evaluate(() => {
+      const targets = ["100.", "1000."];
+      return targets.map((label) => {
+        const li = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol > li")).find(
+          (el) => el.dataset.label === label,
+        )!;
+        const before = getComputedStyle(li, "::before");
+        const ol = li.closest("ol")!;
+        const colWidth = parseFloat(before.width);
+        const liLeft = li.getBoundingClientRect().left;
+        const colLeft = liLeft + parseFloat(before.left);
+        // 用真实 span 量渲染宽度：canvas 不会带上 ::before 的 tabular-nums（Windows 实测
+        // 比例数字 27.3px vs tabular 29.9px；Linux fallback 字体更宽约 31.8px）
+        const probe = document.createElement("span");
+        probe.textContent = label;
+        probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:${before.fontSize};font-family:${before.fontFamily};font-variant-numeric:${before.fontVariantNumeric};letter-spacing:${before.letterSpacing};`;
+        li.appendChild(probe);
+        const markerWidth = probe.getBoundingClientRect().width;
+        probe.remove();
+        const box = li.querySelector<HTMLElement>(".task-checkbox-box")!.getBoundingClientRect();
+        return {
+          label,
+          markerWidth,
+          colWidth,
+          colLeft,
+          liLeft,
+          olLeft: ol.getBoundingClientRect().left,
+          digits: ol.getAttribute("data-ordinal-digits"),
+          boxLeft: box.left,
+          boxRight: box.right,
+          boxWidth: box.width,
+          content: before.content,
+          display: getComputedStyle(li).display,
+        };
+      });
+    });
+    for (const item of fit) {
+      expect(item.display).toBe("list-item");
+      expect(item.content).toBe(`"${item.label}"`);
+      expect(item.markerWidth, `${item.label} 宽度 ≤ 序号列`).toBeLessThanOrEqual(item.colWidth);
+      // 序号列在列表盒内（gutter 左列），复选框在序号列与正文之间，不重叠
+      expect(item.colLeft).toBeGreaterThanOrEqual(item.olLeft - 0.5);
+      expect(item.colLeft + item.colWidth).toBeLessThanOrEqual(item.boxLeft);
+      expect(item.liLeft - item.boxRight).toBeCloseTo(8, 0);
+      expect(item.boxWidth).toBeCloseTo(18, 0);
+    }
+    // 序号列宽档位按「实际最大序号位数」写：12 项→2 位；start=100→3 位；start=1000→4 位；
+    // 引用块里的 1 项有序任务列表→1 位（Codex P2：start≥1000 的短列表也曾被给 3 位档）
+    expect(fit[0].digits).toBe("3");
+    expect(fit[1].digits).toBe("4");
+    const digitTiers = await page.evaluate(() => {
+      const pick = (needle: string) => {
+        const ol = Array.from(document.querySelectorAll<HTMLElement>(".ProseMirror ol")).find(
+          (el) => el.textContent?.includes(needle),
+        );
+        if (!ol) throw new Error(`未找到包含「${needle}」的 ol`);
+        return ol.getAttribute("data-ordinal-digits");
+      };
       return {
-        markerWidth,
-        colWidth,
-        colLeft,
-        liLeft,
-        olLeft: ol.getBoundingClientRect().left,
-        boxLeft: box.left,
-        boxRight: box.right,
-        boxWidth: box.width,
-        content: before.content,
-        display: getComputedStyle(li).display,
+        twelve: pick("第12项"),
+        from100: pick("第一百零一项"),
+        from1000: pick("千位第二项"),
+        quoted: pick("引用有序任务"),
       };
     });
-    expect(hundred.display).toBe("list-item");
-    expect(hundred.content).toBe('"100."');
-    expect(hundred.markerWidth).toBeLessThanOrEqual(hundred.colWidth); // 100. 完整落在序号列内
-    // 序号列在列表盒内（gutter 左列），复选框在序号列与正文之间，不重叠
-    expect(hundred.colLeft).toBeGreaterThanOrEqual(hundred.olLeft - 0.5);
-    expect(hundred.colLeft + hundred.colWidth).toBeLessThanOrEqual(hundred.boxLeft);
-    expect(hundred.liLeft - hundred.boxRight).toBeCloseTo(8, 0);
-    expect(hundred.boxWidth).toBeCloseTo(18, 0);
+    expect(digitTiers).toEqual({ twelve: "2", from100: "3", from1000: "4", quoted: "1" });
 
     // 3) 引用块：任务行只到列表自身 gutter，不侵入引用内边距、不贴引用竖线；
     //    引用里的有序任务正文 = 引用内列表内容左缘（与同列表普通项/普通有序列表同列）
