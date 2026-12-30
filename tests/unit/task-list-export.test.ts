@@ -1,4 +1,4 @@
-// 任务列表导出 / 富文本复制静态化单测（issue #496 评审 2 + Codex P2 可访问性）
+// 任务列表导出 / 富文本复制静态化单测（issue #496 评审 2 静态化 + Codex P2 可访问性 + 评审 5 剪贴板扁平化）
 //
 // 导出快照（HTML/PDF/PNG/富文本复制四路共用）不得残留编辑态控件：
 // 任务项的复选框是 button[role=checkbox] + tabindex/title/aria-label，产物里必须
@@ -6,6 +6,8 @@
 // 没有勾（无应用 CSS 的富文本消费端也成立）；有序序号在无应用 CSS 时由 ol/li 的 UA 标记
 // 呈现，带应用 CSS 时含任务项的有序列表隐藏 UA marker、由 li::before 取 data-label 并配合
 // data-ordinal-digits 决定列宽绘制，快照克隆保留这些属性；
+// 剪贴板（copyRichText）无应用 CSS：写出前经 flattenTaskItemsForClipboard 展开任务项
+// 块级包装并把首段 <p> 展开为行内内容，静态复选框与正文首行同行（HTML/PDF/PNG 仍保留包装）；
 // 产物 DOM 里不出现任何可聚焦/可点击的控件语义；
 // 同时勾选态必须对辅助技术可读（role="img" + aria-label「已完成/未完成」，非交互、不可聚焦），
 // 不能靠 aria-hidden 把唯一的完成态视觉线索藏掉。
@@ -89,8 +91,12 @@ async function snapshot(view: EditorView): Promise<HTMLElement> {
   return snap.root;
 }
 
-/** 取任务项自己的静态复选框（只看直接子级：.task-item-row > .task-checkbox-static） */
+/** 取任务项自己的静态复选框：导出快照在 .task-item-row 内；剪贴板扁平化后为 li 直接子级 */
 function ownStaticMarker(li: Element): HTMLElement | null {
+  const direct = Array.from(li.children).find((el) =>
+    el.classList.contains("task-checkbox-static"),
+  );
+  if (direct) return direct as HTMLElement;
   const row = Array.from(li.children).find((el) => el.classList.contains("task-item-row"));
   if (!row) return null;
   return (
@@ -191,7 +197,7 @@ describe("buildExportSnapshot：任务项静态化（#496 评审 2）", () => {
   });
 });
 
-describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）", () => {
+describe("copyRichText：任务列表富文本片段静态化与无 CSS 扁平化（#496 评审 2/5）", () => {
   const writeMock = vi.fn();
   const writeTextMock = vi.fn();
 
@@ -244,6 +250,9 @@ describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）
     expect(html).not.toContain("title=");
     expect(html).not.toContain("contenteditable");
     expect(html).not.toContain("aria-hidden=\"true\"><svg"); // 静态标记不再整体 aria-hidden
+    // 剪贴板无应用 CSS：任务项块级包装（row/body）已展开，首段 p 已展开为行内内容
+    expect(html).not.toContain("task-item-row");
+    expect(html).not.toContain("task-item-body");
 
     const doc = new DOMParser().parseFromString(html, "text/html");
     const items = Array.from(doc.querySelectorAll<HTMLElement>('li[data-item-type="task"]'));
@@ -252,10 +261,44 @@ describe("copyRichText：任务列表富文本片段静态化（#496 评审 2）
       const checked = li.getAttribute("data-checked") === "true";
       const marker = ownStaticMarker(li);
       expect(marker, "富文本片段应带静态复选框").not.toBeNull();
+      expect(marker!.parentElement, "静态复选框应为 li 直接子级").toBe(li);
       // 勾选态对辅助技术可读（role=img + aria-label），且不引入交互语义
       expect(marker!.getAttribute("role")).toBe("img");
       expect(marker!.getAttribute("aria-label")).toBe(checked ? "已完成" : "未完成");
       expect(!!li.querySelector(".task-checkbox-tick"), `${li.textContent} 勾选状态`).toBe(checked);
+      // 首段紧跟静态复选框且为行内文本（无 <p> 包住首段 → 裸文档里复选框与正文同行）
+      const inlineFirst = marker!.nextSibling;
+      expect(inlineFirst?.nodeType, `${li.textContent} 首段应为行内节点`).toBe(Node.TEXT_NODE);
+      expect((inlineFirst?.textContent ?? "").trim().length).toBeGreaterThan(0);
+      expect(Array.from(li.children).some((el) => el.tagName === "P")).toBe(false);
     }
+  });
+
+  it("剪贴板扁平化保留多段/嵌套结构：首段与复选框行内相邻，后续段落与嵌套任务仍完整", async () => {
+    const { view } = await createEditor(
+      "- [x] 第一段\n\n  第二段\n\n  - [ ] 子任务\n",
+    );
+    await expect(copyRichText(() => editorOf(view))).resolves.toBe(true);
+    const clipboardItems = writeMock.mock.calls[0][0] as Array<{ items: Record<string, Blob> }>;
+    const html = await clipboardItems[0].items["text/html"].text();
+    expect(html).not.toContain("task-item-row");
+    expect(html).not.toContain("task-item-body");
+
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const outer = doc.querySelector<HTMLElement>('li[data-item-type="task"]');
+    expect(outer).not.toBeNull();
+    const marker = ownStaticMarker(outer!);
+    expect(marker).not.toBeNull();
+    expect(marker!.nextSibling?.nodeType).toBe(Node.TEXT_NODE);
+    expect((marker!.nextSibling?.textContent ?? "").trim()).toBe("第一段");
+    const paragraphs = Array.from(outer!.children).filter((el) => el.tagName === "P");
+    expect(paragraphs.map((p) => p.textContent)).toEqual(["第二段"]);
+    const nestedList = Array.from(outer!.children).find((el) => el.tagName === "UL");
+    expect(nestedList, "嵌套列表应保留为 li 直接子级").toBeDefined();
+    const nested = Array.from(nestedList!.children).find(
+      (el) => el.tagName === "LI" && el.getAttribute("data-item-type") === "task",
+    );
+    expect(nested, "嵌套任务项应保留").toBeDefined();
+    expect(ownStaticMarker(nested!)).not.toBeNull();
   });
 });

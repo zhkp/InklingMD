@@ -9,7 +9,8 @@
 // - T10/T11：混合有序列表序号连续（::before 取 data-label 的渲染值）+ 序号/复选框/正文三列
 //   稳定、任务与普通项正文左缘一致、静态导出 DOM 同列；混合无序圆点与复选框同列；
 // - T12：10+ 项与 100.+ / 1000.+（start≥1000 短列表）序号不溢出/不换行；引用块与表格单元格内不越出容器；
-// - T13：禁用态没有强调色 hover。
+// - T13：禁用态没有强调色 hover；
+// - T15：剪贴板富文本（无应用 CSS）中静态复选框与正文首行同行、单段任务项高度接近单行。
 //
 // mock 侧写盘落在 MOCK_FILE_CONTENT（fs.ts 浏览器分支），通过 Vite dev
 // 模块导入读取同一实例（同 eol-crlf-preserve.spec.ts 的注入口径）。
@@ -872,5 +873,158 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
     await button.hover();
     await expect.poll(() => box.evaluate((el) => getComputedStyle(el).borderColor)).toBe(neutralBorder);
     await expect(box).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  });
+});
+
+test.describe("剪贴板富文本无 CSS 渲染（#496 评审 5）", () => {
+  test("T15 复制为富文本：裸文档渲染时静态复选框与正文同行，单段任务项接近单行高度（已勾选/未勾选、有序、嵌套、多段）", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openMockWorkspace(page);
+    await openFile(page, "todo.md");
+    await reopenTodoWith(
+      page,
+      [
+        "- [x] 已完成任务",
+        "- [ ] 待办任务",
+        "",
+        "1. [x] 有序已完成",
+        "2. [ ] 有序待办",
+        "",
+        "- [ ] 父任务",
+        "  - [x] 子任务",
+        "",
+        "- [ ] 多段第一段",
+        "",
+        "  多段第二段",
+        "",
+      ].join("\n"),
+    );
+
+    // 重试前先清空剪贴板：避免读到上一次失败/其他用例残留的 HTML
+    try {
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+    } catch {
+      /* 清理失败不影响本用例结论 */
+    }
+
+    let bare: Page | null = null;
+    try {
+      if (!(await page.locator(".export-dropdown").isVisible().catch(() => false))) {
+        await page.locator('.topbar-btn[title="导出"]').click();
+      }
+      await expect(page.locator(".export-dropdown")).toBeVisible({ timeout: 5_000 });
+      await page.locator(".export-item", { hasText: "复制为富文本" }).click();
+      let html = "";
+      await expect
+        .poll(
+          async () => {
+            html = await page.evaluate(async () => {
+              try {
+                const items = await navigator.clipboard.read();
+                for (const item of items) {
+                  if (item.types.includes("text/html")) {
+                    return await (await item.getType("text/html")).text();
+                  }
+                }
+              } catch {
+                // 权限/实现差异：下一轮再试
+              }
+              return "";
+            });
+            return html.includes("已完成任务") ? html.length : 0;
+          },
+          { timeout: 20_000 },
+        )
+        .toBeGreaterThan(0);
+
+      // 剪贴板结构：任务项包装块已展开、无编辑态控件、不携带样式（纯内容片段）
+      expect(html).not.toContain("task-item-row");
+      expect(html).not.toContain("task-item-body");
+      expect(html).not.toContain("<button");
+      expect(html).not.toContain("tabindex");
+      expect(html).not.toContain("<style");
+
+      // 裸文档（不加载任何应用 CSS）渲染剪贴板 HTML，量真实布局
+      bare = await context.newPage();
+      await bare.setContent(
+        `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head><body>${html}</body></html>`,
+      );
+      const metrics = await bare.evaluate(() => {
+        const firstTextRect = (li: HTMLElement) => {
+          const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+          let node: Node | null;
+          while ((node = walker.nextNode())) {
+            const text = (node.textContent ?? "").trim();
+            if (!text) continue;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+            return { text, top: rect.top, bottom: rect.bottom };
+          }
+          return null;
+        };
+        return Array.from(document.querySelectorAll<HTMLElement>('li[data-item-type="task"]')).map(
+          (li) => {
+            const marker = li.querySelector<HTMLElement>(":scope > .task-checkbox-static");
+            const m = marker?.getBoundingClientRect();
+            const first = firstTextRect(li);
+            const extra = li.querySelector<HTMLElement>(":scope > p");
+            return {
+              liHeight: li.getBoundingClientRect().height,
+              markerHeight: m?.height ?? 0,
+              markerTop: m?.top ?? 0,
+              markerBottom: m?.bottom ?? 0,
+              first,
+              extraParagraph: extra ? extra.textContent : null,
+              hasNestedList: !!li.querySelector("ul, ol"),
+            };
+          },
+        );
+      });
+
+      expect(metrics.map((m) => m.first?.text)).toEqual([
+        "已完成任务",
+        "待办任务",
+        "有序已完成",
+        "有序待办",
+        "父任务",
+        "子任务",
+        "多段第一段",
+      ]);
+      for (const item of metrics) {
+        expect(
+          item.markerHeight,
+          "静态复选框应可见（18px SVG；回归时找不到 li 直接子级为 0）",
+        ).toBeGreaterThanOrEqual(16);
+        expect(item.first, "任务项应有可测正文首行").not.toBeNull();
+        // 复选框与正文首行垂直区间重叠（同行，而非各占一行）
+        const overlap =
+          Math.min(item.markerBottom, item.first!.bottom) -
+          Math.max(item.markerTop, item.first!.top);
+        expect(overlap, `${item.first!.text} 复选框应与正文同行`).toBeGreaterThan(8);
+        if (item.first!.text !== "多段第一段" && !item.hasNestedList) {
+          // 单段任务项高度接近单行（正常 ~21–24px；包装块回归时实测 59px）
+          expect(item.liHeight, `${item.first!.text} 单行高度`).toBeLessThan(32);
+        }
+      }
+      // 多段任务项：第二段保留为独立段落且仍可读
+      const multi = metrics.find((m) => m.first?.text === "多段第一段");
+      expect(multi?.extraParagraph ?? "").toContain("多段第二段");
+      // 有序列表 UA 序号（无应用 CSS 时由 marker 呈现）仍存在
+      expect(html).toContain("<ol");
+    } finally {
+      await bare?.close().catch(() => {
+        /* 关闭失败不影响用例结论 */
+      });
+      // 清理系统剪贴板，避免跨用例残留（同 content-spacing.spec.ts）
+      try {
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+      } catch {
+        /* 清理失败不影响本用例结论 */
+      }
+    }
   });
 });
