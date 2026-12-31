@@ -3,7 +3,9 @@
 // 问题：原来直接克隆**正在编辑的** `view.dom`，只摘掉根上的三个属性，于是产物里
 // 带着整套编辑态控件——代码块语言下拉、CodeMirror 行号栏与 `contenteditable`、
 // Mermaid 工具栏与源码 textarea、图片缩放手柄、块拖拽手柄、未渲染的占位块。
-// HTML / PDF / PNG / 剪贴板四路共用同一份 DOM，四路都不该有这些。
+// HTML / PDF / PNG / 剪贴板四路共用同一份快照 DOM（任务项静态化口径一致），四路都不该有这些；
+// 剪贴板（copyRichText）在写出前额外经 flattenTaskItemsForClipboard 展开任务项块级包装
+// 并抑制无序任务项的 UA 列表圆点（无应用 CSS 时静态复选框与正文首行同行），HTML / PDF / PNG 不调用。
 //
 // 口径：
 // - **只改克隆**，绝不动用户正在编辑的 DOM；不改文档、不改选区、不抢焦点、不滚动。
@@ -106,7 +108,9 @@ export interface ExportSnapshotOptions {
 
 /**
  * 生成导出用的正文快照。四路导出（HTML / PDF / PNG / 富文本复制）共用这一个入口，
- * 避免每种格式各清一遍、口径漂移。
+ * 避免每种格式各清一遍、口径漂移。快照本身四路共用；剪贴板（copyRichText）在写出前
+ * 另调用 flattenTaskItemsForClipboard 展开任务项块级包装并抑制无序任务项圆点（无应用
+ * CSS 时静态复选框与正文同行），HTML / PDF / PNG 不调用。
  */
 export async function buildExportSnapshot(
   input: ExportSnapshotInput,
@@ -407,8 +411,125 @@ function rebuildUnrenderedMath(clone: HTMLElement): string[] {
   return dedupe(notes);
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/**
+ * #496：任务项 NodeView 的复选框是编辑态控件（button + role=checkbox + tabindex +
+ * title + aria-label），产物里不能留——导出的独立 HTML 不该有能 Tab 聚焦却点不动的
+ * 死按钮，富文本粘贴更不该出现裸控件。
+ *
+ * 静态化为纯展示结构：<span class="task-checkbox task-checkbox-static"> 内嵌内联 SVG，
+ * 描边/填充用 presentation attribute（currentColor）自带，不依赖应用 CSS → 无样式的
+ * 富文本消费端里「未勾选」只显示空框、「已勾选」才显示勾；应用样式在场时（HTML/PDF/PNG）
+ * 再由 App.css 的 .task-checkbox-static 规则换用主题 token，与编辑器观感一致。
+ * 有序序号：无应用 CSS 的消费端由 ol + li 的 UA marker 呈现；带应用 CSS 时含任务项的
+ * 有序列表隐藏 UA marker，由 li::before 取 data-label 绘制（data-ordinal-digits 决定列宽），
+ * 快照克隆自 live DOM 会原样保留这些属性，无需重建。
+ *
+ * 可访问性：静态标记用 role="img" + aria-label（已完成 / 未完成）向读屏软件暴露勾选态，
+ * 且不可聚焦、不可点击（无 button / role=checkbox / tabindex / title）——不能让
+ * aria-hidden 把唯一的完成态视觉线索对辅助技术藏掉，data-checked 对读屏没有语义。
+ */
+function staticizeTaskItems(clone: HTMLElement): void {
+  for (const li of Array.from(clone.querySelectorAll<HTMLElement>('li[data-item-type="task"]'))) {
+    // 只看本项的直接子级：复选框在 .task-item-row 首位；嵌套子项在 .task-item-body 里
+    const row = Array.from(li.children).find((el) => el.classList.contains("task-item-row"));
+    const button = row
+      ? Array.from(row.children).find(
+          (el) => el.tagName === "BUTTON" && el.classList.contains("task-checkbox"),
+        )
+      : undefined;
+    if (!row || !button) continue;
+    button.replaceWith(buildStaticTaskCheckbox(li.dataset.checked === "true"));
+  }
+}
+
+function buildStaticTaskCheckbox(checked: boolean): HTMLElement {
+  const wrap = document.createElement("span");
+  wrap.className = "task-checkbox task-checkbox-static";
+  // 纯展示但可被辅助技术识别状态：role=img 非交互、不可聚焦；读屏读作「已完成/未完成」
+  wrap.setAttribute("role", "img");
+  wrap.setAttribute("aria-label", checked ? "已完成" : "未完成");
+
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+
+  const outline = document.createElementNS(SVG_NS, "rect");
+  outline.setAttribute("class", "task-checkbox-outline");
+  outline.setAttribute("x", "1");
+  outline.setAttribute("y", "1");
+  outline.setAttribute("width", "16");
+  outline.setAttribute("height", "16");
+  outline.setAttribute("rx", "4.5");
+  outline.setAttribute("fill", "none");
+  outline.setAttribute("stroke", "currentColor");
+  outline.setAttribute("stroke-width", "1.5");
+  svg.appendChild(outline);
+
+  if (checked) {
+    // 已勾选才画勾；未勾选项没有这条 path（无 CSS 的消费端也不会显示勾）
+    const tick = document.createElementNS(SVG_NS, "path");
+    tick.setAttribute("class", "task-checkbox-tick");
+    tick.setAttribute("d", "M5 9.2l2.6 2.6L13 6.4");
+    tick.setAttribute("fill", "none");
+    tick.setAttribute("stroke", "currentColor");
+    tick.setAttribute("stroke-width", "2.2");
+    tick.setAttribute("stroke-linecap", "round");
+    tick.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(tick);
+  }
+
+  wrap.appendChild(svg);
+  return wrap;
+}
+
+/**
+ * #496 评审 5 / Codex P2：剪贴板只写 `root.innerHTML`（不带任何应用 CSS）。任务项 NodeView 的
+ * `.task-item-row` / `.task-item-body` 是块级 div，`span + div` 在默认样式下必然换行，
+ * 首段 `<p>` 再叠加默认段距 → 复选框独占一行、正文下沉。仅在剪贴板路径展开任务项包装：
+ * - 去掉 `.task-item-row` / `.task-item-body` 两层 div（子节点移到 li 直接子级）；
+ * - 首段 `<p>` 展开为行内内容紧跟静态复选框之后 → 无 CSS 时复选框与正文同行；
+ * - 后续段落 / 嵌套列表保持原块结构（仍可读）；
+ * - 无序列表任务项的内联 `list-style-type: none`：无应用 CSS 时 UA 圆点会与静态复选框
+ *   并列成「• ☐ 正文」；只抑制父级为 `<ul>` 的任务项，有序列表任务项（父级 `<ol>`）保留
+ *   UA 序号，普通列表项不动。
+ * HTML / PDF / PNG 继续使用带应用 CSS 的网格布局，不调用本函数。
+ */
+export function flattenTaskItemsForClipboard(root: HTMLElement): void {
+  for (const li of Array.from(root.querySelectorAll<HTMLElement>('li[data-item-type="task"]'))) {
+    // 剪贴板无应用 CSS：无序任务项的 UA marker 会与静态复选框重复表达列表前缀
+    if (li.parentElement?.tagName === "UL") li.style.setProperty("list-style-type", "none");
+    const row = Array.from(li.children).find((el) => el.classList.contains("task-item-row"));
+    if (row) {
+      while (row.firstChild) li.insertBefore(row.firstChild, row);
+      row.remove();
+    }
+    const body = Array.from(li.children).find((el) => el.classList.contains("task-item-body"));
+    if (body) {
+      const after = body.nextSibling;
+      while (body.firstChild) li.insertBefore(body.firstChild, after);
+      body.remove();
+    }
+    const marker = Array.from(li.children).find(
+      (el) => el.tagName === "SPAN" && el.classList.contains("task-checkbox-static"),
+    );
+    if (!marker) continue;
+    const firstBlock = marker.nextElementSibling;
+    if (!firstBlock || firstBlock.tagName !== "P") continue;
+    while (firstBlock.firstChild) li.insertBefore(firstBlock.firstChild, firstBlock);
+    firstBlock.remove();
+  }
+}
+
 /** 摘掉编辑态控件与属性（结构性删除，不靠 CSS 隐藏） */
 function stripChrome(clone: HTMLElement): void {
+  // 任务复选框先静态化（依赖原 button 定位），再删其余编辑态控件
+  staticizeTaskItems(clone);
   for (const el of Array.from(clone.querySelectorAll(CHROME_SELECTOR))) el.remove();
 
   for (const el of [clone, ...Array.from(clone.querySelectorAll(CHROME_CLASS_SELECTOR))]) {

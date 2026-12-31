@@ -81,6 +81,7 @@
     "--empty-action-shadow",
     "--empty-aura-core",
     "--empty-aura-mid",
+    "--list-gutter",
     "--mono-font",
     "--radius-lg",
     "--radius-md",

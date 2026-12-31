@@ -8,6 +8,9 @@
 //   ③ 各格式按自己的**落点**决定 inline 还是 sidecar：只有桌面端 HTML 导出有磁盘落点，
 //      PDF（桌面端当前 WebView 打印副本 / 浏览器独立打印窗口）/ PNG（离屏容器）/
 //      剪贴板（外部程序）一律内联。
+//   ④ 剪贴板专属后处理（仅 copyRichText）：flattenTaskItemsForClipboard 展开任务项块级
+//      包装并抑制无序任务项的 UA 列表圆点（无应用 CSS 时静态复选框与正文同行）；
+//      HTML / PDF / PNG 保持带样式网格布局。
 //
 // HTML：内联**当前文档的样式表**（含当前主题），打包成独立可打开的 html 文件；
 //       桌面端超过内联预算的大资源旁挂到 `<name>_assets/` 并写相对路径。
@@ -33,7 +36,7 @@ import {
   collectDocumentCss,
   currentThemeDescriptor,
 } from "./exportTheme";
-import { buildExportSnapshot } from "./exportSnapshot";
+import { buildExportSnapshot, flattenTaskItemsForClipboard } from "./exportSnapshot";
 import {
   ExportResourceProcessor,
   findRuntimeUrls,
@@ -1066,6 +1069,8 @@ export async function copyRichText(
   // 该决策由 tests/e2e/content-spacing.spec.ts「剪贴板富文本是纯内容片段」锁定。
   const prepared = await prepareExportBody(getEditor, "inline");
   if (!prepared) return false;
+  // 剪贴板无应用 CSS：展开任务项的块级包装，保证静态复选框与首段正文同行（#496 评审 5）
+  flattenTaskItemsForClipboard(prepared.root);
   const html = prepared.root.innerHTML;
   if (!html) return false;
   const text = useWorkspace.getState().currentContent;
