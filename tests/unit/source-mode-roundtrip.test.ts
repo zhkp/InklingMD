@@ -6,9 +6,9 @@
 // 插件，不装配视图层——NodeView/KaTeX/CodeMirror 渲染与解析序列化无关）
 // 驱动真实 parserCtx/serializerCtx，做 parse → serialize → re-parse 回归。
 //
-// 已知可接受差异（v2.2.0 设计文档 §5.3）：空行数量、列表 marker 统一、
-// HTML 属性顺序。不可接受：frontmatter 丢失、mermaid 块消失、
-// callout 退化为普通引用、公式 LaTeX 内容变形。
+// 已知可接受差异（v2.2.0 设计文档 §5.3）：空行数量、表格列补齐、HTML 属性顺序。
+// #497 之后 callout/TOC/列表 marker 与紧凑性要求逐字保真（见 markdown-fidelity.test.ts）；
+// 不可接受：frontmatter 丢失、mermaid 块消失、callout 退化为普通引用、公式 LaTeX 内容变形。
 //
 // 断言策略：
 // 1. 节点层：解析后的 doc 中存在预期节点类型与关键 attr
@@ -42,6 +42,12 @@ import {
   remarkCalloutPlugin,
   calloutSchema,
 } from "../../src/components/Editor/callout";
+import {
+  bulletListMarkerSchema,
+  configureMarkdownFidelity,
+  listItemSpreadSchema,
+  remarkBulletMarkerPlugin,
+} from "../../src/components/Editor/markdown-serialize";
 
 let parse: (markdown: string) => PMNode;
 let serialize: (doc: PMNode) => string;
@@ -54,10 +60,14 @@ beforeAll(async () => {
     .config((ctx) => {
       ctx.set(rootCtx, host);
       ctx.set(defaultValueCtx, "");
+      configureMarkdownFidelity(ctx);
     })
     // 与 Editor.tsx 一致的 schema/remark 层（视图插件不参与解析序列化）
     .use(commonmark)
     .use(gfm)
+    .use(remarkBulletMarkerPlugin)
+    .use(bulletListMarkerSchema)
+    .use(listItemSpreadSchema)
     .use(remarkMathPlugin)
     .use(mathInlineSchema)
     .use(mathDisplaySchema)
@@ -106,27 +116,32 @@ describe("round-trip 保真（issue #25）", () => {
     const node = findNode(doc, "callout");
     expect(node, "解析后应产生 callout 节点而非普通 blockquote").toBeTruthy();
     expect(node!.attrs.calloutType).toBe("note");
-    expect(md2).toContain("[!Note]");
-    expect(md2).toContain("这是一个提示框");
+    // #497：原文大小写与行结构原样保留，不转义、不插空引用行
+    expect(md2).toBe(md);
     expect(md3).toBe(md2);
   });
 
-  it("callout：WARNING 大小写规范化后稳定", () => {
+  it("callout：WARNING 大小写与语法原样保留", () => {
     const md = "> [!WARNING]\n> 这是一个警告\n";
     const { doc, md2, md3 } = roundtrip(md);
     expect(findNode(doc, "callout")!.attrs.calloutType).toBe("warning");
-    expect(md2).toContain("[!Warning]");
-    expect(md2).toContain("这是一个警告");
+    expect(md2).toBe(md);
     expect(md3).toBe(md2);
   });
 
-  it("callout：Obsidian 写法 `[!NOTE] 后紧跟内容` 归一为独立标记段", () => {
-    // 解析后内容保留；序列化为序列化往返格式（标记独占首段）
-    const md = "> [!TIP]\n> 技巧内容\n";
+  it("callout：Obsidian 同行写法归一为标记行紧跟内容行（语义等价、往返稳定）", () => {
+    const md = "> [!TIP] 技巧内容\n";
     const { doc, md2, md3 } = roundtrip(md);
     expect(findNode(doc, "callout")!.attrs.calloutType).toBe("tip");
-    expect(md2).toContain("[!Tip]");
-    expect(md2).toContain("技巧内容");
+    expect(md2).toBe("> [!TIP]\n> 技巧内容\n");
+    expect(md3).toBe(md2);
+  });
+
+  it("callout：首行行内格式与别名大小写不丢失（#497）", () => {
+    const md = "> [!Hint]\n> **加粗** 提示\n";
+    const { doc, md2, md3 } = roundtrip(md);
+    expect(findNode(doc, "callout")!.attrs.calloutType).toBe("tip");
+    expect(md2).toBe(md);
     expect(md3).toBe(md2);
   });
 
@@ -220,12 +235,87 @@ describe("round-trip 保真（issue #25）", () => {
     // 关键内容子串全部存活
     expect(md2).toContain("title: 混合文档");
     expect(md2).toContain("[TOC]");
-    expect(md2).toContain("[!Important]");
+    expect(md2).not.toContain("\\[TOC\\]");
+    expect(md2).toContain("[!IMPORTANT]");
+    expect(md2).not.toContain("\\[!IMPORTANT\\]");
     expect(md2).toContain("重要内容");
     expect(md2).toContain("```mermaid");
     expect(md2).toContain("flowchart LR");
     expect(md2).toContain("a^2 + b^2 = c^2");
     expect(md2).toContain("$x_1$");
+    expect(md3).toBe(md2);
+  });
+
+  it("issue #497 复现夹具：callout + 任务列表 + [TOC] 往返逐字一致", () => {
+    const md = [
+      "> [!TIP]",
+      "> 这是一条提示。",
+      "",
+      "- [x] 已完成",
+      "- [ ] 未完成",
+      "",
+      "[TOC]",
+      "",
+    ].join("\n");
+    const { doc, md2, md3 } = roundtrip(md);
+    expect(findNode(doc, "callout")!.attrs.calloutType).toBe("tip");
+    expect(findNode(doc, "toc")).toBeTruthy();
+    // 不得转义 [TOC] / [!TIP]，不得把紧凑列表拆成松散列表
+    expect(md2).not.toMatch(/\\\[/);
+    expect(md2).not.toContain("* [x]");
+    expect(md2).toBe(md);
+    expect(md3).toBe(md2);
+  });
+
+  it("issue #497 富文档黄金样例：callout/目录/嵌套列表/表格/公式/脚注一并保真", () => {
+    const md = [
+      "# 复杂文档",
+      "",
+      "> [!WARNING]",
+      "> 第一段警告。",
+      "",
+      "> [!NOTE]",
+      "> 多段提示的第一段。",
+      ">",
+      "> 多段提示的第二段。",
+      "",
+      "[TOC]",
+      "",
+      "- [x] 已完成",
+      "- [ ] 未完成",
+      "  - 子项一",
+      "  - 子项二",
+      "",
+      "* 星号项一",
+      "* 星号项二",
+      "",
+      "+ 加号项一",
+      "+ 加号项二",
+      "",
+      "1. 第一步",
+      "2. 第二步",
+      "",
+      "| 列A | 列B |",
+      "| -- | -- |",
+      "| a1 | b1 |",
+      "",
+      "行内 $E = mc^2$ 与脚注[^1]。",
+      "",
+      "$$",
+      "\\int_0^1 x^2 \\, dx = \\frac{1}{3}",
+      "$$",
+      "",
+      "[^1]: 脚注定义。",
+      "",
+    ].join("\n");
+    const { doc, md2, md3 } = roundtrip(md);
+    expect(findNode(doc, "callout")!.attrs.calloutType).toBe("warning");
+    expect(findNode(doc, "toc")).toBeTruthy();
+    expect(findNode(doc, "table")).toBeTruthy();
+    expect(findNode(doc, "math_display")).toBeTruthy();
+    expect(findNode(doc, "footnote_definition")).toBeTruthy();
+    // 原文语法与风格逐字保留，且再次往返稳定
+    expect(md2).toBe(md);
     expect(md3).toBe(md2);
   });
 

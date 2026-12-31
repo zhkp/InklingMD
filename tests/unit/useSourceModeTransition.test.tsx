@@ -3,7 +3,10 @@ import { render, renderHook } from "@testing-library/react";
 import { useLayoutEffect, useRef } from "react";
 import { EditorState } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
-import { markdownPublisherPlugin } from "../../src/components/Editor/markdown-publisher";
+import {
+  markdownPublisherPlugin,
+  SKIP_MARKDOWN_PUBLISH_META,
+} from "../../src/components/Editor/markdown-publisher";
 import { useSourceModeTransition } from "../../src/components/Editor/useSourceModeTransition";
 import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
 import { Schema } from "@milkdown/kit/prose/model";
@@ -291,6 +294,15 @@ describe("useSourceModeTransition", () => {
       // exitSnap.cursorVisible=false（只滚动未编辑）：不能拿陈旧光标拽偏首帧
       caretPos: null,
     });
+    // #497：退出源码模式的整文档替换是视图同步而非用户编辑，必须跳过
+    // markdown 发布，否则 150ms 后规范化序列化会撞上 lastSynced=原文而标脏
+    const skipMeta = mockTr.setMeta.mock.calls.find(
+      (call) => call[0] === SKIP_MARKDOWN_PUBLISH_META,
+    );
+    expect(skipMeta, "退出源码模式事务未标记跳过 Markdown 发布").toBeTruthy();
+    expect(skipMeta?.[1]).toBe(true);
+    // 既有基线不变式：退出后发布基线为源码原文（本次新增的是上面的 skip meta 断言）
+    expect(lastSyncedRef.current).toBe(value);
 
     useOutline.setState({ file: null, snapshot: EMPTY_EDITOR_OUTLINE });
     // 内容锚点映射：锚点内容（布局偏移 100）滚到视口顶部 → scrollTop=100。

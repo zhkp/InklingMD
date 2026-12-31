@@ -48,8 +48,394 @@
 // 想验证「这个空段落是 schema 补的、不是用户写的」：任何 Markdown 形态都无法让
 // list_item 以子列表开头而不被补空段落——`- - a` 与 `-\n  - a` 解析结果完全相同（实测），
 // 所以修复点只能在序列化侧，转换器（html-to-markdown.ts）的输出无需改动。
+//
+// 注：上面与下方引用的 `* <br />` / `* * a` 是 #268/#272/#284/#286 当时的实测输出
+// 记录；#497 之后无序列表沿用原文 marker（默认 `-`）、紧凑项不再在块间多插空行，
+// 具体以当前测试断言为准。
+
+// 计划稳定输出（#497）：
+//
+// 序列化链路里有两类与「只要用户没改，文件就别变」直接冲突的规范化：
+//
+// 1. `[!TIP]` / `[TOC]` 被 remark-stringify 的 `text` handler 当成普通文本
+//    转义成 `\[!Tip\]` / `\[TOC\]`，外部工具（Typora / GitHub）不再识别；
+// 2. 列表：preset 的 `bullet_list` / `list_item` toMarkdown 把 `spread` 原样当
+//    字符串传给 mdast，mdast-util-to-markdown 只认布尔 spread（字符串 "false"
+//    被当成真值 → 每项之间多出空行，紧凑列表被拆散）；bullet 标记又被统一成 `*`，
+//    用户原文的 `-` / `+` 风格丢失。
+//
+// 修正分三层（全部由 `configureMarkdownFidelity` / 本文件导出的 schema / remark
+// 插件在 Editor.tsx 与测试夹具统一装配）：
+// - 解析侧：remark 插件在 mdast `list` 上记下原文 bullet 标记（mdast 自身不保留），
+//   `bullet_list` 扩展 schema 改为存 `marker` attr，`spread` 序列化时还原为布尔；
+// - 序列化侧：`list_item` 扩展 schema 同样把 spread 还原为布尔；自定义 remark
+//   stringify handler 对 `raw` 文本原样输出、对无序列表按 `marker` 选 bullet；
+// - 写盘预规整：`normalizeListPlaceholders` 处理占位空段落/空列表项。
 
 import { Fragment, type Node as PMNode, type NodeType } from "@milkdown/kit/prose/model";
+import { remarkStringifyOptionsCtx } from "@milkdown/kit/core";
+import type { Ctx } from "@milkdown/kit/ctx";
+import { $remark } from "@milkdown/kit/utils";
+import { bulletListSchema } from "@milkdown/kit/preset/commonmark";
+import { extendListItemSchemaForTask } from "@milkdown/kit/preset/gfm";
+
+/** 新建/缺省无序列表的 bullet 标记（与 GFM 文档主流风格一致） */
+const DEFAULT_BULLET_MARKER = "-";
+
+type BulletMarker = "-" | "*" | "+";
+
+function normalizeBulletMarker(marker: unknown): BulletMarker | undefined {
+  return marker === "-" || marker === "*" || marker === "+"
+    ? marker
+    : undefined;
+}
+
+/** mdast 侧与 markdown 保真相关的字段（只声明用到的子集，避免引入 mdast 类型依赖） */
+interface MdastLikeNode {
+  type?: string;
+  value?: string;
+  raw?: boolean;
+  ordered?: boolean;
+  marker?: string;
+  children?: MdastLikeNode[];
+  [key: string]: unknown;
+}
+
+interface MdastStringifyStateLike {
+  enter: (name: string) => () => void;
+  options: {
+    bullet?: string;
+    bulletOther?: string;
+    bulletOrdered?: string;
+    rule?: string;
+  };
+  stack: string[];
+  indexStack: number[];
+  bulletCurrent?: string;
+  bulletLastUsed?: string;
+  containerFlow: (node: MdastLikeNode, info?: unknown) => string;
+  safe: (value: string, info?: unknown) => string;
+}
+
+type MdastHandler = (
+  node: MdastLikeNode,
+  parent: MdastLikeNode | undefined,
+  state: MdastStringifyStateLike,
+  info: Record<string, unknown>,
+) => string;
+
+/**
+ * 从源码偏移处读取该无序列表的原始 bullet 标记。
+ * mdast position 通常直接指向 marker 字符；通用地跳过最多 3 个前导空格/制表符
+ * （CommonMark 允许 0-3 个前导空格），遇到其它字符或行尾即判为不可识别。
+ */
+function readBulletMarkerAt(source: string, offset: number): BulletMarker | undefined {
+  for (let i = offset, guard = 0; i < source.length && guard < 4; i++, guard++) {
+    const ch = source[i];
+    if (ch === "\n" || ch === "\r") return undefined;
+    if (ch === "-" || ch === "*" || ch === "+") return ch;
+    if (ch !== " " && ch !== "\t") return undefined;
+  }
+  return undefined;
+}
+
+function remarkBulletMarkerTransformer() {
+  return (tree: unknown, file?: { value?: unknown }) => {
+    const source = typeof file?.value === "string" ? file.value : "";
+    if (!source) return;
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      const current = node as {
+        type?: string;
+        ordered?: boolean;
+        marker?: string;
+        position?: { start?: { offset?: number } };
+        children?: unknown[];
+      };
+      if (current.type === "list" && !current.ordered) {
+        const offset = current.position?.start?.offset;
+        if (typeof offset === "number") {
+          const marker = readBulletMarkerAt(source, offset);
+          if (marker) current.marker = marker;
+        }
+      }
+      if (Array.isArray(current.children)) {
+        for (const child of current.children) walk(child);
+      }
+    };
+    walk(tree);
+  };
+}
+
+/**
+ * remark 插件：解析前记下每个无序列表的原始 bullet 标记（`-` / `*` / `+`）。
+ * remark-stringify 默认把 bullet 统一成 `*`（或 options.bullet），mdast list 节点本身
+ * 不保留 marker；只有解析时从源码位置补上，序列化才能沿用用户原文风格（#497）。
+ */
+export const remarkBulletMarkerPlugin = $remark(
+  "remarkBulletMarker",
+  () => remarkBulletMarkerTransformer,
+);
+
+/** 把 PM 的 spread attr（parse 侧存的是 "true"/"false" 字符串或布尔）还原成 mdast 认的布尔 */
+function spreadToBoolean(value: unknown): boolean {
+  return value === true || value === "true";
+}
+
+/**
+ * bullet_list 扩展 schema（#497）：
+ * - 新增 `marker` attr 保存原始 bullet 标记（默认 `-`）；
+ * - toMarkdown 把 spread 还原为布尔、把 marker 传给自定义 list handler。
+ */
+export const bulletListMarkerSchema = bulletListSchema.extendSchema((prev) => (ctx) => {
+  const base = prev(ctx);
+  return {
+    ...base,
+    attrs: {
+      ...base.attrs,
+      marker: { default: DEFAULT_BULLET_MARKER, validate: "string" },
+    },
+    parseDOM: [
+      {
+        tag: "ul",
+        getAttrs: (dom: HTMLElement) => ({
+          spread: dom instanceof HTMLElement && dom.dataset.spread === "true",
+          // 复制/粘贴走 DOMSerializer→DOMParser，marker 随 data-marker 传递（#497）
+          marker:
+            normalizeBulletMarker(
+              dom instanceof HTMLElement ? dom.getAttribute("data-marker") : null,
+            ) ?? DEFAULT_BULLET_MARKER,
+        }),
+      },
+    ],
+    toDOM: (node) => {
+      const marker = normalizeBulletMarker(node.attrs.marker) ?? DEFAULT_BULLET_MARKER;
+      const spec = base.toDOM?.(node);
+      if (!Array.isArray(spec)) return spec ?? ["ul", { "data-marker": marker }, 0];
+      const attrs =
+        spec[1] && typeof spec[1] === "object"
+          ? { ...(spec[1] as Record<string, unknown>), "data-marker": marker }
+          : { "data-marker": marker };
+      return [spec[0], attrs, ...spec.slice(2)];
+    },
+    parseMarkdown: {
+      match: ({ type, ordered }) => type === "list" && !ordered,
+      runner: (state, node, type) => {
+        const nodeMarker = (node as { marker?: unknown }).marker;
+        const spread = node.spread != null ? `${node.spread}` : "false";
+        const marker = normalizeBulletMarker(nodeMarker) ?? DEFAULT_BULLET_MARKER;
+        state.openNode(type, { spread, marker }).next(node.children).closeNode();
+      },
+    },
+    toMarkdown: {
+      match: (node) => node.type.name === "bullet_list",
+      runner: (state, node) => {
+        const marker = normalizeBulletMarker(node.attrs.marker) ?? DEFAULT_BULLET_MARKER;
+        state
+          .openNode("list", undefined, {
+            ordered: false,
+            spread: spreadToBoolean(node.attrs.spread),
+            marker,
+          })
+          .next(node.content)
+          .closeNode();
+      },
+    },
+  };
+});
+
+/**
+ * 紧凑列表项中两个相邻块之间能否只用一个换行（spread=false）分隔。
+ * CommonMark/GFM 里不少块不能打断段落/会被懒续行吞并：例如
+ * - `paragraph → paragraph` 强制空行；
+ * - `paragraph → ordered_list(start !== 1)` 有序列表不能打断段落；
+ * - `bullet_list/blockquote/table → paragraph` 后续段落会被并入前一个块；
+ * - `paragraph → hr` 可能被解析成 setext 标题。
+ * 只有确认安全的相邻组合才保留紧凑，其余提升为 loose（#497 复审）。
+ */
+function isSafeTightAdjacent(prev: PMNode, next: PMNode): boolean {
+  const prevName = prev.type.name;
+  const nextName = next.type.name;
+  if (prevName === "paragraph") {
+    if (nextName === "bullet_list" || nextName === "ordered_list") {
+      // 空列表项不能打断段落（CommonMark 规则），有序列表还要求起始编号为 1
+      const firstItem = next.firstChild;
+      const firstBlock = firstItem?.firstChild;
+      if (!firstItem || !firstBlock) return false;
+      const nonEmptyFirstItem =
+        firstBlock.type.name === "paragraph"
+          ? firstBlock.content.size > 0
+          : true;
+      if (!nonEmptyFirstItem) return false;
+      if (nextName === "ordered_list") {
+        return ((next.attrs.order as number | undefined) ?? 1) === 1;
+      }
+      return true;
+    }
+    return (
+      nextName === "code_block" ||
+      nextName === "blockquote" ||
+      nextName === "heading" ||
+      nextName === "table"
+    );
+  }
+  // 围栏代码块 / ATX 标题自身以明确边界结束，后续块紧随其后仍可正确分隔
+  return prevName === "code_block" || prevName === "heading";
+}
+
+/** 列表项内是否存在不能安全紧凑相邻的块对（存在则必须输出 loose） */
+function hasUnsafeTightAdjacency(node: PMNode): boolean {
+  let prev: PMNode | null = null;
+  let unsafe = false;
+  node.forEach((child) => {
+    if (prev && !isSafeTightAdjacent(prev, child)) unsafe = true;
+    prev = child;
+  });
+  return unsafe;
+}
+
+/**
+ * list_item 扩展 schema（#497）：在 gfm 任务项扩展基础上，把 toMarkdown 的
+ * spread 统一还原为布尔（字符串 "false" 是 truthy，会被 mdast-util-to-markdown
+ * 当成松散项处理）。同时把无法安全紧凑相邻的块对提升为 loose，避免重解析改变块归属。
+ */
+export const listItemSpreadSchema = extendListItemSchemaForTask.extendSchema((prev) => (ctx) => {
+  const base = prev(ctx);
+  return {
+    ...base,
+    toMarkdown: {
+      match: (node) => node.type.name === "list_item",
+      runner: (state, node) => {
+        const spread =
+          spreadToBoolean(node.attrs.spread) || hasUnsafeTightAdjacency(node);
+        const checked = node.attrs.checked;
+        if (typeof checked === "boolean") {
+          state.openNode("listItem", undefined, {
+            label: node.attrs.label,
+            listType: node.attrs.listType,
+            spread,
+            checked,
+          });
+        } else {
+          state.openNode("listItem", undefined, { spread });
+        }
+        state.next(node.content).closeNode();
+      },
+    },
+  };
+});
+
+/** raw 文本（`[TOC]` / callout 标记）：原样输出，不经过 remark-stringify 的转义 */
+function createTextHandler(fallback?: MdastHandler): MdastHandler {
+  return (node, parent, state, info) => {
+    if (node.raw === true && typeof node.value === "string") return node.value;
+    if (fallback) return fallback(node, parent, state, info);
+    if (typeof node.value !== "string") return "";
+    if (/^[^*_\\]*\s+$/.test(node.value)) return node.value;
+    return state.safe(node.value, { ...info, encode: [] });
+  };
+}
+
+/**
+ * 自定义 mdast list handler（#497）：默认 handler 的 bullet 只能来自全局 options，
+ * 无法按节点还原原文 marker。这里沿用 mdast-util-to-markdown 的 bullet 冲突/转义
+ * 规则，只在无序列表且节点带有合法 marker 时优先使用 node.marker。
+ */
+function renderList(
+  node: MdastLikeNode,
+  parent: MdastLikeNode | undefined,
+  state: MdastStringifyStateLike,
+  info: Record<string, unknown>,
+  initialBullet: string,
+): string {
+  const exit = state.enter("list");
+  const bulletCurrent = state.bulletCurrent;
+  let bullet = initialBullet;
+  const bulletOther = node.ordered
+    ? bullet === "."
+      ? ")"
+      : "."
+    : (state.options.bulletOther ?? (bullet === "*" ? "-" : "*"));
+  let useDifferentMarker = Boolean(
+    parent && state.bulletLastUsed && bullet === state.bulletLastUsed,
+  );
+
+  if (!node.ordered) {
+    const firstListItem = node.children?.[0];
+    if (
+      (bullet === "*" || bullet === "-") &&
+      firstListItem &&
+      (!firstListItem.children || !firstListItem.children[0]) &&
+      state.stack[state.stack.length - 1] === "list" &&
+      state.stack[state.stack.length - 2] === "listItem" &&
+      state.stack[state.stack.length - 3] === "list" &&
+      state.stack[state.stack.length - 4] === "listItem" &&
+      state.indexStack[state.indexStack.length - 1] === 0 &&
+      state.indexStack[state.indexStack.length - 2] === 0 &&
+      state.indexStack[state.indexStack.length - 3] === 0
+    ) {
+      useDifferentMarker = true;
+    }
+    const rule = state.options.rule || "*";
+    if (rule === bullet && firstListItem) {
+      for (const item of node.children ?? []) {
+        if (
+          item?.type === "listItem" &&
+          item.children?.[0] &&
+          item.children[0].type === "thematicBreak"
+        ) {
+          useDifferentMarker = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (useDifferentMarker) bullet = bulletOther;
+  state.bulletCurrent = bullet;
+  const value = state.containerFlow(node, info);
+  state.bulletLastUsed = bullet;
+  state.bulletCurrent = bulletCurrent;
+  exit();
+  return value;
+}
+
+function createListHandler(): MdastHandler {
+  return (node, parent, state, info) => {
+    if (node.ordered) {
+      const bullet = state.options.bulletOrdered || ".";
+      return renderList(node, parent, state, info, bullet === ")" ? ")" : ".");
+    }
+    const marker =
+      normalizeBulletMarker(node.marker) ??
+      normalizeBulletMarker(state.options.bullet) ??
+      "*";
+    return renderList(node, parent, state, info, marker);
+  };
+}
+
+/**
+ * 在 Milkdown 编辑器 config 中装配（#497）：与 `remarkBulletMarkerPlugin`、
+ * `bulletListMarkerSchema`、`listItemSpreadSchema` 一起使用，保证解析/序列化
+ * 往返不丢失 callout/TOC 原文语法与列表紧凑/标记风格。
+ */
+export function configureMarkdownFidelity(ctx: Ctx): void {
+  ctx.update(remarkStringifyOptionsCtx, (options) => {
+    const current = (options ?? {}) as {
+      handlers?: Record<string, MdastHandler | undefined>;
+      [key: string]: unknown;
+    };
+    const prevHandlers = current.handlers ?? {};
+    return {
+      ...current,
+      handlers: {
+        ...prevHandlers,
+        text: createTextHandler(prevHandlers.text),
+        list: createListHandler(),
+      },
+    } as unknown as typeof options;
+  });
+}
 
 /** list_item 首部、且其后还有块的空段落 = schema 补出来的结构占位段落（#268） */
 function hasPlaceholderParagraph(node: PMNode): boolean {

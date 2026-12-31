@@ -41,7 +41,10 @@ export const tocSchema = $nodeSchema("toc", () => ({
       // （issue #25 round-trip 单测发现）。用与 callout 相同的
       // openNode → text 子节点 → closeNode 写法。
       state.openNode("paragraph");
-      state.addNode("text", undefined, "[TOC]");
+      // raw 标记让 text handler 原样输出 `[TOC]` 而非转义成 `\[TOC]`（#497）。
+      // 属性会原样落到 mdast 节点上，由 configureMarkdownFidelity 的自定义 text
+      // handler 识别；普通文本仍走 remark-stringify 默认转义。
+      state.addNode("text", undefined, "[TOC]", { raw: true });
       state.closeNode();
     },
   },

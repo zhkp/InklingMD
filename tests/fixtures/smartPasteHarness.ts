@@ -26,6 +26,12 @@ import { remarkMathPlugin, mathInlineSchema, mathDisplaySchema } from "../../src
 import { remarkFrontmatterPlugin, frontmatterSchema } from "../../src/components/Editor/frontmatter";
 import { remarkTocPlugin, tocSchema } from "../../src/components/Editor/toc";
 import { remarkCalloutPlugin, calloutSchema } from "../../src/components/Editor/callout";
+import {
+  bulletListMarkerSchema,
+  configureMarkdownFidelity,
+  listItemSpreadSchema,
+  remarkBulletMarkerPlugin,
+} from "../../src/components/Editor/markdown-serialize";
 
 export interface HarnessOptions {
   /** 初始 Markdown */
@@ -75,12 +81,16 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     .config((ctx) => {
       ctx.set(rootCtx, host);
       ctx.set(defaultValueCtx, options.markdown ?? "");
+      configureMarkdownFidelity(ctx);
       if (options.plugins) {
         ctx.update(prosePluginsCtx, (ps) => [...ps, ...options.plugins!(parseProxy)]);
       }
     })
     .use(commonmark)
     .use(gfm)
+    .use(remarkBulletMarkerPlugin)
+    .use(bulletListMarkerSchema)
+    .use(listItemSpreadSchema)
     .use(remarkMathPlugin)
     .use(mathInlineSchema)
     .use(mathDisplaySchema)

@@ -8,7 +8,10 @@ import { editorViewCtx, parserCtx } from "@milkdown/kit/core";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { Plugin } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { flushMarkdownPublisherFor } from "./markdown-publisher";
+import {
+  flushMarkdownPublisherFor,
+  SKIP_MARKDOWN_PUBLISH_META,
+} from "./markdown-publisher";
 import { flushActiveHydration } from "./tab-editor-cache";
 import { markOutlineImmediateRefresh } from "./outline-tracker";
 import { useSettings } from "../../store/settings";
@@ -412,6 +415,13 @@ export function useSourceModeTransition({
                 caretPos,
               },
             );
+            // 退出源码模式的整文档替换只是「把源码 value 解析成 PM doc」的视图
+            // 同步，不是用户编辑（#497）：若交给 markdown publisher 计为
+            // userDocSeq++，150ms 后会把解析结果重新序列化，规范化差异会被当
+            // 编辑发布 → onChange 标 dirty → 2s 后自动保存改写磁盘。打上跳过
+            // 标记，基线沿用既有的 lastSyncedRef = value 与源码原文对齐；源码
+            // 模式期间的真实编辑已由 SourceModeEditor 通过 onChange 上抛。
+            tr = tr.setMeta(SKIP_MARKDOWN_PUBLISH_META, true);
             // 重置撤销历史（issue #27）：整文档替换后旧 PM undo 步骤指向
             // 切换前的快照，Ctrl+Z 会退回与当前 markdown 不一致的旧文档。
             // 取 history 插件初始空状态灌入，让撤销从退出源码模式后的首次
