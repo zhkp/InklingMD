@@ -7,7 +7,8 @@
 // 呈现，带应用 CSS 时含任务项的有序列表隐藏 UA marker、由 li::before 取 data-label 并配合
 // data-ordinal-digits 决定列宽绘制，快照克隆保留这些属性；
 // 剪贴板（copyRichText）无应用 CSS：写出前经 flattenTaskItemsForClipboard 展开任务项
-// 块级包装并把首段 <p> 展开为行内内容，静态复选框与正文首行同行（HTML/PDF/PNG 仍保留包装）；
+// 块级包装并把首段 <p> 展开为行内内容，静态复选框与正文首行同行；无序任务项内联
+// list-style-type: none 抑制 UA 圆点（有序任务项保留序号，普通列表项不动；HTML/PDF/PNG 仍保留包装）；
 // 产物 DOM 里不出现任何可聚焦/可点击的控件语义；
 // 同时勾选态必须对辅助技术可读（role="img" + aria-label「已完成/未完成」，非交互、不可聚焦），
 // 不能靠 aria-hidden 把唯一的完成态视觉线索藏掉。
@@ -300,5 +301,65 @@ describe("copyRichText：任务列表富文本片段静态化与无 CSS 扁平�
     );
     expect(nested, "嵌套任务项应保留").toBeDefined();
     expect(ownStaticMarker(nested!)).not.toBeNull();
+  });
+
+  it("剪贴板无序任务项抑制 UA 圆点（内联 list-style-type: none）：有序任务项保留序号、普通列表项不动、导出快照不写入", async () => {
+    const markdown = [
+      "- 普通条目",
+      "- [x] 无序已完成",
+      "  - [ ] 嵌套未完成",
+      "",
+      "1. [x] 有序一",
+      "2. [ ] 有序二",
+      "",
+    ].join("\n");
+    const { view } = await createEditor(markdown);
+
+    // buildExportSnapshot（HTML/PDF/PNG 路径）不写剪贴板专属内联样式
+    const snapRoot = await snapshot(view);
+    const snapTasks = Array.from(
+      snapRoot.querySelectorAll<HTMLElement>('li[data-item-type="task"]'),
+    );
+    expect(snapTasks).toHaveLength(4);
+    for (const li of snapTasks) {
+      expect(li.style.listStyleType, "导出快照由应用 CSS 负责 marker，不写内联样式").toBe("");
+    }
+
+    await expect(copyRichText(() => editorOf(view))).resolves.toBe(true);
+    const clipboardItems = writeMock.mock.calls[0][0] as Array<{ items: Record<string, Blob> }>;
+    const html = await clipboardItems[0].items["text/html"].text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const taskLis = Array.from(doc.querySelectorAll<HTMLElement>('li[data-item-type="task"]'));
+    expect(taskLis).toHaveLength(4);
+    const byParent = taskLis.map((li) => {
+      const marker = ownStaticMarker(li);
+      const firstText = marker?.nextSibling?.textContent?.trim() ?? "";
+      return {
+        text: firstText,
+        parent: li.parentElement?.tagName ?? "",
+        listStyleType: li.style.listStyleType,
+        hasStaticMarker: marker !== null,
+      };
+    });
+    expect(byParent).toEqual([
+      { text: "无序已完成", parent: "UL", listStyleType: "none", hasStaticMarker: true },
+      { text: "嵌套未完成", parent: "UL", listStyleType: "none", hasStaticMarker: true },
+      { text: "有序一", parent: "OL", listStyleType: "", hasStaticMarker: true },
+      { text: "有序二", parent: "OL", listStyleType: "", hasStaticMarker: true },
+    ]);
+    // 普通无序列表项不是任务项，不抑制圆点
+    const plainLi = Array.from(doc.querySelectorAll<HTMLElement>("li")).find(
+      (li) => li.getAttribute("data-item-type") !== "task" && li.textContent?.includes("普通条目"),
+    );
+    expect(plainLi, "普通列表项应保留").toBeDefined();
+    expect(plainLi!.style.listStyleType).toBe("");
+    // 有序列表结构与序号仍存在（不破坏 ol / data-label）
+    const ol = doc.querySelector("ol");
+    expect(ol).not.toBeNull();
+    expect(
+      Array.from(ol!.querySelectorAll<HTMLElement>('li[data-item-type="task"]')).map((li) =>
+        li.getAttribute("data-label"),
+      ),
+    ).toEqual(["1.", "2."]);
   });
 });

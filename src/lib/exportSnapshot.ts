@@ -5,7 +5,7 @@
 // Mermaid 工具栏与源码 textarea、图片缩放手柄、块拖拽手柄、未渲染的占位块。
 // HTML / PDF / PNG / 剪贴板四路共用同一份快照 DOM（任务项静态化口径一致），四路都不该有这些；
 // 剪贴板（copyRichText）在写出前额外经 flattenTaskItemsForClipboard 展开任务项块级包装
-// （无应用 CSS 时静态复选框与正文首行同行），HTML / PDF / PNG 不调用。
+// 并抑制无序任务项的 UA 列表圆点（无应用 CSS 时静态复选框与正文首行同行），HTML / PDF / PNG 不调用。
 //
 // 口径：
 // - **只改克隆**，绝不动用户正在编辑的 DOM；不改文档、不改选区、不抢焦点、不滚动。
@@ -109,8 +109,8 @@ export interface ExportSnapshotOptions {
 /**
  * 生成导出用的正文快照。四路导出（HTML / PDF / PNG / 富文本复制）共用这一个入口，
  * 避免每种格式各清一遍、口径漂移。快照本身四路共用；剪贴板（copyRichText）在写出前
- * 另调用 flattenTaskItemsForClipboard 展开任务项块级包装（无应用 CSS 时同行），
- * HTML / PDF / PNG 不调用。
+ * 另调用 flattenTaskItemsForClipboard 展开任务项块级包装并抑制无序任务项圆点（无应用
+ * CSS 时静态复选框与正文同行），HTML / PDF / PNG 不调用。
  */
 export async function buildExportSnapshot(
   input: ExportSnapshotInput,
@@ -489,16 +489,21 @@ function buildStaticTaskCheckbox(checked: boolean): HTMLElement {
 }
 
 /**
- * #496 评审 5：剪贴板只写 `root.innerHTML`（不带任何应用 CSS）。任务项 NodeView 的
+ * #496 评审 5 / Codex P2：剪贴板只写 `root.innerHTML`（不带任何应用 CSS）。任务项 NodeView 的
  * `.task-item-row` / `.task-item-body` 是块级 div，`span + div` 在默认样式下必然换行，
  * 首段 `<p>` 再叠加默认段距 → 复选框独占一行、正文下沉。仅在剪贴板路径展开任务项包装：
  * - 去掉 `.task-item-row` / `.task-item-body` 两层 div（子节点移到 li 直接子级）；
  * - 首段 `<p>` 展开为行内内容紧跟静态复选框之后 → 无 CSS 时复选框与正文同行；
- * - 后续段落 / 嵌套列表保持原块结构（仍可读）。
+ * - 后续段落 / 嵌套列表保持原块结构（仍可读）；
+ * - 无序列表任务项的内联 `list-style-type: none`：无应用 CSS 时 UA 圆点会与静态复选框
+ *   并列成「• ☐ 正文」；只抑制父级为 `<ul>` 的任务项，有序列表任务项（父级 `<ol>`）保留
+ *   UA 序号，普通列表项不动。
  * HTML / PDF / PNG 继续使用带应用 CSS 的网格布局，不调用本函数。
  */
 export function flattenTaskItemsForClipboard(root: HTMLElement): void {
   for (const li of Array.from(root.querySelectorAll<HTMLElement>('li[data-item-type="task"]'))) {
+    // 剪贴板无应用 CSS：无序任务项的 UA marker 会与静态复选框重复表达列表前缀
+    if (li.parentElement?.tagName === "UL") li.style.setProperty("list-style-type", "none");
     const row = Array.from(li.children).find((el) => el.classList.contains("task-item-row"));
     if (row) {
       while (row.firstChild) li.insertBefore(row.firstChild, row);

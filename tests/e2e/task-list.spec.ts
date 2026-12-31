@@ -940,12 +940,15 @@ test.describe("剪贴板富文本无 CSS 渲染（#496 评审 5）", () => {
         )
         .toBeGreaterThan(0);
 
-      // 剪贴板结构：任务项包装块已展开、无编辑态控件、不携带样式（纯内容片段）
+      // 剪贴板结构：任务项包装块已展开、无编辑态控件、不携带 <style> 块 / 行段间距内联样式
+      // （无序任务项仅以 list-style-type: none 抑制 UA 圆点）
       expect(html).not.toContain("task-item-row");
       expect(html).not.toContain("task-item-body");
       expect(html).not.toContain("<button");
       expect(html).not.toContain("tabindex");
       expect(html).not.toContain("<style");
+      expect(html).toContain("list-style-type: none");
+      expect(html).not.toMatch(/style="[^"]*(?:margin|line-height)/i);
 
       // 裸文档（不加载任何应用 CSS）渲染剪贴板 HTML，量真实布局
       bare = await context.newPage();
@@ -972,6 +975,7 @@ test.describe("剪贴板富文本无 CSS 渲染（#496 评审 5）", () => {
             const m = marker?.getBoundingClientRect();
             const first = firstTextRect(li);
             const extra = li.querySelector<HTMLElement>(":scope > p");
+            const cs = getComputedStyle(li);
             return {
               liHeight: li.getBoundingClientRect().height,
               markerHeight: m?.height ?? 0,
@@ -980,6 +984,8 @@ test.describe("剪贴板富文本无 CSS 渲染（#496 评审 5）", () => {
               first,
               extraParagraph: extra ? extra.textContent : null,
               hasNestedList: !!li.querySelector("ul, ol"),
+              parentTag: li.parentElement?.tagName ?? "",
+              listStyleType: cs.listStyleType,
             };
           },
         );
@@ -1000,6 +1006,13 @@ test.describe("剪贴板富文本无 CSS 渲染（#496 评审 5）", () => {
           "静态复选框应可见（18px SVG；回归时找不到 li 直接子级为 0）",
         ).toBeGreaterThanOrEqual(16);
         expect(item.first, "任务项应有可测正文首行").not.toBeNull();
+        // 无应用 CSS：无序任务项不得再出现 UA 圆点（否则「• ☐ 正文」重复前缀）；有序任务项保留 UA 序号
+        if (item.parentTag === "UL") {
+          expect(item.listStyleType, `${item.first!.text} 无序任务项不应带列表圆点`).toBe("none");
+        } else {
+          expect(item.parentTag, `${item.first!.text} 有序任务项父级应为 OL`).toBe("OL");
+          expect(item.listStyleType, `${item.first!.text} 有序任务项保留 UA 序号`).not.toBe("none");
+        }
         // 复选框与正文首行垂直区间重叠（同行，而非各占一行）
         const overlap =
           Math.min(item.markerBottom, item.first!.bottom) -
