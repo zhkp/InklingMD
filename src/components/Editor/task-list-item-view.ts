@@ -230,13 +230,17 @@ function taskItemDepthAt(state: EditorState): number {
  *
  * 新项定位（段首 / 段中 / 段尾分支不能用切分后的选区：段首切分时选区落在保留正文的
  * 右半项，不是新项；空嵌套末项见下）：
- * - 段首切分（光标在列表项首块开头且首块非空）：左半是新建空项（位于原项起点），
- *   右半保留原正文与 checked；按 Enter 的直觉即「在上方插入一个空待办」；
+ * - 段首切分（光标在列表项首块开头，含首块为空但项内仍有后续块如嵌套子列表）：split
+ *   的布局是左半（原项起点）为新建空壳、右半保留原内容；按 Enter 的直觉即「在上方插入
+ *   一个空待办」，右项延续原 checked；
  * - 段中 / 段尾：左半保留原项（位置不变），新项紧随其后；
  * - 空嵌套末项分支（splitListItem 用 createAndFill 生成默认新项并把选区放到新空文本块，
  *   丢了任务属性）：从切分后选区向上找最近 list_item 定位新项（不能假设在原项起点：
- *   内层列表多项 / 内层项多段时拆的是外层项，原起点可能指向保留的原任务项）；给该新项
- *   补 checked=false 与原 spread，label/listType 交给 syncListOrderPlugin 按新父列表类型
+ *   内层列表多项 / 内层项多段时拆的是外层项，原起点可能指向保留的原任务项）；真正被拆
+ *   的是 `$from.node(-3)` 这一层祖先项——可能是普通项（普通父项下的空嵌套任务末项 /
+ *   外层任务 > 中间普通 > 内层任务）：仅当该祖先项是任务项（checked 为布尔）才给新项
+ *   设 checked=false 并沿用其 spread/label/listType；普通项保持 splitListItem 默认的
+ *   checked=null，不得被任务化；label/listType 由 syncListOrderPlugin 按新父列表类型
  *   补齐（bullet 保持默认 / ordered 改 ordered 并重排）；空嵌套非末项时 splitListItem
  *   返回 false，交回默认命令链（行为不变）。
  * 普通列表项（checked 非布尔）返回 false，交回默认命令链，行为不变。
@@ -249,12 +253,11 @@ export function splitTaskItem(
   if (depth < 0) return false;
   const { $from } = state.selection;
   const original = $from.node(depth);
-  // 光标在列表项首块的开头（且首块非空）：拆出的空项在前，原内容项在后
+  // 光标在列表项首块的开头：拆出的空项在前（itemStart），保留原内容的项在后。
+  // 首块为空但项内仍有后续块（如嵌套子列表）也成立：split 布局同样是左半新建空壳、
+  // 右半保留后续内容（此时若落进 else 分支会把左右半的角色弄反）。
   const splitAtItemStart =
-    $from.parent.isTextblock &&
-    $from.parentOffset === 0 &&
-    $from.parent.content.size > 0 &&
-    $from.index(depth) === 0;
+    $from.parent.isTextblock && $from.parentOffset === 0 && $from.index(depth) === 0;
   // 与 splitListItem 的空块分支同条件：空文本块位于列表项内容末尾，且是嵌套列表的末项
   // （顶层空项或空嵌套非末项会被 splitListItem 拒绝，返回 false 交回默认命令链）
   const emptyNestedSplit =
@@ -278,12 +281,10 @@ export function splitTaskItem(
   // 该位置是保留的原项，新项在其后（= nodeAt(itemStart).nodeSize 之后）；空嵌套末项见上
   const itemStart = $from.before(depth);
   let newItemPos: number;
-  if (splitAtItemStart) {
-    newItemPos = itemStart;
-  } else if (emptyNestedSplit) {
+  if (emptyNestedSplit) {
     // createAndFill 分支会把选区放到新建的空文本块：从选区向上找最近 list_item 即新项。
     // 不能假设新项在 itemStart：内层列表有多个子项或内层项有多段时 splitListItem 实际拆的
-    // 是外层项，新项可能落在别处，itemStart 甚至会指向保留下来的原任务项。
+    // 是 node(-3) 这一层祖先项，新项可能落在别处，itemStart 甚至会指向保留下来的原任务项。
     const $new = splitTr.selection.$from;
     let d = $new.depth;
     while (d > 0 && $new.node(d).type.name !== "list_item") d--;
@@ -292,6 +293,8 @@ export function splitTaskItem(
       return true;
     }
     newItemPos = $new.before(d);
+  } else if (splitAtItemStart) {
+    newItemPos = itemStart;
   } else {
     const kept = splitTr.doc.nodeAt(itemStart);
     if (!kept || kept.type.name !== "list_item") {
@@ -304,11 +307,18 @@ export function splitTaskItem(
   const newItem = splitTr.doc.nodeAt(newItemPos);
   if (newItem && newItem.type.name === "list_item") {
     if (emptyNestedSplit) {
-      splitTr.setNodeMarkup(newItemPos, undefined, {
-        ...newItem.attrs,
-        spread: original.attrs.spread,
-        checked: false,
-      });
+      // 真正被拆的是 node(-3) 祖先项：只有它本身是任务项时才给新项补任务属性；
+      // 普通项（checked=null）保持 createAndFill 默认结果，不得被转成任务项
+      const splitTarget = $from.node(-3);
+      if (typeof splitTarget.attrs.checked === "boolean") {
+        splitTr.setNodeMarkup(newItemPos, undefined, {
+          ...newItem.attrs,
+          label: splitTarget.attrs.label,
+          listType: splitTarget.attrs.listType,
+          spread: splitTarget.attrs.spread,
+          checked: false,
+        });
+      }
     } else if (newItem.attrs.checked !== false) {
       splitTr.setNodeMarkup(newItemPos, undefined, {
         ...newItem.attrs,

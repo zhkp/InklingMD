@@ -1122,11 +1122,13 @@ button.save-indicator:focus-visible {
 .editor-scroll .milkdown .task-checkbox-static .task-checkbox-outline {
   stroke: var(--text-faint);
 }
-.editor-scroll .milkdown li.task-item[data-checked="true"] .task-checkbox-static .task-checkbox-outline {
+/* 已选态只作用于本项自己的静态标记（> .task-item-row > .task-checkbox-static）：
+   用后代选择器会向下泄漏到已完成父任务里嵌套的未完成子任务，把子项空框误染成已选态 */
+.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-row > .task-checkbox-static .task-checkbox-outline {
   fill: var(--accent);
   stroke: var(--accent);
 }
-.editor-scroll .milkdown li.task-item[data-checked="true"] .task-checkbox-static .task-checkbox-tick {
+.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-row > .task-checkbox-static .task-checkbox-tick {
   stroke: var(--accent-fg);
 }
 /* 已完成项：文字弱化 + 删除线（不只靠颜色区分：勾选图形 + 删除线 + aria-checked）；
@@ -1142,7 +1144,8 @@ button.save-indicator:focus-visible {
   .editor-scroll .milkdown .task-checkbox-box svg {
     transition: none;
   }
-  .editor-scroll .milkdown button.task-checkbox:active .task-checkbox-box {
+  /* 与常态按压缩放规则（含 :not(:disabled)）同特异性且位于其后，层叠才能胜出 */
+  .editor-scroll .milkdown button.task-checkbox:not(:disabled):active .task-checkbox-box {
     transform: none;
   }
 }

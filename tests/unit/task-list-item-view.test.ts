@@ -623,6 +623,171 @@ describe("Enter 切分任务项（#496 评审 1）", () => {
     expect(checkboxOf(secondLi!).getAttribute("aria-checked")).toBe("true");
   });
 
+  it("普通无序父项下的空嵌套任务末项按 Enter：新兄弟项保持普通（不被任务化）", async () => {
+    const { view, serialize } = await createEditor("- 普通父项\n  - [x] 子任务\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    // 被拆的是普通父项（checked=null）：新外层兄弟项必须保持普通项
+    const items = listItems(view);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([null, null]);
+    expect(items[0].node.textContent).toBe("普通父项");
+    expect(items[1].node.textContent).toBe("");
+    const allLis = Array.from(view.dom.querySelectorAll<HTMLElement>("li"));
+    expect(allLis).toHaveLength(2);
+    for (const li of allLis) {
+      expect(li.hasAttribute("data-item-type")).toBe(false);
+      expect(li.querySelector('[role="checkbox"]')).toBeNull();
+    }
+    const md = serialize(view.state.doc);
+    expect(md).toContain("普通父项");
+    expect(md).not.toContain("[ ]");
+    expect(md).not.toContain("[x]");
+  });
+
+  it("普通有序父项下的空嵌套任务末项按 Enter：新兄弟项保持普通有序项且序号连续", async () => {
+    const { view, serialize } = await createEditor("1. 普通父项\n   - [x] 子任务\n");
+    const para = paragraphPos(view, "子任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "子任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([null, null]);
+    expect(items.map((it) => it.node.attrs.label)).toEqual(["1.", "2."]);
+    expect(items.map((it) => it.node.attrs.listType)).toEqual(["ordered", "ordered"]);
+    const allLis = Array.from(view.dom.querySelectorAll<HTMLElement>("li"));
+    expect(allLis).toHaveLength(2);
+    for (const li of allLis) {
+      expect(li.hasAttribute("data-item-type")).toBe(false);
+      expect(li.querySelector('[role="checkbox"]')).toBeNull();
+    }
+    const md = serialize(view.state.doc);
+    expect(md).toContain("1. 普通父项");
+    expect(md).toMatch(/^2\./m);
+    expect(md).not.toContain("[ ]");
+    expect(md).not.toContain("[x]");
+  });
+
+  it("外层任务 > 中间普通 > 内层任务：清空内层任务末项按 Enter，新兄弟项保持普通", async () => {
+    const { view, serialize } = await createEditor(
+      "- [ ] 外层任务\n  - 中间普通\n    - [x] 内层任务\n",
+    );
+    const para = paragraphPos(view, "内层任务");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "内层任务".length));
+    const emptyPara = paragraphPos(view, "");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, emptyPara + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    // 真正被拆的是「中间普通」（checked=null）：新项保持普通，不得变成任务项
+    const middle = items.find((it) => it.node.textContent === "中间普通");
+    expect(middle).toBeDefined();
+    expect(middle!.node.attrs.checked).toBeNull();
+    const newItem = items.find(
+      (it) => it.node.textContent === "" && it.node.attrs.checked === null,
+    );
+    expect(newItem).toBeDefined();
+    const newEl = view.nodeDOM(newItem!.pos) as HTMLElement;
+    expect(newEl.hasAttribute("data-item-type")).toBe(false);
+    expect(newEl.querySelector('[role="checkbox"]')).toBeNull();
+    const falseItems = items.filter((it) => it.node.attrs.checked === false);
+    expect(falseItems).toHaveLength(1);
+    expect(falseItems[0].node.textContent).toContain("外层任务");
+    expect(taskItems(view)).toHaveLength(1);
+    const md = serialize(view.state.doc);
+    expect(md).toContain("外层任务");
+    expect(md).toContain("中间普通");
+    expect(md.match(/\[ \]/g) ?? []).toHaveLength(1);
+    expect(md).not.toContain("[x]");
+  });
+
+  it("已勾选任务项首段清空但仍有嵌套子列表，段首 Enter：新建空左项未勾选，承载子列表的右项保持已完成", async () => {
+    const { view, serialize } = await createEditor("- [x] parent\n  - [x] child\n");
+    const para = paragraphPos(view, "parent");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "parent".length));
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, para + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(3);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([false, true, true]);
+    // 左半（新建空项）：空且未勾选
+    expect(items[0].node.textContent).toBe("");
+    expect(items[0].node.attrs.checked).toBe(false);
+    // 右半（保留原内容）：空首段 + 嵌套子列表，勾选态保持已完成
+    expect(items[1].node.childCount).toBe(2);
+    expect(items[1].node.lastChild?.type.name).toBe("bullet_list");
+    expect(items[1].node.attrs.checked).toBe(true);
+    expect(items[2].node.textContent).toBe("child");
+    expect(items[2].node.attrs.checked).toBe(true);
+
+    const lis = taskItems(view);
+    expect(lis).toHaveLength(3);
+    expect(lis.map((li) => checkboxOf(li).getAttribute("aria-checked"))).toEqual([
+      "false",
+      "true",
+      "true",
+    ]);
+    // 右项仍带嵌套子列表
+    expect(lis[1].querySelector("li.task-item")).not.toBeNull();
+    expect(lis[0].querySelector("li.task-item")).toBeNull();
+
+    const md = serialize(view.state.doc);
+    expect(md).toMatch(/^\* \[ \]/m);
+    expect(md).toMatch(/^\* \[x\]/m);
+    expect(md).toContain("[x] child");
+  });
+
+  it("有序已勾选任务项首段清空但仍有嵌套子列表，段首 Enter：左新项未勾选，右项保持已完成且序号连续", async () => {
+    const { view, serialize } = await createEditor("1. [x] parent\n   1. [x] child\n");
+    const para = paragraphPos(view, "parent");
+    view.dispatch(view.state.tr.delete(para + 1, para + 1 + "parent".length));
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, para + 1)),
+    );
+
+    pressEnter(view);
+
+    const items = listItems(view);
+    expect(items).toHaveLength(3);
+    expect(items.map((it) => it.node.attrs.checked)).toEqual([false, true, true]);
+    expect(items.map((it) => it.node.textContent)).toEqual(["", "child", "child"]);
+    expect(items.map((it) => it.node.attrs.label)).toEqual(["1.", "2.", "1."]);
+    expect(items.map((it) => it.node.attrs.listType)).toEqual([
+      "ordered",
+      "ordered",
+      "ordered",
+    ]);
+    const lis = taskItems(view);
+    expect(lis.map((li) => li.getAttribute("data-label"))).toEqual(["1.", "2.", "1."]);
+    expect(lis.map((li) => checkboxOf(li).getAttribute("aria-checked"))).toEqual([
+      "false",
+      "true",
+      "true",
+    ]);
+    const md = serialize(view.state.doc);
+    expect(md).toMatch(/^1\. \[ \]/m);
+    expect(md).toMatch(/^2\. \[x\]/m);
+    expect(md).toContain("[x] child");
+  });
+
   it("空嵌套任务项（非末项，后续普通项）按 Enter：不把后续普通项变成任务项", async () => {
     const { view } = await createEditor("- [ ] 父任务\n  - [ ] 子任务\n  - 普通项\n");
     const para = paragraphPos(view, "子任务");

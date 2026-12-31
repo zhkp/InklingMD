@@ -15,6 +15,7 @@
 // mock 侧写盘落在 MOCK_FILE_CONTENT（fs.ts 浏览器分支），通过 Vite dev
 // 模块导入读取同一实例（同 eol-crlf-preserve.spec.ts 的注入口径）。
 
+import { readFileSync } from "node:fs";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { MOD, openFile, openMockWorkspace } from "./helpers";
 
@@ -873,6 +874,105 @@ test.describe("混合列表布局（#496 评审 3/4）", () => {
     await button.hover();
     await expect.poll(() => box.evaluate((el) => getComputedStyle(el).borderColor)).toBe(neutralBorder);
     await expect(box).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  });
+
+  test("T16 导出静态复选框：已完成父任务下的未完成嵌套子任务不被祖先 data-checked 规则染成已选态", async ({
+    page,
+  }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "todo.md");
+    await reopenTodoWith(page, "- [x] 已完成父任务\n  - [ ] 未完成子任务\n");
+
+    await page.locator('.topbar-btn[title="导出"]').click();
+    await expect(page.locator(".export-dropdown")).toBeVisible({ timeout: 5_000 });
+    const downloadPromise = page.waitForEvent("download", { timeout: 30_000 });
+    await page.locator(".export-item", { hasText: "导出 HTML" }).click();
+    const download = await downloadPromise;
+    const filePath = await download.path();
+    expect(filePath).toBeTruthy();
+    const html = readFileSync(filePath!, "utf8");
+
+    // 导出 HTML 自带应用 CSS：打开独立页面测真实计算样式（与 HTML/PDF/PNG 同一样式口径）
+    const exported = await page.context().newPage();
+    try {
+      await exported.setContent(html, { waitUntil: "load" });
+      const probe = await exported.evaluate(() => {
+        const el = document.createElement("span");
+        el.style.color = "var(--accent)";
+        document.body.appendChild(el);
+        const accent = getComputedStyle(el).color;
+        el.remove();
+        const rows = Array.from(
+          document.querySelectorAll<HTMLElement>(".editor-scroll .milkdown li.task-item"),
+        ).map((li) => {
+          const own = li.querySelector<SVGElement>(
+            ":scope > .task-item-row > .task-checkbox-static",
+          )!;
+          const outline = own.querySelector<SVGElement>(".task-checkbox-outline")!;
+          const tick = own.querySelector<SVGElement>(".task-checkbox-tick");
+          const cs = getComputedStyle(outline);
+          return {
+            checked: li.getAttribute("data-checked"),
+            nestedTask: li.querySelector("li.task-item") !== null,
+            fill: cs.fill,
+            stroke: cs.stroke,
+            hasTick: tick !== null,
+            tickStroke: tick ? getComputedStyle(tick).stroke : null,
+          };
+        });
+        return { accent, rows };
+      });
+
+      expect(probe.rows).toHaveLength(2);
+      const [parent, child] = probe.rows;
+      // 父项已完成：静态标记为已选填充 + 勾
+      expect(parent.checked).toBe("true");
+      expect(parent.nestedTask).toBe(true);
+      expect(parent.fill).toBe(probe.accent);
+      expect(parent.stroke).toBe(probe.accent);
+      expect(parent.hasTick).toBe(true);
+      expect(parent.tickStroke).not.toBeNull();
+      // 子项未完成：空框不得被祖先 data-checked 选择器染成已选填充/描边
+      expect(child.checked).toBe("false");
+      expect(child.fill).toBe("none");
+      expect(child.stroke).not.toBe(probe.accent);
+      expect(child.hasTick).toBe(false);
+      expect(child.tickStroke).toBeNull();
+    } finally {
+      await exported.close();
+    }
+  });
+
+  test("T17 prefers-reduced-motion: reduce 下按住复选框不缩放（transform: none）", async ({
+    page,
+  }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "todo.md");
+    const first = taskItems(page).first();
+    const button = checkboxIn(first);
+    const box = boxIn(first);
+
+    // 常态：按住时确有按压缩放 0.92（证明鼠标处于 :active，下面的 reduce 断言不是空转）
+    const press = async () => {
+      const b = await button.boundingBox();
+      expect(b, "复选框应可见可点").not.toBeNull();
+      await page.mouse.move(b!.x + b!.width / 2, b!.y + b!.height / 2);
+      await page.mouse.down();
+    };
+    await press();
+    await expect
+      .poll(() => box.evaluate((el) => getComputedStyle(el).transform))
+      .toContain("0.92");
+    await page.mouse.up();
+
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await press();
+    // reduce 下按压缩放关闭：transform 计算值必须为 none（旧规则因特异性低被常态规则压过）
+    await expect
+      .poll(() => box.evaluate((el) => getComputedStyle(el).transform))
+      .toBe("none");
+    await page.mouse.up();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
   });
 });
 

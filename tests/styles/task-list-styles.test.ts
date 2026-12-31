@@ -249,16 +249,19 @@ describe("任务列表视觉契约（#496）", () => {
     expect(decl(`${STATIC_BOX}`, "pointer-events")).toBe("none");
     expect(decl(`${STATIC_BOX} svg`, "width")).toBe("18px");
     expect(decl(`${STATIC_BOX} .task-checkbox-outline`, "stroke")).toBe("var(--text-faint)");
-    const checked = '.editor-scroll .milkdown li.task-item[data-checked="true"]';
-    expect(decl(`${checked} .task-checkbox-static .task-checkbox-outline`, "fill")).toBe(
-      "var(--accent)",
+    const checked =
+      '.editor-scroll .milkdown li.task-item[data-checked="true"] > .task-item-row > .task-checkbox-static';
+    expect(decl(`${checked} .task-checkbox-outline`, "fill")).toBe("var(--accent)");
+    expect(decl(`${checked} .task-checkbox-outline`, "stroke")).toBe("var(--accent)");
+    expect(decl(`${checked} .task-checkbox-tick`, "stroke")).toBe("var(--accent-fg)");
+    // 防后代泄漏：已完成父任务的 data-checked 规则必须锁定到本项自己的静态标记，
+    // 否则会命中嵌套的未完成子任务，把子项空框误染成已选态
+    const leaky = selectorPartsMatching(
+      (p) =>
+        /li\.task-item\[data-checked="true"\].*\.task-checkbox-static/.test(p) &&
+        !p.includes("> .task-item-row > .task-checkbox-static"),
     );
-    expect(decl(`${checked} .task-checkbox-static .task-checkbox-outline`, "stroke")).toBe(
-      "var(--accent)",
-    );
-    expect(decl(`${checked} .task-checkbox-static .task-checkbox-tick`, "stroke")).toBe(
-      "var(--accent-fg)",
-    );
+    expect(leaky).toEqual([]);
   });
 
   it("prefers-reduced-motion: reduce 关闭所有过渡与按压缩放", () => {
@@ -282,8 +285,22 @@ describe("任务列表视觉契约（#496）", () => {
       (r) => r.selector.includes(BOX) && r.selector.includes(".task-checkbox-box svg"),
     );
     expect(boxRule?.decls.transition).toBe("none");
-    const activeRule = inner.find((r) => r.selector.includes(":active"));
-    expect(activeRule?.decls.transform).toBe("none");
+    // reduce 的 active 规则必须与常态按压缩放规则同特异性（同构选择器：含 :not(:disabled)），
+    // 否则会被更高特异性的常态规则压过（层叠中常态规则胜出 → reduce 下仍缩放）
+    const normalActive = selectorPartsMatching(
+      (p) =>
+        p.includes("button.task-checkbox") &&
+        p.includes(":active") &&
+        p.includes(".task-checkbox-box") &&
+        !p.includes(".task-checkbox-box svg"),
+      { skipMedia: true },
+    );
+    const scaled = normalActive.find((r) => r.decls.transform === "scale(0.92)");
+    expect(scaled, "常态按压缩放规则应存在（scale(0.92)）").toBeDefined();
+    const activeRule = inner.find(
+      (r) => r.selector === scaled!.part && r.decls.transform === "none",
+    );
+    expect(activeRule?.decls.transform, "reduce 的 active 规则须与常态同构并在其后").toBe("none");
   });
 });
 
