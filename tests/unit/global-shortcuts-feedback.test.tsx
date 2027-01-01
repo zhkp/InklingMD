@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import { useGlobalShortcuts, type GlobalShortcutHandlers } from "../../src/lib/useGlobalShortcuts";
 import { useExportFeedback } from "../../src/store/exportFeedback";
+import { useConflict } from "../../src/store/conflict";
 import { useUI } from "../../src/store/ui";
 
 function makeHandlers(overrides: Partial<GlobalShortcutHandlers> = {}): GlobalShortcutHandlers {
@@ -22,6 +23,7 @@ function makeHandlers(overrides: Partial<GlobalShortcutHandlers> = {}): GlobalSh
     openLinkDialog: vi.fn(),
     isModalOpen: () => false,
     isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
+    isBlockingModalOpen: () => useConflict.getState().conflict !== null,
     getEditor: () => undefined,
     ...overrides,
   };
@@ -40,12 +42,14 @@ function press(key: string, init: KeyboardEventInit = {}) {
 
 beforeEach(() => {
   useExportFeedback.getState().dismissPdf();
+  useConflict.getState().dismiss();
   useUI.setState({ zenMode: false });
 });
 
 afterEach(() => {
   cleanup();
   useExportFeedback.getState().dismissPdf();
+  useConflict.getState().dismiss();
   useUI.setState({ zenMode: false });
 });
 
@@ -105,5 +109,34 @@ describe("#495 PDF 反馈弹窗期间的全局快捷键让位", () => {
 
     press("Escape");
     expect(useUI.getState().zenMode).toBe(true);
+  });
+});
+
+describe("#500 冲突确认（阻断模态）期间的全局快捷键让位", () => {
+  it("冲突弹窗打开：mod+N / F11 / mod+R / mod+P 全部让位并阻止默认行为", () => {
+    const handlers = makeHandlers();
+    renderHook(() => useGlobalShortcuts(handlers));
+    useConflict.getState().openConflict({
+      filePath: "/docs/a.md",
+      localContent: "本地",
+      diskContent: "磁盘",
+      detectedAt: 1,
+    });
+
+    const n = press("n", { ctrlKey: true });
+    expect(n.defaultPrevented).toBe(true);
+    expect(handlers.onNewTab).not.toHaveBeenCalled();
+
+    const f11 = press("F11");
+    expect(f11.defaultPrevented).toBe(true);
+    expect(useUI.getState().zenMode).toBe(false);
+
+    const r = press("r", { ctrlKey: true });
+    expect(r.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+
+    const p = press("p", { ctrlKey: true });
+    expect(p.defaultPrevented).toBe(true);
+    expect(handlers.openQuickOpen).not.toHaveBeenCalled();
   });
 });

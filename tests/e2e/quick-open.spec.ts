@@ -1,6 +1,6 @@
 // E2E：Quick Open（Ctrl/Cmd+P，#228）
 //
-// 覆盖：打开并聚焦、实时过滤、键盘选中后打开、Esc 关闭、空态、双向模态互斥、单文件模式。
+// 覆盖：打开并聚焦、实时过滤、键盘选中后打开、Esc 关闭、空态、双向模态互斥、侧栏可见入口（#500）、单文件模式。
 
 import { test, expect } from "@playwright/test";
 import { openMockWorkspace, openFile, MOD } from "./helpers";
@@ -75,6 +75,16 @@ test.describe("Quick Open", () => {
     await expect(page.locator(".gs-modal")).toHaveCount(0);
     await expect(page.locator(".qo-modal")).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(1);
+  });
+
+  // #500：无需键盘即可发现并打开快速打开（侧栏可见入口 + 快捷键键帽）
+  test("Q6b 点击侧栏快速打开入口打开面板并显示快捷键提示", async ({ page }) => {
+    const quickBtn = page.locator(".sidebar").getByRole("button", { name: "快速打开文件" });
+    await expect(quickBtn).toBeVisible();
+    await expect(quickBtn.locator(".sidebar-kbd")).toHaveText(/^(Ctrl|⌘)\+P$/);
+    await quickBtn.click();
+    await expect(page.locator(".qo-modal")).toBeVisible({ timeout: 5_000 });
+    await expect(page.locator(".qo-input")).toBeFocused();
   });
 });
 

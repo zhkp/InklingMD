@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { flushMarkdownPublishersForPath } from "../components/Editor/markdown-publisher";
 import { useWorkspace } from "../store/workspace";
 import { useExportFeedback } from "../store/exportFeedback";
+import { useConflict } from "../store/conflict";
 import { getPathRev } from "../store/workspace/shared";
 
 const BASE_AUTOSAVE_DEBOUNCE_MS = 2000;
@@ -59,6 +60,9 @@ export function useAutoSave() {
         // #495 复审：PDF 导出反馈弹窗忙碌期间是模态态，手动保存让位（避免在
         // 整理/打印途中改动文件并诱发冲突弹窗叠在遮罩之下）
         if (useExportFeedback.getState().pdf.phase !== "idle") return;
+        // #500 复审：文件冲突确认弹窗打开期间手动保存同样让位（避免在遮罩后
+        // 继续覆盖/再弹冲突确认）
+        if (useConflict.getState().conflict !== null) return;
         const activePath = useWorkspace.getState().activeTabPath;
         if (!activePath) return;
         // 先 flush 防抖窗口内的序列化，再保存，否则可能保存旧内容。

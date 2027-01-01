@@ -3,6 +3,7 @@ import { act, renderHook } from "@testing-library/react";
 import { useAutoSave } from "../../src/lib/useAutoSave";
 import { useWorkspace } from "../../src/store/workspace";
 import { useExportFeedback } from "../../src/store/exportFeedback";
+import { useConflict } from "../../src/store/conflict";
 import { pathRevs } from "../../src/store/workspace/shared";
 
 vi.mock("../../src/components/Editor/markdown-publisher", () => ({
@@ -115,6 +116,32 @@ describe("useAutoSave hook（#364 按 path 独立防抖）", () => {
       expect(saveTabMock, "导出反馈模态打开时不得后台保存当前文档").not.toHaveBeenCalled();
     } finally {
       useExportFeedback.getState().dismissPdf();
+    }
+  });
+
+  it("冲突确认弹窗打开时 Ctrl+S 让位：阻止默认但不触发保存（#500 复审）", async () => {
+    const saveTabMock = vi.fn().mockResolvedValue(undefined);
+    useWorkspace.setState({ saveTab: saveTabMock as never });
+    renderHook(() => useAutoSave());
+
+    useConflict.getState().openConflict({
+      filePath: "/path/to/test.md",
+      localContent: "本地",
+      diskContent: "磁盘",
+      detectedAt: 1,
+    });
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "s",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented, "阻止浏览器原生保存").toBe(true);
+      expect(saveTabMock, "冲突确认打开时不得后台保存当前文档").not.toHaveBeenCalled();
+    } finally {
+      useConflict.getState().dismiss();
     }
   });
 

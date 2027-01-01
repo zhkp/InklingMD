@@ -21,6 +21,7 @@ import { TitleBar } from "./components/TitleBar/TitleBar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
 import { useExportFeedback } from "./store/exportFeedback";
+import { useConflict } from "./store/conflict";
 import { computePanelLayout } from "./lib/panel-widths";
 import { useViewportWidth } from "./hooks/useViewportWidth";
 import { initPrivacyMode, useSettings } from "./store/settings";
@@ -112,9 +113,38 @@ function App() {
   // 收敛为单值后，由 resolveModalAction 统一决定 打开 / 关闭 / 忽略（#228）。
   // 注意：编辑器内的查找面板（searchOpen）不是遮挡式模态，不进这个体系。
   const [activeModal, setActiveModal] = useState<ModalId | null>(null);
+  // 供跳转命中后的 200ms 定位定时器判断「期间是否打开了其他模态」（#500 复审）
+  const activeModalRef = useRef<ModalId | null>(null);
+  activeModalRef.current = activeModal;
 
-  /** 用户发起的模态请求：经互斥规则归并，不叠加 */
+  // 数据安全级阻断模态（冲突确认 / PDF 导出反馈）出现时，关闭其下层的普通模态，
+  // 避免普通模态（尤其带 inert/焦点的搜索面板）遮挡或冻结顶层阻断模态（#500 复审）。
+  // 用 store.subscribe 而不是顶层 hook：避免导出阶段变化触发 App 整树重渲染
+  // （桌面导出测试会在运行时模拟 isTauri，TitleBar 依赖窗口 IPC 桩，不应被无关重渲染惊动）。
+  useEffect(() => {
+    const closeBlockedModal = () => {
+      const blocked =
+        useConflict.getState().conflict !== null ||
+        useExportFeedback.getState().pdf.phase !== "idle";
+      if (!blocked) return;
+      setActiveModal((current) => (current === null ? current : null));
+    };
+    const unsubConflict = useConflict.subscribe(closeBlockedModal);
+    const unsubExport = useExportFeedback.subscribe(closeBlockedModal);
+    return () => {
+      unsubConflict();
+      unsubExport();
+    };
+  }, []);
+
+  /** 用户发起的模态请求：经互斥规则归并，不叠加；阻断模态存在时让位 */
   const requestModal = useCallback((id: ModalId) => {
+    if (
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle"
+    ) {
+      return;
+    }
     setActiveModal((current) => {
       const action = resolveModalAction(current, id);
       if (action === "open") return id;
@@ -220,12 +250,16 @@ function App() {
     openSettings: () => requestModal("settings"),
     openLinkDialog: () => requestModal("linkDialog"),
     // Esc 层级语义：模态打开时先关模态，不退出禅模式（#228 TomGoh 复审建议）
-    // PDF 导出反馈弹窗也是遮罩式模态（#495）：导出忙碌期间必须挡住全局快捷键，
-    // 避免在整理文档/等待打印时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
+    // PDF 导出反馈弹窗/冲突确认也是遮罩式阻断模态（#495/#500）：打开期间让全局快捷键让位，
+    // 避免在整理文档/等待打印/确认冲突时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
     isModalOpen: () =>
       activeModal !== null ||
+      useConflict.getState().conflict !== null ||
       useExportFeedback.getState().pdf.phase !== "idle",
     isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
+    isBlockingModalOpen: () =>
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle",
     getEditor,
   });
 
@@ -259,6 +293,12 @@ function App() {
         <GlobalSearchPanel
           getEditor={getEditor}
           onClose={() => setActiveModal(null)}
+          onOpenQuickOpen={() => setActiveModal("quickOpen")}
+          isAnyModalOpen={() =>
+            activeModalRef.current !== null ||
+            useConflict.getState().conflict !== null ||
+            useExportFeedback.getState().pdf.phase !== "idle"
+          }
         />
       )}
       {activeModal === "quickOpen" && (
@@ -309,7 +349,13 @@ function App() {
     <main className="app-shell">
       <TitleBar />
       <div className="app-main" style={appMainStyle}>
-      {sidebarVisible && <Sidebar onNewDocument={handleNewDocument} />}
+      {sidebarVisible && (
+        <Sidebar
+          onNewDocument={handleNewDocument}
+          onOpenGlobalSearch={() => requestModal("globalSearch")}
+          onOpenQuickOpen={() => requestModal("quickOpen")}
+        />
+      )}
       {sidebarVisible && (
         <PanelResizer
           side="sidebar"

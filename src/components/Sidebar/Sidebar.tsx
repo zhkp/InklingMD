@@ -8,15 +8,21 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "../../store/workspace";
+import {
+  useShortcuts,
+  formatBinding,
+  formatAriaKeyShortcuts,
+} from "../../store/shortcuts";
 import { openStandaloneFileEntry, openWorkspaceEntry } from "../../lib/openEntries";
-import { formatBinding } from "../../store/shortcuts";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import {
   IconFilePlus,
+  IconFileSearch,
   IconFileText,
   IconFolder,
   IconFolderPlus,
   IconPlus,
+  IconSearch,
 } from "../icons";
 import { RecentFiles } from "./RecentFiles";
 import { Bookmarks } from "./Bookmarks";
@@ -29,9 +35,17 @@ import "./Sidebar.css";
 interface SidebarProps {
   /** 新建未命名草稿（由 App 注入：与 Ctrl/Cmd+N 共用建草稿 + 聚焦编辑区的逻辑，#498） */
   onNewDocument: () => void;
+  /** 打开全局搜索面板（App 注入；独立渲染/单测可省略） */
+  onOpenGlobalSearch?: () => void;
+  /** 打开快速打开面板（App 注入） */
+  onOpenQuickOpen?: () => void;
 }
 
-export function Sidebar({ onNewDocument }: SidebarProps) {
+export function Sidebar({
+  onNewDocument,
+  onOpenGlobalSearch,
+  onOpenQuickOpen,
+}: SidebarProps) {
   const rootPath = useWorkspace((s) => s.rootPath);
   const tree = useWorkspace((s) => s.tree);
   const workspaceLoading = useWorkspace((s) => s.workspaceLoading);
@@ -45,6 +59,9 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
   const newButtonRef = useRef<HTMLButtonElement | null>(null);
   // 新建文件/文件夹依赖已打开的文件夹工作区（单文件模式没有文件树可落）
   const canCreateInWorkspace = !!tree && !workspaceLoading;
+  const quickOpenBinding = useShortcuts((s) => s.getBinding("quickOpen"));
+  const quickOpenKeys = formatBinding(quickOpenBinding);
+  const searchKeys = formatBinding("mod+shift+f");
 
   // #188：打开聚焦首项 + 方向键导航
   useMenuA11y({ ref: newMenuRef, enabled: newMenuOpen, focusFirstOnOpen: true });
@@ -112,6 +129,17 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
             <IconPlus size={16} />
           </button>
           <button
+            type="button"
+            className="sidebar-btn-icon"
+            onClick={() => onOpenGlobalSearch?.()}
+            title={`全局搜索 (${searchKeys})`}
+            aria-label="全局搜索"
+            aria-keyshortcuts={formatAriaKeyShortcuts("mod+shift+f")}
+          >
+            <IconSearch size={16} />
+          </button>
+          <button
+            type="button"
             className="sidebar-btn-icon"
             onClick={() => void openWorkspaceEntry()}
             title="打开文件夹"
@@ -120,6 +148,7 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
             <IconFolder size={16} />
           </button>
           <button
+            type="button"
             className="sidebar-btn-icon"
             onClick={() => void openStandaloneFileEntry()}
             title="打开 Markdown 文件"
@@ -181,6 +210,18 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
           </div>
         </>
       )}
+      <button
+        type="button"
+        className="sidebar-quick-open"
+        onClick={() => onOpenQuickOpen?.()}
+        title={`快速打开文件 (${quickOpenKeys})`}
+        aria-label="快速打开文件"
+        aria-keyshortcuts={formatAriaKeyShortcuts(quickOpenBinding)}
+      >
+        <IconFileSearch size={14} />
+        <span className="sidebar-quick-open-label">快速打开文件…</span>
+        <kbd className="sidebar-kbd">{quickOpenKeys}</kbd>
+      </button>
       <div className="sidebar-tree">
         <DeletedSnapshots />
         {workspaceLoading && <div className="sidebar-empty">加载中…</div>}

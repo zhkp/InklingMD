@@ -44,6 +44,11 @@ export interface GlobalShortcutHandlers {
    * 与走 requestModal 归并的六模态（同键重按关闭）区分开。
    */
   isExportFeedbackOpen?: () => boolean;
+  /**
+   * 其他阻断式模态是否打开（#500 复审：文件冲突确认等独立于 activeModal 的顶层模态）：
+   * 打开期间与导出反馈一样让全部全局快捷键（背景不可交互）。
+   */
+  isBlockingModalOpen?: () => boolean;
   /** 主编辑器实例获取函数 */
   getEditor: () => Editor | undefined;
 }
@@ -56,11 +61,14 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
     const handler = (e: KeyboardEvent) => {
       const { toggleZenMode, setZenMode, toggleSidebar, toggleOutline } =
         useUI.getState();
-      // PDF 反馈弹窗打开时全局快捷键一律让位（#495 复审）：背景已 inert，快捷键若
-      // 照常生效会绕过遮罩在后台新建/切换文档或叠加面板；Esc 由弹窗自身处理。
-      // 仍要拦住应用拥有的绑定，避免 mod+P 打印 / mod+F 页内查找 / mod+R 刷新等
-      // 浏览器原生行为穿透；pastePlainText 由编辑器插件处理，不在此拦截。
-      if (handlersRef.current.isExportFeedbackOpen?.()) {
+      // PDF 反馈弹窗 / 文件冲突确认等阻断模态打开时全局快捷键一律让位（#495/#500）：
+      // 背景已 inert，快捷键若照常生效会绕过遮罩在后台新建/切换文档或叠加面板；
+      // Esc 由弹窗自身处理。仍要拦住应用拥有的绑定，避免 mod+P 打印 / mod+F 页内查找 /
+      // mod+R 刷新等浏览器原生行为穿透；pastePlainText 由编辑器插件处理，不在此拦截。
+      if (
+        handlersRef.current.isExportFeedbackOpen?.() ||
+        handlersRef.current.isBlockingModalOpen?.()
+      ) {
         const store = useShortcuts.getState();
         const ownedByApp =
           SHORTCUT_DEFS.some(
