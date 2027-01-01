@@ -43,6 +43,33 @@ test.describe("#498 新建文档入口", () => {
     await expect(editor).toContainText("欢迎页新建文档", { timeout: 5_000 });
   });
 
+  test("空白未命名草稿：点击「未保存草稿 · Ctrl+S 另存为」立即保存，不再无反应（Codex P2）", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.locator(".empty-state").getByRole("button", { name: "新建文档", exact: true }).click();
+    await expect(page.locator(".ProseMirror")).toBeVisible({ timeout: 10_000 });
+
+    // 未输入任何内容（dirty=false）时，保存提示必须是可用的出口
+    const draftIndicator = page.locator(".save-indicator.save-draft");
+    await expect(draftIndicator).toBeVisible();
+    await draftIndicator.click();
+    await expect(page.locator(".save-indicator")).toContainText("已保存", { timeout: 5_000 });
+    await expect(page.locator(".save-indicator.save-draft")).toHaveCount(0);
+  });
+
+  test("空白未命名草稿：Ctrl/Cmd+S 同样能触发另存为（Codex P2）", async ({ page }) => {
+    await page.goto("/");
+    await page.locator(".empty-state").getByRole("button", { name: "新建文档", exact: true }).click();
+    const editor = page.locator(".ProseMirror");
+    await expect(editor).toBeVisible({ timeout: 10_000 });
+    await expect(editor).toBeFocused({ timeout: 5_000 });
+
+    await page.keyboard.press(`${MOD}+s`);
+    await expect(page.locator(".save-indicator")).toContainText("已保存", { timeout: 5_000 });
+    await expect(page.locator(".save-indicator.save-draft")).toHaveCount(0);
+  });
+
   test("无工作区：侧栏「+」菜单中新建文件/文件夹禁用并提示，新建文档可用", async ({ page }) => {
     await page.goto("/");
     const menu = await openSidebarNewMenu(page);

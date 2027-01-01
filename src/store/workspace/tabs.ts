@@ -1262,7 +1262,11 @@ export const createTabsSlice: StateCreator<WorkspaceState, [], [], TabsSlice> = 
       // 文件已不在原处时，干净 tab 的交互保存也要放行：用户可借此重新创建
       // 或另存为被误删的文件（Codex 复审：否则状态栏「文件已删除」入口点了没反应）
       const recoveringDeleted = interactive && !!tab.deletedOnDisk;
-      if ((!dirty && !recoveringDeleted) || tab.saving) return;
+      // #498（Codex 评审）：空白未命名草稿从未编辑过，dirty 恒为 false；用户显式点击
+      // 「未保存草稿 · Ctrl+S 另存为」或按 Ctrl+S 时仍必须弹出另存为并落盘。
+      // 仅放宽「交互式未命名草稿」这一条路径：普通干净文件与非交互保存保持原守卫。
+      const interactiveUntitledDraft = interactive && !!tab.isUntitled;
+      if ((!dirty && !recoveringDeleted && !interactiveUntitledDraft) || tab.saving) return;
       // issue #363：文件已不在原处时自动保存暂停，等用户处理（Ctrl+S / 状态栏入口）
       // 或文件恢复后由监听器解除标记
       if (!interactive && tab.deletedOnDisk) return;
