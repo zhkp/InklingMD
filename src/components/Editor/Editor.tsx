@@ -35,7 +35,13 @@ import {
   flushMarkdownPublisherFor,
   markdownPublisherPlugin,
 } from "./markdown-publisher";
-import { normalizeListPlaceholders } from "./markdown-serialize";
+import {
+  bulletListMarkerSchema,
+  configureMarkdownFidelity,
+  listItemSpreadSchema,
+  normalizeListPlaceholders,
+  remarkBulletMarkerPlugin,
+} from "./markdown-serialize";
 import { formulaNumberingPlugin, formulaNumberingKey } from "./formula-numbering";
 import { editorModesPlugin } from "./editor-modes";
 import { blockDragPlugin } from "./block-drag";
@@ -256,6 +262,9 @@ function EditorInner({
         return Editor.make()
           .config((ctx) => {
             ctx.set(rootCtx, container);
+            // 序列化保真（#497）：`[TOC]` / callout 标记不转义、无序列表沿用原文
+            // bullet 标记并保持原始紧凑/松散语义
+            configureMarkdownFidelity(ctx);
             // 若首个打开的文件处于源码模式，先以空文档轻量化初始化 WYSIWYG
             ctx.set(defaultValueCtx, sourceModeRef.current ? "" : valueRef.current);
             // #297：标题 DOM id 与应用 slugify 统一口径。上游默认生成器只替换空白、
@@ -343,6 +352,10 @@ function EditorInner({
           .use(gfm)
           // 任务列表：为 checked 为布尔的 list_item 渲染真实复选框并绑定切换（#496）
           .use(taskListItemView)
+          // 列表保真（#497）：保留原文 bullet 标记、spread 还原为 mdast 认的布尔值
+          .use(remarkBulletMarkerPlugin)
+          .use(bulletListMarkerSchema)
+          .use(listItemSpreadSchema)
           // 列宽拖拽调整（gfm 默认未启用，需单独引入）
           .use(columnResizingPlugin)
           // 代码块：CodeMirror 高亮 + 行号 + 语言切换

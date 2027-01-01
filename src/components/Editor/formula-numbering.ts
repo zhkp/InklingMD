@@ -89,7 +89,10 @@ export const formulaNumberingPlugin = () =>
       // 若也跳过发布，publisher 会把整批当成只改 attr，用户编辑永远不发布（#431 评审）。
       const userEditInBatch = trs.some(
         (batchTr) =>
-          batchTr.docChanged && !batchTr.getMeta(hydrationMetaKey)?.hydrating,
+          batchTr.docChanged &&
+          !batchTr.getMeta(hydrationMetaKey)?.hydrating &&
+          // 带跳过发布标记的整文档替换（源码模式退出同步，#497）不是用户编辑
+          batchTr.getMeta(SKIP_MARKDOWN_PUBLISH_META) !== true,
       );
       tr.setMeta("addToHistory", false);
       if (!userEditInBatch) tr.setMeta(SKIP_MARKDOWN_PUBLISH_META, true);

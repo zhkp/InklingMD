@@ -5,7 +5,7 @@ import { useSettings } from "../../src/store/settings";
 import { EditorState, Transaction } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
 import { startDocHydration } from "../../src/components/Editor/tab-editor-cache";
-import { markdownPublisherPlugin } from "../../src/components/Editor/markdown-publisher";
+import { markdownPublisherPlugin, SKIP_MARKDOWN_PUBLISH_META } from "../../src/components/Editor/markdown-publisher";
 import { history, redo, undo } from "@milkdown/kit/prose/history";
 
 describe("Formula Numbering Plugin", () => {
@@ -315,7 +315,15 @@ describe("编号事务与 Markdown 发布（#431 评审）", () => {
     const root = document.createElement("div");
     document.body.append(root);
     const view = new EditorView(root, { state });
-    return { view, onChange, serialize, getLastSynced: () => lastSynced };
+    return {
+      view,
+      onChange,
+      serialize,
+      getLastSynced: () => lastSynced,
+      setLastSynced: (md: string) => {
+        lastSynced = md;
+      },
+    };
   }
 
   function numbersOf(view: EditorView): Array<number | null> {
@@ -398,6 +406,33 @@ describe("编号事务与 Markdown 发布（#431 评审）", () => {
     vi.advanceTimersByTime(400);
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith("x0,x1");
+    view.destroy();
+    vi.useRealTimers();
+  });
+
+  it("源码模式退出式整文档替换（skip meta）：公式编号追加事务不触发发布（#497）", () => {
+    vi.useFakeTimers();
+    useSettings.setState({ formulaAutoNumber: true });
+    const { view, onChange, serialize, setLastSynced } = mount();
+    serialize.mockClear();
+    // 退出源码模式后发布基线是源码原文（可能与规范化序列化结果不同）
+    setLastSynced("x0\n");
+
+    // 解析器新建的 math_display number 为 null；整文档替换挂 skip 标记
+    const replacement = schema.nodes.doc.create(
+      null,
+      schema.nodes.math_display.create({ value: "x0", number: null }),
+    );
+    view.dispatch(
+      view.state.tr
+        .replaceWith(0, view.state.doc.content.size, replacement.content)
+        .setMeta(SKIP_MARKDOWN_PUBLISH_META, true),
+    );
+    // 编号仍正常补写，但不能被当成用户编辑触发发布
+    expect(numbersOf(view)).toEqual([1]);
+    vi.advanceTimersByTime(400);
+    expect(serialize).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
     view.destroy();
     vi.useRealTimers();
   });

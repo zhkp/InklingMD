@@ -61,6 +61,22 @@ export function cancelPendingMarkdownPublish(view: EditorView): void {
   tabCancelTimers.get(view)?.();
 }
 
+/**
+ * 判断事务是否属于「跳过 Markdown 发布」的批次（#497）：
+ * - 事务自身带跳过标记；
+ * - 或它是 appendTransaction 追加的事务，其根事务带跳过标记。
+ * 预设的 syncListOrder / keepTableAlign 与自定义公式编号都会在整文档替换后追加
+ * 事务，追加事务不继承根事务 meta，必须沿 `appendedTransaction` 回溯根事务。
+ */
+function isSkipPublishTr(tr: { getMeta: (key: string) => unknown }): boolean {
+  if (tr.getMeta(SKIP_MARKDOWN_PUBLISH_META) === true) return true;
+  const root = tr.getMeta("appendedTransaction") as
+    | { getMeta: (key: string) => unknown }
+    | null
+    | undefined;
+  return Boolean(root && isSkipPublishTr(root));
+}
+
 function isHeadingIdSyncTr(tr: { getMeta: (key: string) => unknown }): boolean {
   const rawMeta = (tr as unknown as { meta?: Record<string, unknown> }).meta;
   if (!rawMeta) return false;
@@ -81,7 +97,7 @@ export const markdownPublisherPlugin = (deps: MarkdownPublisherDeps) =>
         const skip = Boolean(
           tr.getMeta(hydrationMetaKey)?.hydrating ||
             isHeadingIdSyncTr(tr) ||
-            tr.getMeta(SKIP_MARKDOWN_PUBLISH_META) === true,
+            isSkipPublishTr(tr),
         );
         // 用户文档变更单独计数（#431 评审 P1）：一次 view 更新可能同时包含用户编辑
         // 事务与 heading-id 补写事务（appendTransaction 同批应用）。只跳过后者的

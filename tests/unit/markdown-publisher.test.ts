@@ -14,6 +14,7 @@ import {
   flushAllMarkdownPublishers,
   flushMarkdownPublisherFor,
   markdownPublisherPlugin,
+  SKIP_MARKDOWN_PUBLISH_META,
 } from "../../src/components/Editor/markdown-publisher";
 
 const schema = new Schema({
@@ -184,6 +185,30 @@ describe("markdownPublisherPlugin", () => {
 
     a.destroy();
     b.destroy();
+  });
+
+  it("带 SKIP_MARKDOWN_PUBLISH_META 的整文档替换不触发发布（#497 源码模式退出）", () => {
+    vi.useFakeTimers();
+    const { onChange, serialize, view } = setup({ initialSynced: "原文\n" });
+    // 反向对照：同样内容替换但不带 skip 标记，必须触发发布
+    const replacement = makeDoc("改名后的内容");
+    view.dispatch(
+      view.state.tr.replaceWith(0, view.state.doc.content.size, replacement.content),
+    );
+    vi.advanceTimersByTime(160);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    onChange.mockClear();
+    serialize.mockClear();
+    // 退出源码模式：整文档替换是解析结果，不是用户编辑 → 必须跳过发布
+    const nextReplacement = makeDoc("源码原文");
+    const tr = view.state.tr
+      .replaceWith(0, view.state.doc.content.size, nextReplacement.content)
+      .setMeta(SKIP_MARKDOWN_PUBLISH_META, true);
+    view.dispatch(tr);
+    vi.advanceTimersByTime(300);
+    expect(serialize).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("销毁时 flush 待定序列化", () => {

@@ -480,10 +480,10 @@ describe("#219 网页富文本 HTML → Markdown 结构", () => {
     const lists = (d: import("@milkdown/kit/prose/model").Node) =>
       countNodes(d, "bullet_list") + countNodes(d, "ordered_list");
     for (const [html, listCount, savedExpected] of [
-      ["<ul><li><ul><li>a</li></ul></li></ul>", 2, "* * a\n"],
-      ['<ul><li><ol start="3"><li>a</li></ol></li></ul>', 2, "* 3. a\n"],
+      ["<ul><li><ul><li>a</li></ul></li></ul>", 2, "- - a\n"],
+      ['<ul><li><ol start="3"><li>a</li></ol></li></ul>', 2, "- 3. a\n"],
       // 两个同型子列表：父列表 + 两个子列表 + 保持边界的 <!-- --> 分隔（#264）
-      ["<ul><li><ul><li>a</li></ul><ul><li>b</li></ul></li></ul>", 3, "* * a\n\n  <!-- -->\n\n  * b\n"],
+      ["<ul><li><ul><li>a</li></ul><ul><li>b</li></ul></li></ul>", 3, "- - a\n\n  <!-- -->\n\n  - b\n"],
     ] as const) {
       const h = await make();
       h.paste({ "text/html": html, "text/plain": "a" });
@@ -508,8 +508,8 @@ describe("#219 网页富文本 HTML → Markdown 结构", () => {
   // 所以这里用「夹杂空项」的列表复现：空项的段落会按 #272 的规则只留裸标记。
   it("空列表项（空 li）：保存后源码是裸标记，不出现字面 <br />（#272）", async () => {
     for (const [html, listCount, savedExpected] of [
-      ["<ul><li>a</li><li></li></ul>", 1, "* a\n\n*\n"],
-      ["<ul><li></li><li>a</li></ul>", 1, "*\n\n* a\n"],
+      ["<ul><li>a</li><li></li></ul>", 1, "- a\n-\n"],
+      ["<ul><li></li><li>a</li></ul>", 1, "-\n- a\n"],
       ["<ol><li>a</li><li></li></ol>", 1, "1. a\n2.\n"],
     ] as const) {
       const h = await make();

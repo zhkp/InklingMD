@@ -38,6 +38,11 @@ function parseCalloutType(raw: string): CalloutType | null {
   return null;
 }
 
+/** 仅接受合法 `[!WORD]` 标记，DOM 解析/复制粘贴时非法值回退空串 */
+function normalizeCalloutMarker(raw: string | null): string {
+  return typeof raw === "string" && /^\[!\w+\]$/.test(raw) ? raw : "";
+}
+
 /**
  * callout 块节点。
  * - group: block
@@ -51,12 +56,15 @@ export const calloutSchema = $nodeSchema("callout", () => ({
   isolating: true,
   attrs: {
     calloutType: { default: "note", validate: "string" },
+    /** 原文里的 `[!TYPE]` 标记（保留大小写/别名，如 `[!TIP]` / `[!Hint]`）（#497） */
+    marker: { default: "", validate: "string" },
   },
   parseDOM: [
     {
       tag: "div[data-callout]",
       getAttrs: (dom: HTMLElement) => ({
         calloutType: (dom.getAttribute("data-callout-type") ?? "note") as CalloutType,
+        marker: normalizeCalloutMarker(dom.getAttribute("data-callout-marker")),
       }),
     },
   ],
@@ -69,6 +77,9 @@ export const calloutSchema = $nodeSchema("callout", () => ({
         class: `callout-block ${meta.cls}`,
         "data-callout": "",
         "data-callout-type": t,
+        // 复制/粘贴走 DOMSerializer→DOMParser，marker 必须随 DOM 传递（#497）
+        "data-callout-marker":
+          typeof node.attrs.marker === "string" ? node.attrs.marker : "",
       },
       0,
     ];
@@ -77,7 +88,8 @@ export const calloutSchema = $nodeSchema("callout", () => ({
     match: (node) => node.type === "callout",
     runner: (state, node, type) => {
       const t = parseCalloutType((node.calloutType as string) ?? "note") ?? "note";
-      state.openNode(type, { calloutType: t });
+      const marker = typeof node.marker === "string" ? node.marker : "";
+      state.openNode(type, { calloutType: t, marker });
       state.next(node.children);
       state.closeNode();
     },
@@ -86,15 +98,36 @@ export const calloutSchema = $nodeSchema("callout", () => ({
     match: (node) => node.type.name === "callout",
     runner: (state, node) => {
       const t = (node.attrs.calloutType as CalloutType) ?? "note";
-      const upper = t.charAt(0).toUpperCase() + t.slice(1);
-      // 用 blockquote + 首行 [!TYPE] 语法序列化
-      state.openNode("blockquote", undefined, { calloutType: upper });
-      // 先插一个段落放 [!TYPE] 标记
-      state.openNode("paragraph");
-      state.addNode("text", undefined, `[!${upper}]`);
-      state.closeNode();
-      // 再把 callout 内的子节点原样写入
-      state.next(node.content);
+      // 优先使用解析时保留的原始标记（大小写/别名原样）；新建的 callout 用大写规范写法
+      const marker =
+        typeof node.attrs.marker === "string" && /^\[!\w+\]$/.test(node.attrs.marker)
+          ? node.attrs.marker
+          : `[!${t.toUpperCase()}]`;
+      // 序列化为 blockquote + 首行 `[!TYPE]`（Obsidian/GitHub 通用写法，不转义）。
+      // 首段非空时把标记合并进同一段落并用换行分隔，避免原实现把标记单独放一段后
+      // 多出 `>` 空引用行（#497）。
+      // 首段为空（空 callout）或首块不是段落时必须让 marker 独占一段，且**不能**
+      // 把 blockquote 设成 spread:false：那会把 callout 内列表/表格/引用/段落之间
+      // 的块间空行全部压掉，重解析会吞并后续块甚至丢列表（#497 复审）。
+      state.openNode("blockquote");
+      const first = node.firstChild;
+      if (first && first.type.name === "paragraph" && first.content.size > 0) {
+        state.openNode("paragraph");
+        state.addNode("text", undefined, `${marker}\n`, { raw: true });
+        state.next(first.content);
+        state.closeNode();
+        for (let i = 1; i < node.childCount; i++) state.next(node.child(i));
+      } else {
+        state.openNode("paragraph");
+        state.addNode("text", undefined, marker, { raw: true });
+        state.closeNode();
+        for (let i = 0; i < node.childCount; i++) {
+          const child = node.child(i);
+          // 空首段已被 marker 段吸收，不再输出空段落（否则产生多余 `>` 空行）
+          if (i === 0 && child.type.name === "paragraph") continue;
+          state.next(child);
+        }
+      }
       state.closeNode();
     },
   },
@@ -103,14 +136,13 @@ export const calloutSchema = $nodeSchema("callout", () => ({
 /**
  * remark 插件：识别 blockquote 首行的 [!TYPE] 标记，转为 callout 节点。
  * 支持两种写法：
- *   1. [!TYPE] 独占首段（序列化往返格式）：
+ *   1. [!TYPE] 独占首行（序列化往返格式）：
  *        > [!NOTE]
- *        >
  *        > 内容
  *   2. [!TYPE] 后紧跟内容（Obsidian 常见写法）：
- *        > [!NOTE]
- *        > 内容
- * 首段以 [!TYPE] 开头即识别；[!TYPE] 之后的文本作为 callout 内容保留。
+ *        > [!NOTE] 内容
+ * 只从首个文本节点读取标记，其余行内节点（加粗/链接等）原样保留为 callout
+ * 首段内容（#497：旧实现把所有子节点拼成纯文本，会丢失第一行的行内格式）。
  * 无法识别的类型或无 [!TYPE] 标记的 blockquote 保持原样。
  */
 function remarkCalloutTransformer() {
@@ -121,33 +153,67 @@ function remarkCalloutTransformer() {
       const c = child as { type?: string; children?: unknown[] };
       if (c.type !== "blockquote" || !Array.isArray(c.children)) return child;
       const first = c.children[0] as
-        | { type?: string; children?: { type?: string; value?: string }[] }
+        | {
+            type?: string;
+            children?: Array<{
+              type?: string;
+              value?: string;
+              [key: string]: unknown;
+            }>;
+          }
         | undefined;
       if (!first || first.type !== "paragraph" || !Array.isArray(first.children)) {
         return child;
       }
-      // 重建首段文本：text 取 value，softbreak/break 视作换行
-      const text = first.children
-        .map((cc) => {
-          if (cc?.type === "text") return cc.value ?? "";
-          if (cc?.type === "break" || cc?.type === "softbreak") return "\n";
-          return "";
-        })
-        .join("");
-      // 首段以 [!TYPE] 开头即匹配（兼容独占段与后跟内容两种写法）
-      const m = /^\[!(\w+)\]/.exec(text);
+      const firstText = first.children[0];
+      if (!firstText || firstText.type !== "text" || typeof firstText.value !== "string") {
+        return child;
+      }
+      // 首段以 [!TYPE] 开头即匹配（兼容独占行与后跟内容两种写法）
+      const m = /^\[!(\w+)\]/.exec(firstText.value);
       if (!m) return child;
       const t = parseCalloutType(m[1]);
       if (!t) return child;
-      // [!TYPE] 之后的剩余文本（去首尾空白）作为 callout 首段内容
-      const after = text.slice(m[0].length).trim();
+      // 标记之后同一行/下一行的剩余文本（去首尾空白）作为 callout 首段内容
+      const afterSameLine = firstText.value
+        .slice(m[0].length)
+        .replace(/^[ \t]+/, "")
+        .replace(/^\r?\n[ \t]*/, "");
+      const restInline = first.children.slice(1);
+      // 标记独占首行时，解析器会把紧跟的行分隔（break/softbreak）也塞进首段；
+      // 它不是内容，直接丢弃，否则 callout 内容开头会多出一个硬换行（#497）。
+      let inlineStart = 0;
+      if (!afterSameLine) {
+        while (inlineStart < restInline.length) {
+          const t = restInline[inlineStart]?.type;
+          if (t === "break" || t === "softbreak") inlineStart++;
+          else break;
+        }
+      }
+      const firstParagraphChildren: Array<Record<string, unknown>> = [];
+      if (afterSameLine) {
+        firstParagraphChildren.push({ type: "text", value: afterSameLine });
+      }
+      for (const cc of restInline.slice(inlineStart)) {
+        firstParagraphChildren.push(cc as Record<string, unknown>);
+      }
       const rest = c.children.slice(1);
-      if (after) {
-        rest.unshift({ type: "paragraph", children: [{ type: "text", value: after }] });
+      if (firstParagraphChildren.length > 0) {
+        while (
+          firstParagraphChildren[0]?.type === "text" &&
+          typeof firstParagraphChildren[0].value === "string" &&
+          (firstParagraphChildren[0].value as string).trim() === ""
+        ) {
+          firstParagraphChildren.shift();
+        }
+        if (firstParagraphChildren.length > 0) {
+          rest.unshift({ type: "paragraph", children: firstParagraphChildren });
+        }
       }
       return {
         type: "callout",
         calloutType: t,
+        marker: m[0],
         children: rest.length > 0 ? rest : [{ type: "paragraph", children: [] }],
       };
     });
