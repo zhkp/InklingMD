@@ -450,11 +450,12 @@ test.describe("Enter 切分任务项（#496 评审 1）", () => {
     const written = await readMockContent(page, TODO_PATH);
     expect(written).toContain("[x] 任务一");
     expect(written).toContain("[x] 第一项");
-    expect(written).toMatch(/^\* \[ \]/m); // 顶部新空项未勾选
+    // #497：列表沿用原文 bullet 标记（fixture 为 `-`），不再被统一成 `*`
+    expect(written).toMatch(/^- \[ \]/m); // 顶部新空项未勾选
     expect(written).toMatch(/^1\. \[ \]/m); // 有序新空项未勾选
     expect(written).toMatch(/^2\. \[x\] 第一项/m);
     expect(written).not.toMatch(/^1\. \[x\] 第一项/m);
-    expect(written).not.toMatch(/^\* \[x\] <br/m);
+    expect(written).not.toMatch(/^- \[x\] <br/m);
   });
 });
 
