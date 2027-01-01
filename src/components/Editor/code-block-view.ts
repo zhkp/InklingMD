@@ -30,13 +30,13 @@ export const CODE_BLOCK_COPY_TIMINGS = {
  * 未匹配的语言退化为纯文本。
  */
 const codeLanguages: LanguageDescription[] = [
-  LanguageDescription.of({ name: "javascript", alias: ["js", "jsx"], load: async () => (await import("@codemirror/lang-javascript")).javascript({ jsx: true }) }),
-  LanguageDescription.of({ name: "typescript", alias: ["ts", "tsx"], load: async () => (await import("@codemirror/lang-javascript")).javascript({ typescript: true, jsx: true }) }),
-  LanguageDescription.of({ name: "python", alias: ["py"], load: async () => (await import("@codemirror/lang-python")).python() }),
+  LanguageDescription.of({ name: "javascript", alias: ["js", "jsx", "mjs", "cjs"], load: async () => (await import("@codemirror/lang-javascript")).javascript({ jsx: true }) }),
+  LanguageDescription.of({ name: "typescript", alias: ["ts", "tsx", "mts", "cts"], load: async () => (await import("@codemirror/lang-javascript")).javascript({ typescript: true, jsx: true }) }),
+  LanguageDescription.of({ name: "python", alias: ["py", "python3"], load: async () => (await import("@codemirror/lang-python")).python() }),
   LanguageDescription.of({ name: "rust", alias: ["rs"], load: async () => (await import("@codemirror/lang-rust")).rust() }),
-  LanguageDescription.of({ name: "cpp", alias: ["c", "c++", "h"], load: async () => (await import("@codemirror/lang-cpp")).cpp() }),
+  LanguageDescription.of({ name: "cpp", alias: ["c", "c++", "h", "hpp", "cc", "cxx"], load: async () => (await import("@codemirror/lang-cpp")).cpp() }),
   LanguageDescription.of({ name: "java", alias: [], load: async () => (await import("@codemirror/lang-java")).java() }),
-  LanguageDescription.of({ name: "html", alias: [], load: async () => (await import("@codemirror/lang-html")).html() }),
+  LanguageDescription.of({ name: "html", alias: ["htm"], load: async () => (await import("@codemirror/lang-html")).html() }),
   LanguageDescription.of({ name: "css", alias: ["scss"], load: async () => (await import("@codemirror/lang-css")).css() }),
   LanguageDescription.of({ name: "json", alias: [], load: async () => (await import("@codemirror/lang-json")).json() }),
   LanguageDescription.of({ name: "sql", alias: [], load: async () => (await import("@codemirror/lang-sql")).sql() }),
@@ -46,16 +46,63 @@ const codeLanguages: LanguageDescription[] = [
   // legacy-modes 提供的额外语言
   LanguageDescription.of({ name: "go", alias: ["golang"], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/go")).go)) }),
   LanguageDescription.of({ name: "ruby", alias: ["rb"], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/ruby")).ruby)) }),
-  LanguageDescription.of({ name: "shell", alias: ["sh", "bash"], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/shell")).shell)) }),
+  LanguageDescription.of({ name: "shell", alias: ["sh", "bash", "zsh"], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/shell")).shell)) }),
   LanguageDescription.of({ name: "dockerfile", alias: [], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/dockerfile")).dockerFile)) }),
   LanguageDescription.of({ name: "diff", alias: [], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/diff")).diff)) }),
   LanguageDescription.of({ name: "toml", alias: [], load: async () => new LanguageSupport(StreamLanguage.define((await import("@codemirror/legacy-modes/mode/toml")).toml)) }),
 ];
 
+/** 纯文本（无高亮）的常见围栏别名：显示层统一归一为 text，节点属性仍保留原文。 */
+const TEXT_LANGUAGE_ALIASES = new Set(["txt", "plaintext", "plain"]);
+
+/** 常用语言置顶顺序（issue #502 下拉面板分组）；未列出的语言按字母序归入「其他语言」。 */
+const COMMON_LANGUAGE_ORDER = [
+  "javascript",
+  "typescript",
+  "python",
+  "json",
+  "html",
+  "css",
+  "shell",
+  "sql",
+  "yaml",
+  "markdown",
+  "go",
+  "rust",
+  "java",
+  "cpp",
+] as const;
+
+interface LangChoice {
+  value: string;
+  hint: string;
+  selected: boolean;
+}
+
+/**
+ * 解析围栏语言别名 → 规范语言名（issue #502）。
+ * - 空语言 / text 及其常见别名 → "text"
+ * - 已登记语言的名称或别名（忽略大小写与首尾空白）→ 规范名（如 js → javascript）
+ * - 未登记语言 → 原样返回（trim 后），绝不回退成 text
+ */
+export function resolveCodeBlockLanguage(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "text";
+  const lower = trimmed.toLowerCase();
+  if (lower === "text" || TEXT_LANGUAGE_ALIASES.has(lower)) return "text";
+  const desc = codeLanguages.find((l) => l.name === lower || l.alias.includes(lower));
+  return desc ? desc.name : trimmed;
+}
+
+/** 面板选项右侧的别名提示：LanguageDescription.alias 含规范名自身，展示时剔除 */
+function languageAliasHint(desc: LanguageDescription): string {
+  return desc.alias.filter((a) => a !== desc.name).join(" · ");
+}
+
 /** 根据语言名查找并加载 LanguageSupport */
 function loadLanguage(name: string): Promise<LanguageSupport | undefined> {
-  const lower = name.toLowerCase();
-  const desc = codeLanguages.find((l) => l.name === lower || l.alias.includes(lower));
+  const resolved = resolveCodeBlockLanguage(name);
+  const desc = codeLanguages.find((l) => l.name === resolved);
   if (!desc) return Promise.resolve(undefined);
   return desc.load();
 }
@@ -112,7 +159,14 @@ export class CodeBlockNodeView implements NodeView {
   private unsub: () => void;
   private io: IntersectionObserver | null = null;
   private cmHost: HTMLElement;
-  private select: HTMLSelectElement;
+  /** #502 语言选择器触发器（自定义 listbox，显示规范名 + 原始别名小标） */
+  private langTrigger: HTMLButtonElement;
+  private langLabel!: HTMLSpanElement;
+  private langAlias!: HTMLSpanElement;
+  private langMenu: HTMLDivElement | null = null;
+  private langMenuId: string;
+  /** 节点当前原始 language 属性（可能为别名，显示层不改写它） */
+  private nodeLanguage: string;
   /** #473 一键复制按钮（内容源始终是 ProseMirror 节点，不依赖 CodeMirror 是否已挂载） */
   private copyButton: HTMLButtonElement;
   private copyLive: HTMLSpanElement;
@@ -140,6 +194,9 @@ export class CodeBlockNodeView implements NodeView {
   /** 最近一次滚动时间（document capture 监听，所有滚动容器可见） */
   private static lastScrollAt = 0;
   private static scrollMarkInstalled = false;
+  /** #502：同一时间只允许一个语言面板打开（沿用 #184 图片右键菜单单例约定） */
+  private static activeLangMenuOwner: CodeBlockNodeView | null = null;
+  private static langMenuSeq = 0;
 
   private static ensureScrollMark(): void {
     if (CodeBlockNodeView.scrollMarkInstalled) return;
@@ -204,6 +261,8 @@ export class CodeBlockNodeView implements NodeView {
 
   constructor(node: Node, view: PMView, getPos: () => number | undefined) {
     this.node = node;
+    this.nodeLanguage = node.attrs.language ?? "";
+    this.langMenuId = `code-block-lang-menu-${++CodeBlockNodeView.langMenuSeq}`;
     this.view = view;
     this.getPos = getPos;
     this.currentTheme = useSettings.getState().codeBlockTheme;
@@ -215,13 +274,9 @@ export class CodeBlockNodeView implements NodeView {
     // 顶部工具栏：语言选择
     const toolbar = document.createElement("div");
     toolbar.className = "code-block-toolbar";
-    this.select = this.buildLangSelect(node.attrs.language ?? "");
-    this.select.addEventListener("change", () => {
-      const pos = getPos();
-      if (pos == null) return;
-      view.dispatch(view.state.tr.setNodeAttribute(pos, "language", this.select.value));
-    });
-    toolbar.appendChild(this.select);
+    this.langTrigger = this.buildLangTrigger();
+    this.syncLangTrigger();
+    toolbar.appendChild(this.langTrigger);
     this.copyButton = this.buildCopyButton();
     this.copyLive = document.createElement("span");
     this.copyLive.className = "code-block-copy-live";
@@ -381,19 +436,311 @@ export class CodeBlockNodeView implements NodeView {
     }, CODE_BLOCK_COPY_TIMINGS.failedMs);
   }
 
-  /** 构建语言下拉框 */
-  private buildLangSelect(current: string): HTMLSelectElement {
-    const select = document.createElement("select");
-    select.className = "code-block-lang";
-    const options = ["text", ...codeLanguages.map((l) => l.name)];
-    for (const name of options) {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      if (name === (current || "text")) opt.selected = true;
-      select.appendChild(opt);
+  /** 构建语言选择触发器（issue #502：自定义 listbox，替代原生 select 的别名失配与系统色面板） */
+  private buildLangTrigger(): HTMLButtonElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "code-block-lang";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    this.langLabel = document.createElement("span");
+    this.langLabel.className = "code-block-lang-label";
+    this.langAlias = document.createElement("span");
+    this.langAlias.className = "code-block-lang-alias";
+    const caret = document.createElement("span");
+    caret.className = "code-block-lang-caret";
+    caret.setAttribute("aria-hidden", "true");
+    caret.appendChild(createSvgIcon("chevronDown", 12));
+    btn.append(this.langLabel, this.langAlias, caret);
+    btn.addEventListener("click", this.handleLangTriggerClick);
+    btn.addEventListener("keydown", this.handleLangTriggerKeyDown);
+    return btn;
+  }
+
+  /**
+   * 把节点原始 language 同步到触发器显示（issue #502）。
+   * 显示规范语言名（如 js → javascript），原始别名作为小标/title 提示；
+   * 仅同步显示，不 dispatch 任何文档变更，保留源码围栏原样。
+   */
+  private syncLangTrigger(): void {
+    const raw = this.nodeLanguage;
+    const trimmedRaw = raw.trim();
+    const resolved = resolveCodeBlockLanguage(raw);
+    const known = resolved === "text" || codeLanguages.some((l) => l.name === resolved);
+    const lowerRaw = trimmedRaw.toLowerCase();
+    const alias = known && trimmedRaw !== "" && lowerRaw !== resolved ? trimmedRaw : "";
+    this.langLabel.textContent = resolved;
+    this.langAlias.textContent = alias;
+    let label = `代码语言：${resolved}`;
+    if (alias) label += `（原始围栏：${alias}）`;
+    else if (!known) label += "（未内置高亮，保留原样）";
+    else if (resolved === "text") label += "（纯文本）";
+    this.langTrigger.title = label;
+    this.langTrigger.setAttribute("aria-label", label);
+  }
+
+  private handleLangTriggerClick = () => {
+    if (this.langMenu) {
+      this.closeLangMenu(true);
+      return;
     }
-    return select;
+    this.openLangMenu("selected");
+  };
+
+  private handleLangTriggerKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      // 菜单已打开时交给 document 上的菜单键盘处理（焦点可能因点击面板空白处落在 body）
+      if (this.langMenu) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.openLangMenu(e.key === "ArrowDown" ? "selected" : "last");
+    } else if (e.key === "Escape" && this.langMenu) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeLangMenu(true);
+    }
+  };
+
+  /** 构建下拉分组：当前未知语言（如有）→ 常用语言（text 置顶 + 常用度顺序）→ 其他语言（字母序） */
+  private buildLangGroups(): { label: string; choices: LangChoice[] }[] {
+    const current = resolveCodeBlockLanguage(this.nodeLanguage);
+    const raw = this.nodeLanguage.trim();
+    const known = current === "text" || codeLanguages.some((l) => l.name === current);
+    const groups: { label: string; choices: LangChoice[] }[] = [];
+    if (raw !== "" && !known) {
+      groups.push({
+        label: "当前语言",
+        choices: [{ value: raw, hint: "未内置高亮", selected: true }],
+      });
+    }
+    const commonNames = new Set<string>(COMMON_LANGUAGE_ORDER);
+    const commonChoices: LangChoice[] = [
+      { value: "text", hint: "纯文本", selected: current === "text" },
+    ];
+    for (const name of COMMON_LANGUAGE_ORDER) {
+      const desc = codeLanguages.find((l) => l.name === name);
+      if (!desc) continue;
+      commonChoices.push({
+        value: desc.name,
+        hint: languageAliasHint(desc),
+        selected: current === desc.name,
+      });
+    }
+    groups.push({ label: "常用语言", choices: commonChoices });
+    const otherChoices = codeLanguages
+      .filter((l) => !commonNames.has(l.name))
+      .map((desc) => ({
+        value: desc.name,
+        hint: languageAliasHint(desc),
+        selected: current === desc.name,
+      }))
+      .sort((a, b) => (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
+    if (otherChoices.length > 0) {
+      groups.push({ label: "其他语言", choices: otherChoices });
+    }
+    return groups;
+  }
+
+  private buildLangGroup(label: string, choices: LangChoice[]): HTMLDivElement {
+    const group = document.createElement("div");
+    group.className = "code-block-lang-group";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", label);
+    const heading = document.createElement("div");
+    heading.className = "code-block-lang-group-label";
+    heading.setAttribute("aria-hidden", "true");
+    heading.textContent = label;
+    group.appendChild(heading);
+    for (const choice of choices) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = "code-block-lang-option";
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", choice.selected ? "true" : "false");
+      option.dataset.langOption = choice.value;
+      option.tabIndex = -1;
+      const name = document.createElement("span");
+      name.className = "code-block-lang-option-name";
+      name.textContent = choice.value;
+      const meta = document.createElement("span");
+      meta.className = "code-block-lang-option-meta";
+      const hint = document.createElement("span");
+      hint.className = "code-block-lang-option-hint";
+      hint.textContent = choice.hint;
+      const check = document.createElement("span");
+      check.className = "code-block-lang-option-check";
+      check.setAttribute("aria-hidden", "true");
+      if (choice.selected) check.appendChild(createSvgIcon("check", 13));
+      meta.append(hint, check);
+      option.append(name, meta);
+      option.addEventListener("click", () => this.selectLanguage(choice.value));
+      group.appendChild(option);
+    }
+    return group;
+  }
+
+  /** 打开语言面板（挂到 body 并 fixed 定位，避免被代码块/编辑区 overflow 裁切） */
+  private openLangMenu(focusTarget: "selected" | "first" | "last" = "selected"): void {
+    if (this.langMenu || this.destroyed) return;
+    const owner = CodeBlockNodeView.activeLangMenuOwner;
+    if (owner && owner !== this) owner.closeLangMenu(false);
+    const menu = document.createElement("div");
+    menu.className = "code-block-lang-menu";
+    menu.id = this.langMenuId;
+    menu.setAttribute("role", "listbox");
+    menu.setAttribute("aria-label", "选择代码语言");
+    // Windows 标题栏命中区据此识别浮层（同 #184 图片右键菜单 / #188 菜单系统）
+    menu.setAttribute("data-titlebar-overlay", "");
+    for (const group of this.buildLangGroups()) {
+      menu.appendChild(this.buildLangGroup(group.label, group.choices));
+    }
+    document.body.appendChild(menu);
+    this.langMenu = menu;
+    CodeBlockNodeView.activeLangMenuOwner = this;
+    this.langTrigger.setAttribute("aria-expanded", "true");
+    this.langTrigger.setAttribute("aria-controls", menu.id);
+    this.positionLangMenu(menu);
+    document.addEventListener("mousedown", this.handleLangDocMouseDown);
+    // 键盘监听挂 document：点击面板空白/分组标题后焦点可能落到 body，
+    // 挂在菜单上会导致方向键 / Esc 失效（面板仍开着却无法键盘操作）。
+    document.addEventListener("keydown", this.handleLangMenuKeyDown);
+    window.addEventListener("resize", this.handleLangViewportChange);
+    document.addEventListener("scroll", this.handleLangViewportChange, true);
+    const options = this.getLangOptions();
+    let target: HTMLButtonElement | undefined;
+    if (focusTarget === "first") target = options[0];
+    else if (focusTarget === "last") target = options[options.length - 1];
+    else target = options.find((o) => o.getAttribute("aria-selected") === "true") ?? options[0];
+    if (target) {
+      target.focus({ preventScroll: true });
+      if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  private positionLangMenu(menu: HTMLElement): void {
+    const triggerRect = this.langTrigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    let left = triggerRect.left;
+    if (left + menuRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - margin - menuRect.width);
+    }
+    let top = triggerRect.bottom + gap;
+    if (top + menuRect.height > window.innerHeight - margin) {
+      const above = triggerRect.top - gap - menuRect.height;
+      top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - menuRect.height);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
+  private getLangOptions(): HTMLButtonElement[] {
+    if (!this.langMenu) return [];
+    return [...this.langMenu.querySelectorAll<HTMLButtonElement>(".code-block-lang-option")];
+  }
+
+  private selectLanguage(value: string): void {
+    const current = resolveCodeBlockLanguage(this.nodeLanguage);
+    this.closeLangMenu(true);
+    // 选中与当前等价（如 js 围栏命中 javascript 选项）：不 dispatch，保留源码别名
+    if (value === current) return;
+    const pos = this.getPos();
+    if (pos == null) return;
+    this.view.dispatch(this.view.state.tr.setNodeAttribute(pos, "language", value));
+  }
+
+  private handleLangMenuKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
+    // 焦点仍在触发器上时，Enter/Space 交给按钮原生 click（切换面板开合）
+    if (e.target === this.langTrigger && (e.key === "Enter" || e.key === " ")) return;
+    const options = this.getLangOptions();
+    if (options.length === 0) return;
+    const currentIndex = options.indexOf(document.activeElement as HTMLButtonElement);
+    const focusAt = (index: number) => {
+      const target = options[(index + options.length) % options.length];
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        e.preventDefault();
+        e.stopPropagation();
+        focusAt(currentIndex < 0 ? 0 : currentIndex + 1);
+        break;
+      case "ArrowUp":
+        e.preventDefault();
+        e.stopPropagation();
+        focusAt(currentIndex < 0 ? options.length - 1 : currentIndex - 1);
+        break;
+      case "Home":
+        e.preventDefault();
+        e.stopPropagation();
+        focusAt(0);
+        break;
+      case "End":
+        e.preventDefault();
+        e.stopPropagation();
+        focusAt(options.length - 1);
+        break;
+      case "Enter":
+      case " ": {
+        e.preventDefault();
+        e.stopPropagation();
+        const value = options[currentIndex]?.dataset.langOption;
+        if (value != null) this.selectLanguage(value);
+        break;
+      }
+      case "Escape":
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeLangMenu(true);
+        break;
+      case "Tab":
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeLangMenu(true);
+        break;
+      default:
+        break;
+    }
+  };
+
+  private handleLangDocMouseDown = (e: MouseEvent) => {
+    const menu = this.langMenu;
+    if (!menu) return;
+    const target = e.target;
+    if (target instanceof window.Node && (menu.contains(target) || this.langTrigger.contains(target))) {
+      return;
+    }
+    this.closeLangMenu(false);
+  };
+
+  private handleLangViewportChange = (e?: Event) => {
+    const menu = this.langMenu;
+    if (!menu) return;
+    if (e && e.type === "scroll" && e.target instanceof window.Node && menu.contains(e.target)) {
+      return;
+    }
+    this.closeLangMenu(false);
+  };
+
+  private closeLangMenu(restoreFocus: boolean): void {
+    const menu = this.langMenu;
+    if (!menu) return;
+    this.langMenu = null;
+    document.removeEventListener("mousedown", this.handleLangDocMouseDown);
+    document.removeEventListener("keydown", this.handleLangMenuKeyDown);
+    window.removeEventListener("resize", this.handleLangViewportChange);
+    document.removeEventListener("scroll", this.handleLangViewportChange, true);
+    menu.remove();
+    this.langTrigger.setAttribute("aria-expanded", "false");
+    this.langTrigger.removeAttribute("aria-controls");
+    if (CodeBlockNodeView.activeLangMenuOwner === this) {
+      CodeBlockNodeView.activeLangMenuOwner = null;
+    }
+    if (restoreFocus && !this.destroyed) this.langTrigger.focus();
   }
 
   /** CodeMirror 内的快捷键：方向键逃离代码块、撤销重做转发到 ProseMirror */
@@ -484,6 +831,12 @@ export class CodeBlockNodeView implements NodeView {
   update(node: Node): boolean {
     if (node.type !== this.node.type) return false;
     this.node = node;
+    const nextLanguage = node.attrs.language ?? "";
+    if (nextLanguage !== this.nodeLanguage) {
+      this.nodeLanguage = nextLanguage;
+      this.closeLangMenu(false);
+      this.syncLangTrigger();
+    }
     this.syncCopyDisabled();
     if (!node.textContent && this.copyState !== "idle") this.setCopyState("idle");
     // CodeMirror 未创建（视口外）：同步占位文本保证高度正确，待进入
@@ -494,8 +847,7 @@ export class CodeBlockNodeView implements NodeView {
     }
     if (this.updating) return true;
     // 同步语言
-    const lang = node.attrs.language ?? "";
-    if (lang !== this.languageName) this.updateLanguage(lang);
+    if (nextLanguage !== this.languageName) this.updateLanguage(nextLanguage);
     // 同步只读状态
     if (this.view.editable === this.cm.state.readOnly) {
       this.cm.dispatch({
@@ -552,10 +904,13 @@ export class CodeBlockNodeView implements NodeView {
   destroy() {
     this.destroyed = true;
     this.copySeq += 1;
+    this.closeLangMenu(false);
     if (this.copyTimer != null) {
       window.clearTimeout(this.copyTimer);
       this.copyTimer = null;
     }
+    this.langTrigger.removeEventListener("click", this.handleLangTriggerClick);
+    this.langTrigger.removeEventListener("keydown", this.handleLangTriggerKeyDown);
     this.copyButton.removeEventListener("click", this.handleCopyClick);
     // #212：从挂载队列移除（视口已进入但尚未被 drainer 消费就被销毁）
     const queue = CodeBlockNodeView.mountQueue;

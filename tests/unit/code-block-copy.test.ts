@@ -334,15 +334,15 @@ describe("#473 图标与导出快照", () => {
     block.className = "code-block";
     const toolbar = document.createElement("div");
     toolbar.className = "code-block-toolbar";
-    const select = document.createElement("select");
-    select.className = "code-block-lang";
+    const langTrigger = document.createElement("button");
+    langTrigger.className = "code-block-lang";
     const copyBtn = document.createElement("button");
     copyBtn.className = "code-block-copy";
     copyBtn.dataset.copyState = "copied";
     const live = document.createElement("span");
     live.className = "code-block-copy-live";
     live.textContent = "已复制";
-    toolbar.append(select, copyBtn, live);
+    toolbar.append(langTrigger, copyBtn, live);
     const cmHost = document.createElement("div");
     cmHost.className = "code-block-cm";
     cmHost.textContent = "line1"; // 模拟 CM 虚拟化只渲染首行
