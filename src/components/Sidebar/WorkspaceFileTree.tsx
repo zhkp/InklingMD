@@ -3,7 +3,7 @@
 // 重命名 / 新建流程分别由 useRename / useNewItem hook 承载，
 // 右键菜单指令通过 TREE_ACTION_EVENT 汇入（容器上仅一个监听器）。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspace } from "../../store/workspace";
 import { flattenVisibleTree } from "../../lib/fileTree";
 import type { FileNode } from "../../lib/fs";
@@ -103,6 +103,36 @@ export function WorkspaceFileTree({ tree }: { tree: FileNode }) {
     return () => observer.disconnect();
   }, []);
 
+  // 新建行固定插在根节点之后（index 1）；文件树已向下滚动时该行落在窗口化切片之外，
+  // 输入框不会挂载 → 用户点「新建文件/文件夹」看起来毫无反应（#498 评审阻塞项 1）。
+  // newItem 出现时把新建行滚入视口；输入框随后挂载时由稳定的回调 ref 聚焦。
+  useEffect(() => {
+    if (!newItem) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    const newRowIndex = rows.findIndex((row) => row.kind === "new");
+    if (newRowIndex < 0) return;
+    const rowTop = newRowIndex * TREE_ROW_HEIGHT;
+    const rowBottom = rowTop + TREE_ROW_HEIGHT;
+    const viewTop = element.scrollTop;
+    const viewBottom = viewTop + element.clientHeight;
+    if (rowTop >= viewTop && rowBottom <= viewBottom) return;
+    const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight);
+    const target = rowTop < viewTop ? rowTop : rowBottom - element.clientHeight;
+    const next = Math.max(0, Math.min(target, maxScroll));
+    element.scrollTop = next;
+    setScrollTop(next);
+  }, [newItem, rows]);
+
+  // 稳定的回调 ref：输入框因滚动后才挂载时也要聚焦（仅靠 newItem 变化的 effect 会错过挂载时机）
+  const setNewInputRef = useCallback(
+    (el: HTMLInputElement | null) => {
+      newInputRef.current = el;
+      if (el) el.focus();
+    },
+    [newInputRef],
+  );
+
   // 文件树动作只在容器上监听一次，避免监听器数量随节点增长
   useEffect(() => {
     const handler = (e: Event) => {
@@ -157,7 +187,7 @@ export function WorkspaceFileTree({ tree }: { tree: FileNode }) {
                     )}
                   </span>
                   <input
-                    ref={newInputRef}
+                    ref={setNewInputRef}
                     className="rename-input"
                     placeholder={row.itemKind === "file" ? "新文件.md" : "新目录"}
                     value={newItemValue}

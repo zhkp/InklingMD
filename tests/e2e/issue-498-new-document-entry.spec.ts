@@ -4,7 +4,7 @@
 // 快捷键帮助列出 Ctrl/Cmd+N；浅/深主题 × 1200×800 / 2048×1104 无溢出。
 
 import { test, expect, type Page } from "@playwright/test";
-import { appendToEditor, MOD, openFile, openMockWorkspace } from "./helpers";
+import { appendToEditor, expandMockNotes, MOD, openFile, openMockWorkspace } from "./helpers";
 
 async function openSidebarNewMenu(page: Page) {
   const trigger = page.locator(".sidebar").getByRole("button", { name: "新建", exact: true });
@@ -12,6 +12,20 @@ async function openSidebarNewMenu(page: Page) {
   const menu = page.locator(".sidebar-new-menu");
   await expect(menu).toBeVisible({ timeout: 5_000 });
   return menu;
+}
+
+/** 另存为完成后：保存指示器、顶栏、标签页三处口径一致，且不再显示未落盘草稿（#498 评审阻塞项 2） */
+async function expectSavedStateConsistent(page: Page) {
+  await expect(page.locator(".save-indicator")).toContainText("已保存", { timeout: 5_000 });
+  await expect(page.locator(".save-indicator.save-draft")).toHaveCount(0);
+  const topbar = page.locator(".topbar-file");
+  await expect(topbar).not.toHaveAttribute("title", /尚未保存到磁盘/);
+  const name = ((await topbar.textContent()) ?? "").trim();
+  expect(name, "保存后顶栏应显示文件名，而不是未命名草稿").not.toMatch(/^未命名/);
+  expect(name).not.toBe("");
+  await expect(topbar).toHaveText(name);
+  await expect(page.locator(".tab-active .tab-name")).toHaveText(name);
+  await expect(topbar).toHaveAttribute("title", name);
 }
 
 test.describe("#498 新建文档入口", () => {
@@ -54,8 +68,7 @@ test.describe("#498 新建文档入口", () => {
     const draftIndicator = page.locator(".save-indicator.save-draft");
     await expect(draftIndicator).toBeVisible();
     await draftIndicator.click();
-    await expect(page.locator(".save-indicator")).toContainText("已保存", { timeout: 5_000 });
-    await expect(page.locator(".save-indicator.save-draft")).toHaveCount(0);
+    await expectSavedStateConsistent(page);
   });
 
   test("空白未命名草稿：Ctrl/Cmd+S 同样能触发另存为（Codex P2）", async ({ page }) => {
@@ -66,8 +79,7 @@ test.describe("#498 新建文档入口", () => {
     await expect(editor).toBeFocused({ timeout: 5_000 });
 
     await page.keyboard.press(`${MOD}+s`);
-    await expect(page.locator(".save-indicator")).toContainText("已保存", { timeout: 5_000 });
-    await expect(page.locator(".save-indicator.save-draft")).toHaveCount(0);
+    await expectSavedStateConsistent(page);
   });
 
   test("无工作区：侧栏「+」菜单中新建文件/文件夹禁用并提示，新建文档可用", async ({ page }) => {
@@ -124,6 +136,61 @@ test.describe("#498 新建文档入口", () => {
 
     await expect(
       page.locator('[data-tree-row][data-path="/mock-workspace/sidebar-folder"]'),
+    ).toBeVisible({ timeout: 5_000 });
+  });
+
+  test("长文件树滚到底部后：侧栏新建文件/文件夹仍滚入视口、聚焦输入框并落盘（评审阻塞项 1）", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await openMockWorkspace(page);
+    await expandMockNotes(page);
+    // 压缩文件树高度：notes 展开后的行数足以滚过 overscan，使 index 1 的新建行不再被渲染
+    await page.addStyleTag({
+      content: ".workspace-tree-scroll { flex: none !important; height: 56px !important; }",
+    });
+    const tree = page.locator(".workspace-tree-scroll");
+    await tree.evaluate((el) => {
+      el.scrollTop = 560;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await expect(page.locator(".tree-row-new .rename-input")).toHaveCount(0);
+
+    // 新建文件
+    let menu = await openSidebarNewMenu(page);
+    await menu.getByRole("menuitem", { name: "新建文件", exact: true }).click();
+    const input = page.locator(".tree-row-new .rename-input");
+    await expect(input).toBeVisible({ timeout: 5_000 });
+    await expect(input).toBeFocused();
+    await input.fill("after-scroll.md");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".tab-active")).toContainText("after-scroll.md", { timeout: 5_000 });
+    // 收起 notes 后根目录子项回到可见切片，核对新文件确实落盘进入文件树
+    const notesRow = page.locator('[data-tree-row][data-path="/mock-workspace/notes"]');
+    await notesRow.click();
+    await expect(
+      page.locator('[data-tree-row][data-path="/mock-workspace/after-scroll.md"]'),
+    ).toBeVisible({ timeout: 5_000 });
+
+    // 重新展开 notes 以恢复长树，再次滚到底部后新建文件夹
+    await notesRow.click();
+    await expect(
+      page.locator('[data-tree-row][data-path="/mock-workspace/notes/readme.md"]'),
+    ).toBeVisible({ timeout: 5_000 });
+    await tree.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    menu = await openSidebarNewMenu(page);
+    await menu.getByRole("menuitem", { name: "新建文件夹", exact: true }).click();
+    const dirInput = page.locator(".tree-row-new .rename-input");
+    await expect(dirInput).toBeVisible({ timeout: 5_000 });
+    await expect(dirInput).toBeFocused();
+    await dirInput.fill("after-scroll-folder");
+    await page.keyboard.press("Enter");
+    await notesRow.click();
+    await expect(
+      page.locator('[data-tree-row][data-path="/mock-workspace/after-scroll-folder"]'),
     ).toBeVisible({ timeout: 5_000 });
   });
 

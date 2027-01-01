@@ -8,6 +8,7 @@ import { ThemeMenu } from "./ThemeMenu";
 import { MoreMenu } from "./MoreMenu";
 import { untitledLabel } from "../../lib/path-utils";
 import { formatBinding } from "../../store/shortcuts";
+import { useWorkspace } from "../../store/workspace";
 import {
   IconPanelLeft,
   IconCode,
@@ -37,8 +38,12 @@ export function EditorTopbar({
   const [exportOpen, setExportOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  // 未命名草稿：顶栏名称与标签页同一口径（「未命名 N」），并明示尚未落盘（#498）
-  const isUntitled = currentFile.startsWith("untitled-");
+  // 未命名草稿判定与 TabsBar / SaveIndicator 同源：统一取当前 tab 的 isUntitled，
+  // 不再按路径前缀判定——浏览器 mock 另存为后 path 仍为 untitled-N 但 isUntitled 已为 false，
+  // 两套口径会分叉（#498 评审阻塞项 2）。
+  const isUntitled = useWorkspace(
+    (s) => s.openTabs.find((t) => t.path === s.activeTabPath)?.isUntitled ?? false,
+  );
   const displayName = isUntitled
     ? untitledLabel(currentFile)
     : currentFile.split(/[\\/]/).pop();

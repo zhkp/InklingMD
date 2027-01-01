@@ -144,6 +144,32 @@ describe("#498 侧栏「+」新建菜单", () => {
     expect(screen.queryByRole("menu", { name: "新建" })).toBeNull();
     expect(document.querySelector(".sidebar-new-backdrop")).toBeNull();
   });
+
+  it("长文件树已滚动到底部时：侧栏新建文件仍把新建行滚入视口并聚焦输入框（评审阻塞项 1）", () => {
+    const files: FileNode[] = Array.from({ length: 40 }, (_, i) => ({
+      name: `note-${i}.md`,
+      path: `/workspace/note-${i}.md`,
+      is_dir: false,
+      children: [],
+    }));
+    useWorkspace.setState({
+      tree: dir("/workspace", files),
+      loadedDirs: new Set(["/workspace"]),
+    });
+    const { container } = render(<Sidebar onNewDocument={() => {}} />);
+    const scroll = container.querySelector<HTMLElement>(".workspace-tree-scroll")!;
+    scroll.scrollTop = 560;
+    fireEvent.scroll(scroll);
+    // 窗口化切片已跳过 index 1 的新建行
+    expect(container.querySelector(".tree-row-new .rename-input")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^新建文件$/ }));
+
+    const input = container.querySelector<HTMLInputElement>(".tree-row-new .rename-input");
+    expect(input).not.toBeNull();
+    expect(input).toHaveFocus();
+  });
 });
 
 describe("#498 快捷键帮助与固定快捷键清单", () => {
@@ -156,12 +182,14 @@ describe("#498 快捷键帮助与固定快捷键清单", () => {
     expect(screen.getAllByTitle("固定快捷键，不可自定义").length).toBeGreaterThan(0);
   });
 
-  it("自定义面板展示固定（保留）快捷键清单，包含 Ctrl/Cmd+N 新建未命名草稿", () => {
+  it("自定义面板展示固定（保留）快捷键清单，包含 Ctrl/Cmd+N 新建未命名草稿与 F11", () => {
     render(<ShortcutsCustomize onClose={() => {}} />);
     expect(screen.getByText("固定快捷键（不可修改）")).toBeInTheDocument();
     const reserved = screen.getByRole("region", { name: "固定快捷键" });
     expect(reserved.textContent).toContain("新建未命名草稿");
     expect(reserved.textContent).toContain(formatBinding("mod+n"));
+    // 功能键与快捷键帮助面板口径一致（大写 F11，不是 f11）
+    expect(screen.getByText("F11")).toBeInTheDocument();
   });
 });
 
@@ -223,5 +251,40 @@ describe("#498 草稿标识一致与未落盘提示", () => {
     const tab = screen.getByRole("tab");
     expect(tab.textContent).toContain("未命名 2");
     expect(tab.getAttribute("title")).toContain("尚未保存到磁盘");
+  });
+
+  it("另存为后 isUntitled=false（path 仍为 untitled-1）：顶栏与标签页一致且不再显示未落盘（评审阻塞项 2）", () => {
+    const savedTab = makeTab({
+      path: "untitled-1",
+      isUntitled: false,
+      dirty: false,
+      lastSavedAt: Date.now(),
+    });
+    useWorkspace.setState({
+      ...baseState,
+      openTabs: [savedTab],
+      activeTabPath: "untitled-1",
+      currentFile: "untitled-1",
+      currentContent: "",
+    });
+    const { container } = render(
+      <EditorTopbar
+        currentFile="untitled-1"
+        sourceMode={false}
+        onToggleSourceMode={() => {}}
+        onToggleZenMode={() => {}}
+        onToggleSidebar={() => {}}
+        onOpenShortcuts={() => {}}
+        onOpenSettings={() => {}}
+        getEditor={() => undefined}
+      />,
+    );
+    const file = container.querySelector(".topbar-file");
+    expect(file?.textContent).toBe("untitled-1");
+    expect(file?.getAttribute("title")).toBe("untitled-1");
+
+    cleanup();
+    render(<TabsBar />);
+    expect(screen.getByRole("tab").textContent).toContain("untitled-1");
   });
 });

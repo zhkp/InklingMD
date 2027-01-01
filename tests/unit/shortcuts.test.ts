@@ -182,6 +182,14 @@ describe("formatBinding", () => {
     expect(fb("mod+enter")).toBe("Ctrl+enter");
     expect(fb("mod+backspace")).toBe("Ctrl+backspace");
   });
+
+  it("功能键 F1–F24 转大写显示（f11 → F11，与快捷键帮助面板一致，#498）", async () => {
+    const fb = await loadWithPlatform("Win32");
+    expect(fb("f1")).toBe("F1");
+    expect(fb("f11")).toBe("F11");
+    expect(fb("f24")).toBe("F24");
+    expect(fb("mod+f11")).toBe("Ctrl+F11");
+  });
 });
 
 describe("SHORTCUT_DEFS", () => {

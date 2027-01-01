@@ -184,6 +184,8 @@ export function formatBinding(binding: string): string {
       if (p === "alt") return MAC_PLATFORM ? "⌥" : "Alt";
       // 单字符按键大写显示（如 f → F）
       if (p.length === 1) return p.toUpperCase();
+      // 功能键 F1–F24 统一大写（f11 → F11），与快捷键帮助面板口径一致（#498 评审阻塞项 3）
+      if (/^f([1-9]|1\d|2[0-4])$/.test(p)) return p.toUpperCase();
       return p;
     })
     .join("+");

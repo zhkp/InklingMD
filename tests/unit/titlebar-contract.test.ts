@@ -135,6 +135,7 @@ describe("#476 Windows / Linux 沉浸式标题栏契约", () => {
       ["src/components/Editor/LinkDialog.tsx", 1],
       ["src/components/FileConflict/ConflictDialog.tsx", 2],
       ["src/components/Sidebar/TreeContextMenu.tsx", 1],
+      ["src/components/Sidebar/Sidebar.tsx", 1],
       ["src/components/Tabs/TabContextMenu.tsx", 1],
       ["src/components/Layout/PanelResizer.tsx", 1],
       ["src/components/Topbar/ExportMenu.tsx", 1],
