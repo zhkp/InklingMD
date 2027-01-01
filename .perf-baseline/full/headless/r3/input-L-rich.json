@@ -16,47 +16,53 @@
   },
   "metrics": {
     "inputPaintMs": {
-      "median": 281.65,
-      "p95": 382.6,
-      "max": 820.6,
+      "median": 280.85,
+      "p95": 351.3,
+      "max": 403.2,
       "n": 180,
       "history": [
-        281.65
+        281.65,
+        280.85
       ],
       "historyP95": [
-        382.6
+        382.6,
+        351.3
       ]
     },
     "inputSyncMs": {
-      "median": 42.25,
-      "p95": 50.5,
-      "max": 119.1,
+      "median": 46.1,
+      "p95": 50.2,
+      "max": 60.4,
       "n": 180,
       "history": [
-        42.25
+        42.25,
+        46.1
       ],
       "historyP95": [
-        50.5
+        50.5,
+        50.2
       ]
     },
     "longTaskCount": {
-      "median": 102,
+      "median": 131.67,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        102
+        102,
+        131.67
       ]
     },
     "longTaskMs": {
-      "median": 24513.33,
+      "median": 27188.67,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        24513.33
+        24513.33,
+        27188.67
       ]
     },
     "cls": {
@@ -66,6 +72,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -76,41 +83,45 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 46.8,
+      "median": 39.8,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        46.8
+        46.8,
+        39.8
       ]
     },
     "probeLayoutMs": {
-      "median": 12.5,
+      "median": 11.4,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        12.5
+        12.5,
+        11.4
       ]
     },
     "probeCpuMs": {
-      "median": 34.3,
+      "median": 28.4,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        34.3
+        34.3,
+        28.4
       ]
     },
     "statsMs": {
-      "median": 32.17,
+      "median": 18.23,
       "p95": null,
       "max": null,
       "n": null,
@@ -119,11 +130,12 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        32.17
+        32.17,
+        18.23
       ]
     },
     "statsMaxMs": {
-      "median": 6.9,
+      "median": 5.53,
       "p95": null,
       "max": null,
       "n": null,
@@ -132,11 +144,12 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        6.9
+        6.9,
+        5.53
       ]
     },
     "statsCount": {
-      "median": 10.67,
+      "median": 6.33,
       "p95": null,
       "max": null,
       "n": null,
@@ -145,11 +158,12 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        10.67
+        10.67,
+        6.33
       ]
     },
     "statsSettleMs": {
-      "median": 10977.87,
+      "median": 8533.13,
       "p95": null,
       "max": null,
       "n": null,
@@ -158,11 +172,12 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        10977.87
+        10977.87,
+        8533.13
       ]
     },
     "statsSettleMaxMs": {
-      "median": 1817.3,
+      "median": 1812.67,
       "p95": null,
       "max": null,
       "n": null,
@@ -171,11 +186,12 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        1817.3
+        1817.3,
+        1812.67
       ]
     },
     "statsSettleCount": {
-      "median": 7.33,
+      "median": 5.67,
       "p95": null,
       "max": null,
       "n": null,
@@ -184,20 +200,22 @@
       "expectedRounds": 3,
       "partial": false,
       "history": [
-        7.33
+        7.33,
+        5.67
       ]
     },
     "longTaskMaxMs": {
-      "median": 562,
+      "median": 633,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        562
+        562,
+        633
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-26T17:50:21.976Z"
+  "updatedAt": "2027-01-01T13:38:04.534Z"
 }

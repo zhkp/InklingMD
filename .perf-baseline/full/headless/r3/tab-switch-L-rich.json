@@ -16,35 +16,39 @@
   },
   "metrics": {
     "switchMs": {
-      "median": 721.5,
-      "p95": 1199.1,
-      "max": 1199.1,
+      "median": 678.7,
+      "p95": 1132.3,
+      "max": 1132.3,
       "n": 6,
       "history": [
-        721.5
+        721.5,
+        678.7
       ],
       "historyP95": [
-        1199.1
+        1199.1,
+        1132.3
       ]
     },
     "longTaskCount": {
-      "median": 18.33,
+      "median": 15.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        18.33
+        18.33,
+        15.33
       ]
     },
     "longTaskMs": {
-      "median": 1546,
+      "median": 1267.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        1546
+        1546,
+        1267.33
       ]
     },
     "cls": {
@@ -54,6 +58,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -64,60 +69,66 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 45.2,
+      "median": 38.6,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        45.2
+        45.2,
+        38.6
       ]
     },
     "probeLayoutMs": {
-      "median": 11,
+      "median": 9.7,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        11
+        11,
+        9.7
       ]
     },
     "probeCpuMs": {
-      "median": 34.2,
+      "median": 28.9,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        34.2
+        34.2,
+        28.9
       ]
     },
     "longTaskMaxMs": {
-      "median": 191,
+      "median": 186,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        191
+        191,
+        186
       ]
     },
     "fpsRecoveryMs": {
-      "median": 6034.67,
+      "median": 5930,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        6034.67
+        6034.67,
+        5930
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-26T17:50:21.999Z"
+  "updatedAt": "2027-01-01T13:38:04.549Z"
 }

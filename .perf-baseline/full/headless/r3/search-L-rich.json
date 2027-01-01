@@ -16,35 +16,39 @@
   },
   "metrics": {
     "searchMs": {
-      "median": 1091.3,
-      "p95": 1114.3,
-      "max": 1114.3,
+      "median": 1050.3,
+      "p95": 1181.1,
+      "max": 1181.1,
       "n": 3,
       "history": [
-        1091.3
+        1091.3,
+        1050.3
       ],
       "historyP95": [
-        1114.3
+        1114.3,
+        1181.1
       ]
     },
     "longTaskCount": {
-      "median": 14.33,
+      "median": 13.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        14.33
+        14.33,
+        13.33
       ]
     },
     "longTaskMs": {
-      "median": 1179,
+      "median": 1102.33,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        1179
+        1179,
+        1102.33
       ]
     },
     "cls": {
@@ -54,6 +58,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -64,50 +69,55 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 47.3,
+      "median": 39.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        47.3
+        47.3,
+        39.5
       ]
     },
     "probeLayoutMs": {
-      "median": 13.2,
+      "median": 10.1,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        13.2
+        13.2,
+        10.1
       ]
     },
     "probeCpuMs": {
-      "median": 34.1,
+      "median": 29.4,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        34.1
+        34.1,
+        29.4
       ]
     },
     "longTaskMaxMs": {
-      "median": 173,
+      "median": 152,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        173
+        173,
+        152
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-26T17:50:21.997Z"
+  "updatedAt": "2027-01-01T13:38:04.548Z"
 }
