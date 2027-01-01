@@ -18,12 +18,14 @@
     "frameMs": {
       "median": 16.7,
       "p95": 16.8,
-      "max": 17.1,
+      "max": 17.2,
       "n": 240,
       "history": [
+        16.7,
         16.7
       ],
       "historyP95": [
+        16.8,
         16.8
       ]
     },
@@ -34,6 +36,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -44,6 +47,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -54,6 +58,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -64,6 +69,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -74,6 +80,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -84,6 +91,7 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
@@ -94,37 +102,41 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     },
     "probeMs": {
-      "median": 38.9,
+      "median": 37.9,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        38.9
+        38.9,
+        37.9
       ]
     },
     "probeLayoutMs": {
-      "median": 10.25,
+      "median": 9.5,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        10.25
+        10.25,
+        9.5
       ]
     },
     "probeCpuMs": {
-      "median": 28.65,
+      "median": 28.4,
       "p95": null,
       "max": null,
       "n": null,
       "scalar": true,
       "history": [
-        28.65
+        28.65,
+        28.4
       ]
     },
     "longTaskMaxMs": {
@@ -134,10 +146,11 @@
       "n": null,
       "scalar": true,
       "history": [
+        0,
         0
       ]
     }
   },
   "formulaCoverage": null,
-  "updatedAt": "2026-12-26T17:34:22.597Z"
+  "updatedAt": "2027-01-01T13:17:22.914Z"
 }
