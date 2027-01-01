@@ -1,0 +1,563 @@
+// 源码模式查找/替换面板（issue #501）：
+// 全中文文案与可访问名称、Ctrl+F/Ctrl+R 展开语义、匹配计数、正则非法 inline 提示、
+// 按钮交互（展开/全选/替换/全部替换）、IME 组合态、提示清理与 Esc 关闭回焦编辑器。
+// 全部使用真实 CM EditorView + 真实查找状态机 + 真实 DOM 事件。
+
+import { describe, it, expect, afterEach, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import {
+  SearchQuery,
+  getSearchQuery,
+  searchPanelOpen,
+  setSearchQuery,
+} from "@codemirror/search";
+import { createSourceModeExtensions } from "../../src/lib/codemirror-shared";
+import { openSourceModeSearch } from "../../src/lib/source-mode-search-panel";
+
+const views: EditorView[] = [];
+
+function makeView(doc: string): EditorView {
+  const view = new EditorView({
+    state: EditorState.create({
+      doc,
+      extensions: createSourceModeExtensions({ codeBlockTheme: "none", dark: false }),
+    }),
+  });
+  document.body.appendChild(view.dom);
+  views.push(view);
+  return view;
+}
+
+function panelOf(view: EditorView): HTMLElement {
+  const panel = view.dom.querySelector(".cm-search") as HTMLElement | null;
+  expect(panel, "源码模式查找面板未挂载").not.toBeNull();
+  return panel!;
+}
+
+function queryOf<T extends Element>(panel: HTMLElement, selector: string): T {
+  const el = panel.querySelector(selector) as T | null;
+  expect(el, `面板缺少 ${selector}`).not.toBeNull();
+  return el!;
+}
+
+function typeInto(input: HTMLInputElement, value: string): void {
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function toggleBox(input: HTMLInputElement, checked: boolean): void {
+  input.checked = checked;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function pressKey(target: Element, key: string, init: KeyboardEventInit = {}): void {
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+}
+
+async function expectCount(countEl: HTMLElement, expected: string): Promise<void> {
+  await vi.waitFor(() => expect(countEl.textContent).toBe(expected), {
+    timeout: 1500,
+    interval: 20,
+  });
+}
+
+afterEach(() => {
+  for (const view of views.splice(0)) view.destroy();
+  document.body.innerHTML = "";
+});
+
+describe("源码模式查找/替换面板（#501）", () => {
+  it("Ctrl+F 面板全中文、可访问名称完整，初始仅显示查找行", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: false });
+    const panel = panelOf(view);
+
+    expect(view.dom.querySelector(".cm-ink-search-panels")).not.toBeNull();
+    expect(panel.getAttribute("role")).toBe("search");
+
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    expect(searchInput.placeholder).toBe("查找");
+    expect(searchInput.getAttribute("aria-label")).toBe("查找");
+    expect(replaceInput.placeholder).toBe("替换");
+    expect(replaceInput.getAttribute("aria-label")).toBe("替换");
+
+    expect(queryOf(panel, 'button[name="next"]').getAttribute("aria-label")).toBe("下一个");
+    expect(queryOf(panel, 'button[name="prev"]').getAttribute("aria-label")).toBe("上一个");
+    expect(queryOf(panel, 'button[name="select"]').getAttribute("aria-label")).toBe("全选");
+    expect(queryOf(panel, 'button[name="select"]').textContent).toBe("全选");
+    expect(queryOf(panel, 'button[name="close"]').getAttribute("aria-label")).toBe("关闭");
+    expect(queryOf(panel, 'button[name="replace"]').textContent).toBe("替换");
+    expect(queryOf(panel, 'button[name="replaceAll"]').textContent).toBe("全部替换");
+
+    const flags = [...panel.querySelectorAll(".cm-search-flag")].map((el) => el.textContent);
+    expect(flags).toEqual(["Aa", ".*", "整词"]);
+    expect(queryOf(panel, 'input[name="case"]').getAttribute("aria-label")).toBe("区分大小写");
+    expect(queryOf(panel, 'input[name="re"]').getAttribute("aria-label")).toBe("正则表达式");
+    expect(queryOf(panel, 'input[name="word"]').getAttribute("aria-label")).toBe("整词匹配");
+
+    // 初始仅查找行：不出现任何英文按钮文案
+    const replaceRow = queryOf<HTMLElement>(panel, ".cm-search-row-replace");
+    expect(replaceRow.style.display).toBe("none");
+    expect(panel.textContent ?? "").not.toMatch(
+      /\b(Find|Replace|next|previous|all|match case|regexp|by word|replace all)\b/i,
+    );
+    expect(panel.textContent).toContain("Enter");
+    expect(panel.textContent).toContain("Esc");
+    expect(document.activeElement).toBe(searchInput);
+
+    // CM 内置 phrase() 已中文化：源码模式实际可达的搜索公告 / 跳转行对话框 + $ 模板替换
+    expect(view.state.phrase("current match")).toBe("当前匹配");
+    expect(view.state.phrase("on line")).toBe("所在行");
+    expect(view.state.phrase("Go to line")).toBe("跳转到行");
+    expect(view.state.phrase("go")).toBe("跳转");
+    expect(view.state.phrase("replaced match on line $", 12)).toBe("已替换第 12 行的匹配");
+    expect(view.state.phrase("replaced $ matches", 3)).toBe("已替换 3 处匹配");
+    expect(
+      `${view.state.phrase("current match")}. alpha ${view.state.phrase("on line")} 1.`,
+    ).toBe("当前匹配. alpha 所在行 1.");
+  });
+
+  it("Ctrl+R 展开/聚焦替换框；Ctrl+F 不按选区重播种查询且双触发不重置选区", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    let panel = panelOf(view);
+    expect(queryOf<HTMLElement>(panel, ".cm-search-row-replace").style.display).toBe("flex");
+    let searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    expect(document.activeElement).toBe(searchInput);
+    const toggle = queryOf<HTMLButtonElement>(panel, ".cm-search-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.classList.contains("cm-search-toggle-open")).toBe(true);
+
+    // 关闭后用已有查找词再按 Ctrl+R：直接聚焦替换框
+    view.destroy();
+    views.length = 0;
+    document.body.innerHTML = "";
+    const view2 = makeView("alpha beta alpha");
+    view2.dispatch({
+      effects: setSearchQuery.of(new SearchQuery({ search: "alpha", replace: "REPL" })),
+    });
+    openSourceModeSearch(view2, { replace: true });
+    panel = panelOf(view2);
+    searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    expect(getSearchQuery(view2.state).search).toBe("alpha");
+    expect(document.activeElement).toBe(replaceInput);
+    // CM keymap 与全局快捷键双触发：焦点仍停在替换框，且不重置编辑选区
+    replaceInput.setSelectionRange(1, 3);
+    openSourceModeSearch(view2, { replace: true });
+    expect(document.activeElement).toBe(replaceInput);
+    expect(replaceInput.selectionStart).toBe(1);
+    expect(replaceInput.selectionEnd).toBe(3);
+
+    // Ctrl+F 在面板内（替换框上）/ 全局路由：只聚焦查找框，不得用非空编辑器选区
+    // 覆盖查找词或清空替换词（CM 内置 openSearchPanel 的 defaultQuery 会丢 replace）
+    view2.dispatch({ selection: { anchor: 0, head: 5 } });
+    pressKey(replaceInput, "f", { ctrlKey: true });
+    expect(document.activeElement).toBe(searchInput);
+    expect(getSearchQuery(view2.state).search).toBe("alpha");
+    expect(getSearchQuery(view2.state).replace).toBe("REPL");
+    expect(searchInput.value).toBe("alpha");
+    expect(replaceInput.value).toBe("REPL");
+
+    openSourceModeSearch(view2, { replace: false });
+    expect(document.activeElement).toBe(searchInput);
+    expect(getSearchQuery(view2.state).search).toBe("alpha");
+    expect(getSearchQuery(view2.state).replace).toBe("REPL");
+
+    // 编辑器内容区的 Ctrl+F 走源码模式 keymap（openSourceFind），同样不清空 replace
+    const keydown = new KeyboardEvent("keydown", {
+      key: "f",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view2.contentDOM.dispatchEvent(keydown);
+    expect(keydown.defaultPrevented).toBe(true);
+    expect(getSearchQuery(view2.state).search).toBe("alpha");
+    expect(getSearchQuery(view2.state).replace).toBe("REPL");
+    expect(document.activeElement).toBe(searchInput);
+  });
+
+  it("匹配计数、上下切换、选项切换、全部替换、提示清理与正则非法提示", async () => {
+    const view = makeView("alpha beta alpha\nALPHA");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    const countEl = queryOf<HTMLElement>(panel, ".cm-search-count");
+    const hintEl = queryOf<HTMLElement>(panel, ".cm-search-hint");
+
+    typeInto(searchInput, "alpha");
+    // 默认不区分大小写：alpha / alpha / ALPHA
+    await expectCount(countEl, "3 处");
+
+    // 只改替换串不重算匹配，计数不闪「…」
+    typeInto(replaceInput, "Z");
+    expect(countEl.textContent).toBe("3 处");
+
+    pressKey(searchInput, "Enter");
+    await expectCount(countEl, "1/3");
+    expect(view.state.selection.main.from).toBe(0);
+    pressKey(searchInput, "Enter");
+    await expectCount(countEl, "2/3");
+    pressKey(searchInput, "Enter", { shiftKey: true });
+    await expectCount(countEl, "1/3");
+
+    // 切换「区分大小写」后命中数变为 2
+    const caseBox = queryOf<HTMLInputElement>(panel, 'input[name="case"]');
+    toggleBox(caseBox, true);
+    expect(getSearchQuery(view.state).caseSensitive).toBe(true);
+    // 当前选区仍落在第一个匹配上，因此显示序号/总数
+    await expectCount(countEl, "1/2");
+    expect((caseBox.closest(".cm-search-flag") as HTMLElement).classList.contains("cm-search-flag-on")).toBe(
+      true,
+    );
+
+    // 全部替换（真实按钮路径）并给出 inline 结果提示
+    typeInto(replaceInput, "X");
+    queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+    expect(view.state.doc.toString()).toBe("X beta X\nALPHA");
+    expect(hintEl.style.display).toBe("block");
+    expect(hintEl.classList.contains("cm-search-hint-error")).toBe(false);
+    expect(hintEl.textContent).toBe("已替换 2 处");
+
+    // 修改查找词后旧替换提示立即清除
+    typeInto(searchInput, "beta");
+    expect(hintEl.style.display).toBe("none");
+    expect(hintEl.textContent).toBe("");
+    await expectCount(countEl, "1 处");
+
+    // 非法正则：温和 inline 提示，不抛出、计数清空
+    typeInto(searchInput, "(");
+    const regexpBox = queryOf<HTMLInputElement>(panel, 'input[name="re"]');
+    toggleBox(regexpBox, true);
+    expect(getSearchQuery(view.state).valid).toBe(false);
+    expect(hintEl.textContent).toBe("正则表达式无效，请检查括号或转义符号");
+    expect(hintEl.classList.contains("cm-search-hint-error")).toBe(true);
+    expect(searchInput.getAttribute("aria-invalid")).toBe("true");
+    expect(countEl.textContent).toBe("");
+
+    // 修正正则后错误提示消失，旧「已替换」提示不会复活
+    typeInto(searchInput, "beta");
+    expect(searchInput.hasAttribute("aria-invalid")).toBe(false);
+    expect(hintEl.style.display).toBe("none");
+    await expectCount(countEl, "1 处");
+
+    // 关闭并回焦编辑器
+    pressKey(searchInput, "Escape");
+    expect(view.dom.querySelector(".cm-search")).toBeNull();
+    expect(searchPanelOpen(view.state)).toBe(false);
+    expect(view.hasFocus).toBe(true);
+  });
+
+  it("展开/收起按钮、全选、单个替换、IME 组合态与替换框 Esc 关闭", async () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: false });
+    const panel = panelOf(view);
+    const replaceRow = queryOf<HTMLElement>(panel, ".cm-search-row-replace");
+    const toggle = queryOf<HTMLButtonElement>(panel, ".cm-search-toggle");
+
+    toggle.click();
+    expect(replaceRow.style.display).toBe("flex");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("隐藏替换");
+    toggle.click();
+    expect(replaceRow.style.display).toBe("none");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("显示替换");
+    toggle.click();
+
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    typeInto(searchInput, "alpha");
+
+    // IME 组合态：Enter/Esc 不触发查找导航或关闭面板，Esc 也不得冒泡到 window
+    let windowSawComposingEscape = false;
+    const onWindow = (e: KeyboardEvent) => {
+      if (e.key === "Escape") windowSawComposingEscape = true;
+    };
+    window.addEventListener("keydown", onWindow);
+    try {
+      pressKey(searchInput, "Enter", { isComposing: true });
+      expect(view.state.selection.main.empty).toBe(true);
+      pressKey(searchInput, "Escape", { isComposing: true });
+    } finally {
+      window.removeEventListener("keydown", onWindow);
+    }
+    expect(windowSawComposingEscape).toBe(false);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    expect(panel.isConnected).toBe(true);
+
+    // 单次替换：先选中当前匹配，再点「替换」按钮（真实按钮路径）
+    pressKey(searchInput, "Enter");
+    expect(view.state.selection.main.from).toBe(0);
+    typeInto(replaceInput, "X");
+    queryOf<HTMLButtonElement>(panel, 'button[name="replace"]').click();
+    expect(view.state.doc.toString()).toBe("X beta alpha");
+
+    // 全选按钮选中全部（剩余 1 个 alpha）
+    queryOf<HTMLButtonElement>(panel, 'button[name="select"]').click();
+    expect(view.state.selection.ranges.length).toBe(1);
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      "alpha",
+    );
+
+    // 替换框内 Esc 关闭并回焦编辑器
+    pressKey(replaceInput, "Escape");
+    expect(view.dom.querySelector(".cm-search")).toBeNull();
+    expect(searchPanelOpen(view.state)).toBe(false);
+    expect(view.hasFocus).toBe(true);
+  });
+
+  it("替换提示超时自动消失，且在面板销毁后不再回写", async () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    const hintEl = queryOf<HTMLElement>(panel, ".cm-search-hint");
+
+    typeInto(searchInput, "alpha");
+    typeInto(replaceInput, "X");
+    vi.useFakeTimers();
+    try {
+      queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+      expect(hintEl.textContent).toBe("已替换 2 处");
+      vi.advanceTimersByTime(2300);
+      expect(hintEl.style.display).toBe("none");
+      expect(hintEl.textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 有效查找词可再次全部替换并给出提示
+    typeInto(searchInput, "beta");
+    typeInto(replaceInput, "Y");
+    queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+    expect(hintEl.textContent).toBe("已替换 1 处");
+    // 外部 setSearchQuery（非输入框 commit 路径）改查询也要清掉旧提示
+    view.dispatch({
+      effects: setSearchQuery.of(new SearchQuery({ search: "Y", replace: "Q" })),
+    });
+    expect(hintEl.style.display).toBe("none");
+    expect(hintEl.textContent).toBe("");
+    // 空查找点击全部替换：不残留旧提示，也不重播种
+    typeInto(searchInput, "");
+    expect(hintEl.style.display).toBe("none");
+    queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+    expect(hintEl.style.display).toBe("none");
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect(getSearchQuery(view.state).replace).toBe("Q");
+
+    // 面板销毁后提示定时器被清理：推进时间不抛错、不向已断开 DOM 回写
+    typeInto(searchInput, "Y");
+    typeInto(replaceInput, "Z");
+    vi.useFakeTimers();
+    try {
+      queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+      expect(hintEl.textContent).toBe("已替换 1 处");
+      view.destroy();
+      views.length = 0;
+      vi.advanceTimersByTime(3000);
+      expect(panel.isConnected).toBe(false);
+      expect(hintEl.textContent).toBe("已替换 1 处");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("匹配上限边界：恰好 9999 不标 +，10000 显示 9999+ 且替换提示一致", async () => {
+    const view9 = makeView("a ".repeat(9999));
+    openSourceModeSearch(view9, { replace: true });
+    const panel9 = panelOf(view9);
+    typeInto(queryOf<HTMLInputElement>(panel9, 'input[name="search"]'), "a");
+    await expectCount(queryOf<HTMLElement>(panel9, ".cm-search-count"), "9999 处");
+
+    const view10 = makeView("a ".repeat(10000));
+    openSourceModeSearch(view10, { replace: true });
+    const panel10 = panelOf(view10);
+    typeInto(queryOf<HTMLInputElement>(panel10, 'input[name="search"]'), "a");
+    await expectCount(queryOf<HTMLElement>(panel10, ".cm-search-count"), "9999+ 处");
+    queryOf<HTMLButtonElement>(panel10, 'button[name="replaceAll"]').click();
+    expect(queryOf<HTMLElement>(panel10, ".cm-search-hint").textContent).toBe("已替换 9999+ 处");
+    expect(view10.state.doc.toString().includes("a")).toBe(false);
+  });
+
+  it("编辑器内容区焦点下 Esc 优先关闭查找面板（非空选区也不会先折叠），并阻断冒泡", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    typeInto(searchInput, "alpha");
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    // 模拟焦点离开面板回到编辑器内容区（happy-dom 直接 focus 会触发其选区观察器竞态，
+    // 这里 blur 即可让 closeSearchPanel 不走额外回焦路径）
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(5);
+
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    let windowSawEscape = false;
+    const onWindow = (e: KeyboardEvent) => {
+      if (e.key === "Escape") windowSawEscape = true;
+    };
+    window.addEventListener("keydown", onWindow);
+    try {
+      view.contentDOM.dispatchEvent(event);
+    } finally {
+      window.removeEventListener("keydown", onWindow);
+    }
+    expect(event.defaultPrevented).toBe(true);
+    expect(windowSawEscape).toBe(false);
+    expect(searchPanelOpen(view.state)).toBe(false);
+    expect(view.dom.querySelector(".cm-search")).toBeNull();
+    // 非空选区不得被 simplifySelection 先折叠
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(5);
+  });
+
+  it("查找面板打开时，其它面板/对话框内的 Esc 不被捕获监听抢先消费", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: false });
+    expect(searchPanelOpen(view.state)).toBe(true);
+    const dialogInput = document.createElement("input");
+    view.dom.appendChild(dialogInput);
+    const event = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    dialogInput.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    expect(view.dom.querySelector(".cm-search")).not.toBeNull();
+
+    // 内容区 IME 组合态 Esc：不关闭面板、不 preventDefault，但阻断冒泡
+    let windowSaw = false;
+    const onWindow = (e: KeyboardEvent) => {
+      if (e.key === "Escape") windowSaw = true;
+    };
+    window.addEventListener("keydown", onWindow);
+    const composing = new KeyboardEvent("keydown", {
+      key: "Escape",
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    try {
+      view.contentDOM.dispatchEvent(composing);
+    } finally {
+      window.removeEventListener("keydown", onWindow);
+    }
+    expect(composing.defaultPrevented).toBe(false);
+    expect(windowSaw).toBe(false);
+    expect(searchPanelOpen(view.state)).toBe(true);
+  });
+
+  it("无效查询（空/非法正则）下导航与替换命令不回退 CM openSearchPanel 重播种查询", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    // 编辑器存在非空选区：若回退 openSearchPanel，defaultQuery 会用它覆盖 search 并清空 replace
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    typeInto(replaceInput, "KEEP");
+
+    // 空查找：next / prev / select / replace 按钮与 F3 都不得重播种
+    queryOf<HTMLButtonElement>(panel, 'button[name="next"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="prev"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="select"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="replace"]').click();
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect(getSearchQuery(view.state).replace).toBe("KEEP");
+
+    // 非法正则：Enter（replaceInput）/ F3 / 按钮路径同样不得重播种
+    typeInto(searchInput, "(");
+    const regexpBox = queryOf<HTMLInputElement>(panel, 'input[name="re"]');
+    toggleBox(regexpBox, true);
+    expect(getSearchQuery(view.state).valid).toBe(false);
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    replaceInput.focus();
+    pressKey(replaceInput, "Enter");
+    pressKey(searchInput, "F3");
+    queryOf<HTMLButtonElement>(panel, 'button[name="next"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="prev"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="select"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="replace"]').click();
+    queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+    expect(getSearchQuery(view.state).search).toBe("(");
+    expect(getSearchQuery(view.state).replace).toBe("KEEP");
+    expect(view.state.doc.toString()).toBe("alpha beta alpha");
+    const hintEl = queryOf<HTMLElement>(panel, ".cm-search-hint");
+    expect(hintEl.classList.contains("cm-search-hint-error")).toBe(true);
+    expect(document.activeElement).toBe(searchInput);
+    expect(searchPanelOpen(view.state)).toBe(true);
+  });
+
+  it("面板未打开且查询无效时 F3 仍打开查找面板（保留 CM 回退语义）", () => {
+    const view = makeView("alpha beta alpha");
+    expect(searchPanelOpen(view.state)).toBe(false);
+    const event = new KeyboardEvent("keydown", {
+      key: "F3",
+      bubbles: true,
+      cancelable: true,
+    });
+    view.contentDOM.dispatchEvent(event);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    const panel = panelOf(view);
+    expect(document.activeElement).toBe(queryOf<HTMLInputElement>(panel, 'input[name="search"]'));
+  });
+
+  it("prefers-reduced-motion 下不播放入场动画，常规下仅用 opacity/transform", () => {
+    const originalMatchMedia = window.matchMedia;
+    const proto = HTMLElement.prototype as unknown as { animate?: unknown };
+    const originalAnimate = proto.animate;
+    const animate = vi.fn();
+    proto.animate = animate;
+    const fakeMatchMedia = (matches: boolean) =>
+      vi.fn(() => ({
+        matches,
+        media: "",
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+    try {
+      window.matchMedia = fakeMatchMedia(true);
+      const reduceView = makeView("alpha");
+      openSourceModeSearch(reduceView, { replace: false });
+      expect(panelOf(reduceView)).not.toBeNull();
+      expect(animate).not.toHaveBeenCalled();
+
+      window.matchMedia = fakeMatchMedia(false);
+      const normalView = makeView("alpha");
+      openSourceModeSearch(normalView, { replace: false });
+      expect(animate).toHaveBeenCalledTimes(1);
+      const [frames, options] = animate.mock.calls[0] as [
+        Array<Record<string, unknown>>,
+        Record<string, unknown>,
+      ];
+      for (const frame of frames) {
+        for (const key of Object.keys(frame)) {
+          expect(["opacity", "transform"]).toContain(key);
+        }
+      }
+      expect(options).toMatchObject({ duration: 140 });
+      expect(frames[0]).toEqual({ opacity: 0, transform: "translateY(-4px)" });
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      if (originalAnimate === undefined) delete proto.animate;
+      else proto.animate = originalAnimate;
+    }
+  });
+});

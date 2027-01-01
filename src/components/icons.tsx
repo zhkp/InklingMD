@@ -152,12 +152,7 @@ export function IconHelpCircle(props: IconProps) {
 
 /** 关闭 */
 export function IconX(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="M18 6 6 18" />
-      <path d="m6 6 12 12" />
-    </Svg>
-  );
+  return <GlyphIcon glyph="x" {...props} />;
 }
 
 /** 左右交换（分屏） */
@@ -174,20 +169,12 @@ export function IconArrowLeftRight(props: IconProps) {
 
 /** 下箭头（展开） */
 export function IconChevronDown(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="m6 9 6 6 6-6" />
-    </Svg>
-  );
+  return <GlyphIcon glyph="chevronDown" {...props} />;
 }
 
 /** 右箭头（折叠） */
 export function IconChevronRight(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <path d="m9 18 6-6-6-6" />
-    </Svg>
-  );
+  return <GlyphIcon glyph="chevronRight" {...props} />;
 }
 
 /** 下载/导出 */

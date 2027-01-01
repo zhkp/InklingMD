@@ -3,8 +3,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { openSearchPanel, replaceNext } from "@codemirror/search";
 import { createSourceModeExtensions } from "../../lib/codemirror-shared";
+import { openSourceModeSearch } from "../../lib/source-mode-search-panel";
 import {
   extractMarkdownOutline,
   findActiveMarkdownHeadingIndexByLine,
@@ -353,15 +353,14 @@ export function SourceModeEditor({
     // 初始通知大纲
     notifyOutline(view);
 
-    // 注册查找命令路由：全局 Ctrl+F/Ctrl+R 在源码模式打开 CM 内置面板（issue #29）
+    // 注册查找命令路由：全局 Ctrl+F/Ctrl+R 在源码模式打开中文查找/替换面板（#29/#501）
     registerSourceModeSearch(filePath, (opts) => {
       const v = viewRef.current;
       if (!v) return;
       // 新版 @codemirror/search 无独立 replace 命令：替换框内建在搜索面板里。
-      // replace 模式用 replaceNext（未选中匹配时打开面板，否则逐个替换）。
-      const cmd = opts.replace ? replaceNext : openSearchPanel;
-      cmd(v);
-      v.focus();
+      // 查找面板由 createPanel 接管（中文文案/计数/可折叠替换行）；Ctrl+R 展开替换行，
+      // 焦点交还面板输入框（不再在打开后调用 v.focus() 抢走焦点）。
+      openSourceModeSearch(v, { replace: opts.replace });
     });
     // 进入源码模式的滚动恢复（issue #136）：内容锚点优先——把进入前
     // WYSIWYG 视口顶部那段内容对应的 markdown 偏移（initialAnchorOffset）

@@ -146,6 +146,13 @@ export const ICON_GLYPHS = {
     { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } },
   ],
   check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  // #501：源码模式查找/替换面板（命令式 DOM 渲染，与 icons.tsx 同名图标同几何）
+  x: [
+    { tag: "path", attrs: { d: "M18 6 6 18" } },
+    { tag: "path", attrs: { d: "m6 6 12 12" } },
+  ],
+  chevronDown: [{ tag: "path", attrs: { d: "m6 9 6 6 6-6" } }],
+  chevronRight: [{ tag: "path", attrs: { d: "m9 18 6-6-6-6" } }],
 } as const satisfies Record<string, readonly IconNode[]>;
 
 export type IconGlyphName = keyof typeof ICON_GLYPHS;
