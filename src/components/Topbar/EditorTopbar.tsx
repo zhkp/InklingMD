@@ -6,6 +6,8 @@ import { SaveIndicator } from "./SaveIndicator";
 import { ExportMenu } from "./ExportMenu";
 import { ThemeMenu } from "./ThemeMenu";
 import { MoreMenu } from "./MoreMenu";
+import { untitledLabel } from "../../lib/path-utils";
+import { formatBinding } from "../../store/shortcuts";
 import {
   IconPanelLeft,
   IconCode,
@@ -17,6 +19,7 @@ interface EditorTopbarProps {
   onToggleSourceMode: () => void;
   onToggleZenMode: () => void;
   onToggleSidebar: () => void;
+  onNewDocument: () => void;
   onOpenShortcuts: () => void;
   onOpenSettings: () => void;
   getEditor: () => Editor | undefined;
@@ -28,6 +31,7 @@ export function EditorTopbar({
   onToggleSourceMode,
   onToggleZenMode,
   onToggleSidebar,
+  onNewDocument,
   onOpenShortcuts,
   onOpenSettings,
   getEditor,
@@ -35,6 +39,14 @@ export function EditorTopbar({
   const [exportOpen, setExportOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  // 未命名草稿：顶栏名称与标签页同一口径（「未命名 N」），并明示尚未落盘（#498）
+  const isUntitled = currentFile.startsWith("untitled-");
+  const displayName = isUntitled
+    ? untitledLabel(currentFile)
+    : currentFile.split(/[\\/]/).pop();
+  const fileTitle = isUntitled
+    ? `${displayName}（尚未保存到磁盘，${formatBinding("mod+s")} 另存为）`
+    : currentFile;
 
   // #188：任一顶栏下拉打开时按 Esc 关闭（菜单自身只处理方向键/聚焦）
   useEffect(() => {
@@ -60,17 +72,8 @@ export function EditorTopbar({
         >
           <IconPanelLeft size={15} />
         </button>
-        <span
-          className="topbar-file"
-          title={
-            currentFile.startsWith("untitled-")
-              ? "未命名草稿（Ctrl+S 另存为）"
-              : currentFile
-          }
-        >
-          {currentFile.startsWith("untitled-")
-            ? "未命名草稿"
-            : currentFile.split(/[\\/]/).pop()}
+        <span className="topbar-file" title={fileTitle}>
+          {displayName}
         </span>
         <SaveIndicator />
       </div>
@@ -121,6 +124,7 @@ export function EditorTopbar({
           }}
           zenMode={false}
           onToggleZen={onToggleZenMode}
+          onNewDocument={onNewDocument}
           onOpenShortcuts={onOpenShortcuts}
           onOpenSettings={onOpenSettings}
         />

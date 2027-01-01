@@ -146,6 +146,22 @@ export const ICON_GLYPHS = {
     { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } },
   ],
   check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  // #498：新建入口（与 IconFolder / IconFileText 同几何风格：文件/文件夹轮廓 + 加号）
+  plus: [
+    { tag: "path", attrs: { d: "M5 12h14" } },
+    { tag: "path", attrs: { d: "M12 5v14" } },
+  ],
+  filePlus: [
+    { tag: "path", attrs: { d: "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" } },
+    { tag: "polyline", attrs: { points: "14 2 14 8 20 8" } },
+    { tag: "line", attrs: { x1: 12, x2: 12, y1: 18, y2: 12 } },
+    { tag: "line", attrs: { x1: 9, x2: 15, y1: 15, y2: 15 } },
+  ],
+  folderPlus: [
+    { tag: "path", attrs: { d: "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" } },
+    { tag: "line", attrs: { x1: 12, x2: 12, y1: 10, y2: 16 } },
+    { tag: "line", attrs: { x1: 9, x2: 15, y1: 13, y2: 13 } },
+  ],
 } as const satisfies Record<string, readonly IconNode[]>;
 
 export type IconGlyphName = keyof typeof ICON_GLYPHS;

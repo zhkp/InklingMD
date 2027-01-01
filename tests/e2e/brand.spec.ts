@@ -97,7 +97,7 @@ for (const mode of ["light", "dark"] as const) {
     await expect(accent).toHaveText("MD");
     const accentColor = await accent.evaluate((element) => getComputedStyle(element).color);
     const primaryBg = await emptyState
-      .getByRole("button", { name: "打开文件夹", exact: true })
+      .getByRole("button", { name: "新建文档", exact: true })
       .evaluate((element) => getComputedStyle(element).backgroundColor);
     expect(accentColor).toBe(primaryBg);
     const headingAfter = await title.evaluate(
@@ -105,7 +105,7 @@ for (const mode of ["light", "dark"] as const) {
     );
     expect(headingAfter).toBe("none");
     await expect(description).toHaveText(
-      "打开文件夹或 Markdown 文件，在安静的纸面上开始书写",
+      "新建一篇文档，或打开文件夹 / Markdown 文件",
     );
     await expect(emptyState).toHaveCSS("background-image", "none");
     const aura = await emptyState.evaluate((element) => {
@@ -120,6 +120,7 @@ for (const mode of ["light", "dark"] as const) {
     expect(aura.backgroundImage).toMatch(/(?:transparent|rgba\(0, 0, 0, 0\)) 70%\)$/);
     expect(aura.pointerEvents).toBe("none");
     expect(aura.animationName).toBe("empty-aura-breathe");
+    await expect(emptyState.getByRole("button", { name: "新建文档", exact: true })).toBeVisible();
     await expect(emptyState.getByRole("button", { name: "打开文件夹", exact: true })).toBeVisible();
     await expect(emptyState.getByRole("button", { name: "打开文件", exact: true })).toBeVisible();
     const titleBox = await title.boundingBox();
@@ -163,7 +164,7 @@ for (const theme of SELF_THEME_ACCENTS) {
     // "rgb(r, g, b)" → "rgba(r, g, b, "（计算样式里半透明色以 rgba 呈现的前缀）
     const accentRgbaPrefix = accent.replace("rgb(", "rgba(").replace(")", ", ");
     const mdColor = emptyState.locator(".empty-state-wordmark-accent");
-    const primary = emptyState.getByRole("button", { name: "打开文件夹", exact: true });
+    const primary = emptyState.getByRole("button", { name: "新建文档", exact: true });
     await expect
       .poll(() => mdColor.evaluate((element) => getComputedStyle(element).color))
       .toBe(accent);

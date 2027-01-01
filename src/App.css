@@ -378,6 +378,16 @@ button.save-indicator:focus-visible {
   outline-offset: 2px;
   border-radius: 3px;
 }
+/* 未命名草稿提示（#498）：强调色可点击，明示尚未落盘与另存为出口 */
+.save-indicator.save-draft {
+  color: var(--accent);
+  font-weight: 500;
+}
+button.save-indicator.save-draft:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .topbar-actions {
   display: flex;
@@ -698,6 +708,10 @@ button.save-indicator:focus-visible {
 }
 .empty-state-action:active {
   transform: translateY(0);
+}
+/* 键盘焦点环：主按钮自带投影，显式覆盖保证 --ring 可见（#498） */
+.empty-state-action:focus-visible {
+  box-shadow: var(--ring);
 }
 
 /* 编辑器根容器：占满编辑区宽度，工具栏横跨，内容居中 */

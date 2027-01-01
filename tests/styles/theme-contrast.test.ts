@@ -417,3 +417,35 @@ describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不�
     expect(declOf("src/App.css", `${card}-lang`, "border-radius")).toBe("var(--radius-sm)");
   });
 });
+
+describe("#498 新建入口与草稿提示对比度矩阵", () => {
+  it("欢迎页主按钮「新建文档」文字（--accent-fg on --accent）在浅/深基线达 AA", () => {
+    expectAA("light 主按钮", contrastRatio(light.get("--accent-fg"), light.get("--accent")));
+    expectAA("dark 主按钮", contrastRatio(dark.get("--accent-fg"), dark.get("--accent")));
+  });
+
+  it("侧栏「+」图标 / 草稿保存提示 / 菜单说明 / 固定标签在浅/深基线均达标", () => {
+    for (const [name, theme] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      // 侧栏 + 图标：--accent on --sidebar-bg ≥3:1；hover 底上 --accent-hover 达 AA
+      expectUI(`${name} 侧栏新建图标`, ratioOn(theme, "--accent", "--sidebar-bg"));
+      expectAA(
+        `${name} 侧栏新建图标 hover`,
+        ratioOn(theme, "--accent-hover", "--sidebar-bg", ["--accent-subtle"]),
+      );
+      // 草稿保存提示（顶栏可点击按钮）：静息与 hover 均达 AA
+      expectAA(`${name} 草稿保存提示`, ratioOn(theme, "--accent", "--topbar-bg"));
+      expectAA(`${name} 草稿保存提示 hover`, ratioOn(theme, "--accent-hover", "--topbar-bg"));
+      // 菜单说明 / 禁用项文字（浮层底及 hover 浅青底）
+      expectAA(`${name} 菜单说明文字`, ratioOn(theme, "--text-muted", "--bg-elevated"));
+      expectAA(
+        `${name} 菜单 hover 说明文字`,
+        ratioOn(theme, "--text-muted", "--bg-elevated", ["--accent-subtle"]),
+      );
+      // 键帽与「固定」标记：--text-muted on --bg-subtle
+      expectAA(`${name} 键帽/固定标签`, ratioOn(theme, "--text-muted", "--bg-subtle"));
+    }
+  });
+});

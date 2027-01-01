@@ -1,5 +1,6 @@
-// 保存状态指示器：显示文件已删除 / 保存失败 / 冲突 / 保存中 / 未保存 / 已保存时间
+// 保存状态指示器：显示文件已删除 / 保存失败 / 冲突 / 保存中 / 草稿未落盘 / 未保存 / 已保存时间
 import { useWorkspace } from "../../store/workspace";
+import { formatBinding } from "../../store/shortcuts";
 
 export function SaveIndicator() {
   const dirty = useWorkspace((s) => s.dirty);
@@ -11,6 +12,10 @@ export function SaveIndicator() {
   const deletedOnDisk = useWorkspace(
     (s) => s.openTabs.find((t) => t.path === s.activeTabPath)?.deletedOnDisk ?? false,
   );
+  const isUntitled = useWorkspace(
+    (s) => s.openTabs.find((t) => t.path === s.activeTabPath)?.isUntitled ?? false,
+  );
+  const saveShortcut = formatBinding("mod+s");
 
   if (deletedOnDisk) {
     // #363：文件已不在磁盘原处，自动保存已暂停；点击由用户选择重新创建 / 另存为
@@ -43,6 +48,20 @@ export function SaveIndicator() {
     );
   }
   if (saving) return <span className="save-indicator">保存中…</span>;
+  if (isUntitled) {
+    // 未命名草稿：永远尚未落盘，无论是否已输入内容都要明示去向（#498）。
+    // 点击等同 Ctrl/Cmd+S 另存为，给出可见的出口而不只是状态文字。
+    return (
+      <button
+        type="button"
+        className="save-indicator save-draft"
+        title={`尚未保存到磁盘，点击或按 ${saveShortcut} 另存为`}
+        onClick={() => void saveCurrent({ interactive: true })}
+      >
+        未保存草稿 · {saveShortcut} 另存为
+      </button>
+    );
+  }
   if (dirty) return <span className="save-indicator">未保存</span>;
   if (lastSavedAt) {
     const t = new Date(lastSavedAt).toLocaleTimeString();

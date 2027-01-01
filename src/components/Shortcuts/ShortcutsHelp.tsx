@@ -14,7 +14,7 @@ import "./ShortcutsHelp.css";
 
 interface ShortcutGroup {
   title: string;
-  items: { keys: string; desc: string }[];
+  items: { keys: string; desc: string; reserved?: boolean }[];
 }
 
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -44,14 +44,14 @@ const STATIC_GROUPS: ShortcutGroup[] = [
       { keys: `${MOD}+I`, desc: "斜体" },
       { keys: `${MOD}+E`, desc: "行内代码" },
       { keys: `${MOD}+${ALT}+X`, desc: "删除线" },
-      { keys: `${MOD}+K`, desc: "插入链接（粘贴 URL 时自动）" },
+      { keys: `${MOD}+K`, desc: "插入链接（粘贴 URL 时自动）", reserved: true },
     ],
   },
   {
     title: "块级元素",
     items: [
       { keys: `${MOD}+${ALT}+1 … 6`, desc: "转为 H1 ~ H6" },
-      { keys: `${MOD}+${ALT}+0`, desc: "转为段落" },
+      { keys: `${MOD}+${ALT}+0`, desc: "转为段落", reserved: true },
       { keys: `${MOD}+${ALT}+7`, desc: "有序列表" },
       { keys: `${MOD}+${ALT}+8`, desc: "无序列表" },
       { keys: `${MOD}+${ALT}+C`, desc: "代码块" },
@@ -69,10 +69,11 @@ const STATIC_GROUPS: ShortcutGroup[] = [
   {
     title: "文件与编辑",
     items: [
-      { keys: `${MOD}+S`, desc: "保存当前文件" },
+      { keys: formatBinding("mod+n"), desc: "新建未命名草稿", reserved: true },
+      { keys: `${MOD}+S`, desc: "保存当前文件", reserved: true },
       { keys: `${MOD}+F`, desc: "查找替换（当前文件）" },
-      { keys: `${MOD}+R`, desc: "替换（当前文件）" },
-      { keys: `${MOD}+${SHIFT}+F`, desc: "全局搜索（工作区所有文件）" },
+      { keys: `${MOD}+R`, desc: "替换（当前文件）", reserved: true },
+      { keys: `${MOD}+${SHIFT}+F`, desc: "全局搜索（工作区所有文件）", reserved: true },
       { keys: `${MOD}+Z`, desc: "撤销" },
       { keys: `${MOD}+${SHIFT}+Z`, desc: "重做" },
       { keys: `${MOD}+X / C / V`, desc: "剪切 / 复制 / 粘贴" },
@@ -81,10 +82,10 @@ const STATIC_GROUPS: ShortcutGroup[] = [
   {
     title: "视图与布局",
     items: [
-      { keys: `F11`, desc: "禅模式（隐藏所有 UI，纯编辑）" },
+      { keys: `F11`, desc: "禅模式（隐藏所有 UI，纯编辑）", reserved: true },
       { keys: `Esc`, desc: "退出禅模式" },
       { keys: `${MOD}+滚轮`, desc: "放大 / 缩小文档（50% ~ 300%）" },
-      { keys: `${MOD}+0`, desc: "重置缩放到 100%" },
+      { keys: `${MOD}+0`, desc: "重置缩放到 100%", reserved: true },
     ],
   },
 ];
@@ -141,7 +142,18 @@ export function ShortcutsHelp({ onClose, onCustomize }: ShortcutsHelpProps) {
               <ul className="shortcuts-list">
                 {g.items.map((it) => (
                   <li key={`${g.title}-${it.desc}`} className="shortcuts-row">
-                    <span className="shortcuts-desc">{it.desc}</span>
+                    <span className="shortcuts-desc">
+                      {it.desc}
+                      {it.reserved && (
+                        <span
+                          className="shortcuts-reserved"
+                          title="固定快捷键，不可自定义"
+                          aria-label="固定快捷键"
+                        >
+                          固定
+                        </span>
+                      )}
+                    </span>
                     <kbd className="shortcuts-keys">{it.keys}</kbd>
                   </li>
                 ))}
@@ -152,6 +164,7 @@ export function ShortcutsHelp({ onClose, onCustomize }: ShortcutsHelpProps) {
         <div className="shortcuts-footer">
           <span className="shortcuts-hint">
             {MAC ? "⌘ = Command, ⌥ = Option, ⇧ = Shift" : "Ctrl = Control, Alt, Shift"}
+            {" · "}标有「固定」的快捷键不可自定义
           </span>
           {onCustomize && (
             <button className="shortcuts-customize" onClick={onCustomize}>

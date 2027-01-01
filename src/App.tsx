@@ -37,7 +37,7 @@ import { useSessionTabsSync } from "./lib/useSessionTabsSync";
 import { useCursorCheckpoint } from "./lib/useCursorCheckpoint";
 import { type EditorOutlineSnapshot } from "./lib/outline";
 import { useOutline } from "./store/outline";
-import { IconFileText, IconFolder, IconPanelLeft } from "./components/icons";
+import { IconFilePlus, IconFileText, IconFolder, IconPanelLeft } from "./components/icons";
 import { openStandaloneFileEntry, openWorkspaceEntry } from "./lib/openEntries";
 import "./App.css";
 
@@ -187,24 +187,28 @@ function App() {
   // 稳定引用：避免 OutlinePanel 列表项 memo 因 getEditor 身份变化失效
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
 
+  // 新建未命名草稿并聚焦编辑区（#498）：
+  // Ctrl/Cmd+N、欢迎页「新建文档」、侧栏「+」与更多菜单共用同一入口，避免多份聚焦逻辑漂移。
+  const handleNewDocument = useCallback(() => {
+    pendingFocusRef.current = true;
+    useWorkspace.getState().newTab();
+    // 编辑器实例现在跨 tab 复用（#426），不会再因重挂触发 onReady → 这里显式聚焦：
+    // 新建草稿后焦点若停在侧边栏/标签栏，用户直接输入会丢字。
+    requestAnimationFrame(() => {
+      const editor = getEditor();
+      // 空状态下编辑器可能还在创建：此时必须保留 pendingFocusRef，
+      // 由随后触发的 onReady 接手聚焦；提前清掉会让首字丢失（#431 评审）。
+      if (!editor) return;
+      pendingFocusRef.current = false;
+      editor.action((ctx) => {
+        ctx.get(editorViewCtx).focus();
+      });
+    });
+  }, [getEditor]);
+
   // 全局快捷键（自定义绑定经 useShortcuts store 生效）
   useGlobalShortcuts({
-    onNewTab: () => {
-      pendingFocusRef.current = true;
-      useWorkspace.getState().newTab();
-      // 编辑器实例现在跨 tab 复用（#426），不会再因重挂触发 onReady → 这里显式聚焦：
-      // 新建草稿后焦点若停在侧边栏/标签栏，用户直接输入会丢字。
-      requestAnimationFrame(() => {
-        const editor = getEditor();
-        // 空状态下编辑器可能还在创建：此时必须保留 pendingFocusRef，
-        // 由随后触发的 onReady 接手聚焦；提前清掉会让首字丢失（#431 评审）。
-        if (!editor) return;
-        pendingFocusRef.current = false;
-        editor.action((ctx) => {
-          ctx.get(editorViewCtx).focus();
-        });
-      });
-    },
+    onNewTab: handleNewDocument,
     // 模态类快捷键一律走 requestModal：互斥规则只在这一处生效
     openGlobalSearch: () => requestModal("globalSearch"),
     openQuickOpen: () => requestModal("quickOpen"),
@@ -305,7 +309,7 @@ function App() {
     <main className="app-shell">
       <TitleBar />
       <div className="app-main" style={appMainStyle}>
-      {sidebarVisible && <Sidebar />}
+      {sidebarVisible && <Sidebar onNewDocument={handleNewDocument} />}
       {sidebarVisible && (
         <PanelResizer
           side="sidebar"
@@ -324,6 +328,7 @@ function App() {
               onToggleSourceMode={() => useWorkspace.getState().toggleTabSourceMode()}
               onToggleZenMode={toggleZenMode}
               onToggleSidebar={toggleSidebar}
+              onNewDocument={handleNewDocument}
               onOpenShortcuts={() => requestModal("shortcutsHelp")}
               onOpenSettings={() => requestModal("settings")}
               getEditor={getEditor}
@@ -351,11 +356,20 @@ function App() {
             <h2>
               Inkling<span className="empty-state-wordmark-accent">MD</span>
             </h2>
-            <p>打开文件夹或 Markdown 文件，在安静的纸面上开始书写</p>
+            <p>新建一篇文档，或打开文件夹 / Markdown 文件</p>
             <div className="empty-state-actions">
               <button
                 type="button"
                 className="empty-state-action empty-state-action-primary"
+                aria-label="新建文档"
+                onClick={handleNewDocument}
+              >
+                <IconFilePlus size={16} />
+                新建文档
+              </button>
+              <button
+                type="button"
+                className="empty-state-action empty-state-action-secondary"
                 aria-label="打开文件夹"
                 onClick={() => void openWorkspaceEntry()}
               >

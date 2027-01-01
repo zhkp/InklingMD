@@ -103,7 +103,7 @@ describe("Sidebar 文件树", () => {
       ]),
       loadedDirs: new Set(["/workspace", "/workspace/docs"]),
     });
-    render(<Sidebar />);
+    render(<Sidebar onNewDocument={() => {}} />);
 
     expect(screen.queryByText("readme.md")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("docs"));
@@ -116,7 +116,7 @@ describe("Sidebar 文件树", () => {
       tree: dir("/workspace", [dir("/workspace/docs")]),
       loadDirectory,
     });
-    render(<Sidebar />);
+    render(<Sidebar onNewDocument={() => {}} />);
 
     fireEvent.click(screen.getByText("docs"));
 
@@ -130,7 +130,7 @@ describe("Sidebar 文件树", () => {
     );
     useWorkspace.setState({ tree: dir("/workspace", files) });
 
-    const { container } = render(<Sidebar />);
+    const { container } = render(<Sidebar onNewDocument={() => {}} />);
     const renderedRows = container.querySelectorAll("[data-tree-row]");
     const spacer = container.querySelector<HTMLElement>(".workspace-tree-spacer");
 
@@ -145,7 +145,7 @@ describe("Sidebar 文件树", () => {
     );
     useWorkspace.setState({ tree: dir("/workspace", files) });
 
-    render(<Sidebar />);
+    render(<Sidebar onNewDocument={() => {}} />);
 
     const actionListeners = addSpy.mock.calls.filter(
       ([eventName]) => eventName === "inkling-tree-action",
@@ -159,7 +159,7 @@ describe("Sidebar 文件树", () => {
       tree: dir("/workspace", [file("/workspace/guide.markdown")]),
       openFile,
     });
-    render(<Sidebar />);
+    render(<Sidebar onNewDocument={() => {}} />);
 
     fireEvent.click(screen.getByText("guide.markdown"));
     expect(openFile).toHaveBeenCalledWith("/workspace/guide.markdown");
@@ -171,7 +171,7 @@ describe("Sidebar 文件树", () => {
     const tree = dir("/workspace", [file("/workspace/slow.md")]);
     useWorkspace.setState({ tree });
 
-    const { container } = render(<Sidebar />);
+    const { container } = render(<Sidebar onNewDocument={() => {}} />);
     const scroll = container.querySelector<HTMLElement>(".workspace-tree-scroll");
     expect(scroll).not.toBeNull();
     scroll!.scrollTop = 56;
@@ -211,7 +211,7 @@ describe("Sidebar 文件树", () => {
       tree: dir("/workspace", [file("/workspace/retry.md")]),
     });
 
-    const { container } = render(<Sidebar />);
+    const { container } = render(<Sidebar onNewDocument={() => {}} />);
     const scroll = container.querySelector(".workspace-tree-scroll");
     fireEvent.click(screen.getByText("retry.md"));
 
