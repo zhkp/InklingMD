@@ -2,7 +2,12 @@
 import { useWorkspace } from "../../store/workspace";
 import { formatBinding } from "../../store/shortcuts";
 
-export function SaveIndicator() {
+interface SaveIndicatorProps {
+  /** 窄编辑区紧凑模式：只显示「未保存草稿」，完整另存为提示保留在 title（#498 Codex 评审） */
+  compact?: boolean;
+}
+
+export function SaveIndicator({ compact = false }: SaveIndicatorProps) {
   const dirty = useWorkspace((s) => s.dirty);
   const saving = useWorkspace((s) => s.saving);
   const saveError = useWorkspace((s) => s.saveError);
@@ -58,7 +63,10 @@ export function SaveIndicator() {
         title={`尚未保存到磁盘，点击或按 ${saveShortcut} 另存为`}
         onClick={() => void saveCurrent({ interactive: true })}
       >
-        未保存草稿 · {saveShortcut} 另存为
+        <span className="save-draft-label">未保存草稿</span>
+        {!compact && (
+          <span className="save-draft-detail">· {saveShortcut} 另存为</span>
+        )}
       </button>
     );
   }

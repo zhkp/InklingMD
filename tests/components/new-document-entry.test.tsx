@@ -229,6 +229,15 @@ describe("#498 草稿标识一致与未落盘提示", () => {
     expect(saveCurrent).toHaveBeenCalledWith({ interactive: true });
   });
 
+  it("窄编辑区 compact 模式：只显示「未保存草稿」，完整另存为提示保留在 title（Codex P2）", () => {
+    render(<SaveIndicator compact />);
+    const btn = screen.getByRole("button", { name: /未保存草稿/ });
+    expect(btn.textContent).toBe("未保存草稿");
+    expect(btn.textContent).not.toContain("另存为");
+    expect(btn.getAttribute("title")).toContain("另存为");
+    expect(btn.getAttribute("title")).toContain(formatBinding("mod+s"));
+  });
+
   it("顶栏与标签页同名「未命名 2」且 title 说明尚未保存到磁盘", () => {
     const { container } = render(
       <EditorTopbar

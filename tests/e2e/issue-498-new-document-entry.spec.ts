@@ -214,6 +214,39 @@ test.describe("#498 新建文档入口", () => {
     await expect(editor).toContainText("快捷键收起菜单", { timeout: 5_000 });
   });
 
+  test("窄窗口 720×800：草稿保存提示紧凑显示，顶栏文件名与右侧控件不被裁切（Codex P2）", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.locator(".empty-state").getByRole("button", { name: "新建文档", exact: true }).click();
+    await expect(page.locator(".ProseMirror")).toBeVisible({ timeout: 10_000 });
+    // 宽屏下完整显示另存为说明
+    const indicator = page.locator(".save-indicator.save-draft");
+    await expect(indicator.locator(".save-draft-detail")).toBeVisible();
+
+    // 切到受支持的 720px 窄窗口（默认侧栏可见，编辑区约 480px）
+    await page.setViewportSize({ width: 720, height: 800 });
+    await expect(indicator.locator(".save-draft-detail")).toHaveCount(0);
+    await expect(indicator.locator(".save-draft-label")).toHaveText("未保存草稿");
+    await expect(indicator).toHaveAttribute("title", /另存为/);
+    await expect(indicator).toHaveAttribute("title", /Ctrl\+S|⌘\+S/);
+
+    const layout = await page.evaluate(() => {
+      const topbar = document.querySelector<HTMLElement>(".editor-topbar")!;
+      const file = document.querySelector<HTMLElement>(".topbar-file")!;
+      const actions = [...document.querySelectorAll<HTMLElement>(".topbar-actions .topbar-btn")];
+      const last = actions[actions.length - 1].getBoundingClientRect();
+      return {
+        fileWidth: file.getBoundingClientRect().width,
+        lastRight: last.right,
+        topbarRight: topbar.getBoundingClientRect().right,
+      };
+    });
+    // 文件名不再被挤到只剩几像素；右侧控件完整落在顶栏内
+    expect(layout.fileWidth).toBeGreaterThanOrEqual(40);
+    expect(layout.lastRight).toBeLessThanOrEqual(layout.topbarRight + 1);
+  });
+
   test("快捷键帮助列出「新建未命名草稿」与 Ctrl/Cmd+N，并标记固定快捷键", async ({ page }) => {
     await openMockWorkspace(page);
     await openFile(page, "readme.md");
