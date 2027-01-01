@@ -132,6 +132,18 @@ export function ShortcutsCustomize({ onClose }: { onClose: () => void }) {
             );
           })}
           {error && <div className="sc-error">{error}</div>}
+          {/* #498：固定快捷键清单——用户不必试错就知道哪些键位不可改绑 */}
+          <section className="sc-reserved" aria-label="固定快捷键">
+            <h4 className="sc-reserved-title">固定快捷键（不可修改）</h4>
+            <ul className="sc-reserved-list">
+              {RESERVED_SHORTCUTS.map((r) => (
+                <li key={r.binding} className="sc-reserved-row">
+                  <span className="sc-reserved-name">{r.desc}</span>
+                  <kbd className="sc-reserved-keys">{formatBinding(r.binding)}</kbd>
+                </li>
+              ))}
+            </ul>
+          </section>
         </div>
         <div className="sc-footer">
           <span className="sc-hint">点击按键输入框并按下组合键，Esc 取消捕获</span>

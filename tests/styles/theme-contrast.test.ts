@@ -417,3 +417,67 @@ describe("#477 代码卡片与编辑纸面的区分度门禁（外壳层次不�
     expect(declOf("src/App.css", `${card}-lang`, "border-radius")).toBe("var(--radius-sm)");
   });
 });
+
+describe("#498 新建入口与草稿提示对比度矩阵", () => {
+  it("欢迎页主按钮「新建文档」文字（--accent-fg on --accent）在浅/深基线达 AA", () => {
+    expectAA("light 主按钮", contrastRatio(light.get("--accent-fg"), light.get("--accent")));
+    expectAA("dark 主按钮", contrastRatio(dark.get("--accent-fg"), dark.get("--accent")));
+  });
+
+  it("侧栏「+」图标 / 草稿保存提示 / 菜单说明 / 固定标签在浅/深基线均达标", () => {
+    for (const [name, theme] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      // 侧栏 + 图标：--accent on --sidebar-bg ≥3:1；hover 底上 --accent-hover 达 AA
+      expectUI(`${name} 侧栏新建图标`, ratioOn(theme, "--accent", "--sidebar-bg"));
+      expectAA(
+        `${name} 侧栏新建图标 hover`,
+        ratioOn(theme, "--accent-hover", "--sidebar-bg", ["--accent-subtle"]),
+      );
+      // 草稿保存提示（顶栏可点击按钮）：静息与 hover 均达 AA
+      expectAA(`${name} 草稿保存提示`, ratioOn(theme, "--accent", "--topbar-bg"));
+      expectAA(`${name} 草稿保存提示 hover`, ratioOn(theme, "--accent-hover", "--topbar-bg"));
+      // 菜单静态说明 / 禁用项文字（--text-muted on --bg-elevated）
+      expectAA(`${name} 菜单说明文字`, ratioOn(theme, "--text-muted", "--bg-elevated"));
+      // 菜单 hover / focus-visible 实际生效色（Sidebar.css）：
+      // 主文字/图标切 --accent，副说明切 --accent-hover，底为 --accent-subtle over --bg-elevated
+      expectAA(
+        `${name} 菜单 hover 主文字`,
+        ratioOn(theme, "--accent", "--bg-elevated", ["--accent-subtle"]),
+      );
+      expectAA(
+        `${name} 菜单 hover 副说明`,
+        ratioOn(theme, "--accent-hover", "--bg-elevated", ["--accent-subtle"]),
+      );
+      // 键帽与「固定」标记：--text-muted on --bg-subtle
+      expectAA(`${name} 键帽/固定标签`, ratioOn(theme, "--text-muted", "--bg-subtle"));
+    }
+  });
+
+  it("Sidebar.css 新建按钮/菜单的 hover 规则确实使用上述 token（防止测试与实际样式脱节）", () => {
+    const file = "src/components/Sidebar/Sidebar.css";
+    expect(
+      declOf(file, '.sidebar-btn-new:hover, .sidebar-btn-new[aria-expanded="true"]', "background"),
+    ).toBe("var(--accent-subtle)");
+    expect(
+      declOf(file, '.sidebar-btn-new:hover, .sidebar-btn-new[aria-expanded="true"]', "color"),
+    ).toBe("var(--accent-hover)");
+    expect(
+      declOf(file, ".sidebar-new-item:hover:not(:disabled), .sidebar-new-item:focus-visible", "background"),
+    ).toBe("var(--accent-subtle)");
+    expect(
+      declOf(file, ".sidebar-new-item:hover:not(:disabled), .sidebar-new-item:focus-visible", "color"),
+    ).toBe("var(--accent)");
+    expect(
+      declOf(
+        file,
+        ".sidebar-new-item:hover:not(:disabled) .sidebar-new-sub, .sidebar-new-item:focus-visible .sidebar-new-sub",
+        "color",
+      ),
+    ).toBe("var(--accent-hover)");
+    expect(
+      declOf(file, ".sidebar-new-item:hover:not(:disabled) svg, .sidebar-new-item:focus-visible svg", "color"),
+    ).toBe("var(--accent)");
+  });
+});

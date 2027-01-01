@@ -46,6 +46,15 @@ export function isUntitledPath(documentPath: string): boolean {
   return !p || p.startsWith("untitled-");
 }
 
+/**
+ * 未命名草稿的展示名（标签页 / 顶栏同一口径，#498）：
+ * `untitled-3` → `未命名 3`，其它形态回退 `未命名`。
+ */
+export function untitledLabel(documentPath: string): string {
+  const m = documentPath.match(/(\d+)$/);
+  return m ? `未命名 ${m[1]}` : "未命名";
+}
+
 /** 分隔符跟随基准路径：含反斜杠即按 Windows 风格产出。 */
 function separatorOf(path: string): "\\" | "/" {
   return path.includes("\\") ? "\\" : "/";

@@ -397,3 +397,18 @@ export function IconCheck(props: IconProps) {
 export function IconCopy(props: IconProps) {
   return <GlyphIcon glyph="copy" {...props} />;
 }
+
+/** 加号（新建入口，#498） */
+export function IconPlus(props: IconProps) {
+  return <GlyphIcon glyph="plus" {...props} />;
+}
+
+/** 新建文件（文件轮廓 + 加号，#498） */
+export function IconFilePlus(props: IconProps) {
+  return <GlyphIcon glyph="filePlus" {...props} />;
+}
+
+/** 新建文件夹（文件夹轮廓 + 加号，#498） */
+export function IconFolderPlus(props: IconProps) {
+  return <GlyphIcon glyph="folderPlus" {...props} />;
+}

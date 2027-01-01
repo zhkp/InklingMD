@@ -1,4 +1,4 @@
-// 更多功能收纳下拉菜单：全屏/禅模式、快捷键帮助、偏好设置
+// 更多功能收纳下拉菜单：禅模式、快捷键帮助、偏好设置
 import { useRef } from "react";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import { IconMaximize, IconHelpCircle, IconSettings, IconMoreHorizontal } from "../icons";
@@ -42,6 +42,7 @@ export function MoreMenu({
           <div className="export-dropdown" role="menu" ref={menuRef}>
             <button
               className={`export-item${zenMode ? " export-item-active" : ""}`}
+              role="menuitem"
               onClick={() => {
                 onOpenChange(false);
                 onToggleZen();

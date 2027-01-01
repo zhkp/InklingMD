@@ -175,6 +175,59 @@
   color: var(--danger);
 }
 
+/* #498：固定（保留）快捷键清单 */
+.sc-reserved {
+  margin-top: 0.9rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+.sc-reserved-title {
+  margin: 0 0 0.45rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+.sc-reserved-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.2rem 1.2rem;
+}
+.sc-reserved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.16rem 0;
+  font-size: 0.78rem;
+  color: var(--text);
+}
+.sc-reserved-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-reserved-keys {
+  flex-shrink: 0;
+  font-family: var(--mono-font);
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 0.04rem 0.36rem;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .sc-reserved-list {
+    grid-template-columns: 1fr;
+  }
+}
+
 .sc-footer {
   padding: 0.8rem 1.25rem;
   border-top: 1px solid var(--border-subtle);

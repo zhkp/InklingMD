@@ -119,6 +119,19 @@
   color: var(--text);
   min-width: 0;
 }
+/* #498：固定（保留）快捷键标记，提示不可在自定义面板中改绑 */
+.shortcuts-reserved {
+  margin-left: 0.4rem;
+  padding: 0.04rem 0.36rem;
+  font-size: 0.64rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  white-space: nowrap;
+}
 
 /* 键帽样式：底部加粗边框模拟实体按键 */
 .shortcuts-keys {

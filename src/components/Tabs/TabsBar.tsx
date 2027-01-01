@@ -8,16 +8,14 @@ import { useEffect, useRef, useState } from "react";
 import { useWorkspace, type OpenTab } from "../../store/workspace";
 import { TabContextMenu } from "./TabContextMenu";
 import { IconDot, IconX } from "../icons";
-import { baseName } from "../../lib/path-utils";
+import { baseName, untitledLabel } from "../../lib/path-utils";
+import { formatBinding } from "../../store/shortcuts";
 import { closeTabWithConfirm } from "../../lib/close-tab";
 import "./TabsBar.css";
 
 /** tab 显示名：未命名草稿显示「未命名 N」，普通文件显示文件名 */
 function tabLabel(tab: OpenTab): string {
-  if (tab.isUntitled) {
-    const m = tab.path.match(/(\d+)$/);
-    return m ? `未命名 ${m[1]}` : "未命名";
-  }
+  if (tab.isUntitled) return untitledLabel(tab.path);
   return baseName(tab.path);
 }
 
@@ -183,7 +181,9 @@ export function TabsBar() {
             const pathDescription = pathDescriptions.get(tab.path);
             const title = tab.deletedOnDisk
               ? `${tab.path} (已在磁盘上被删除)`
-              : tab.path;
+              : tab.isUntitled
+                ? `${tabLabel(tab)}（尚未保存到磁盘，${formatBinding("mod+s")} 另存为）`
+                : tab.path;
             return (
               <div
                 key={tab.path}

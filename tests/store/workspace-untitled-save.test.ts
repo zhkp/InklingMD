@@ -111,6 +111,107 @@ describe("saveCurrent untitled first-save migration", () => {
   });
 });
 
+describe("#498 空白未命名草稿的交互保存（Codex 评审 P2）", () => {
+  function resetBlankDraft() {
+    useWorkspace.setState({
+      openTabs: [{ ...untitled(""), dirty: false }],
+      activeTabPath: untitledPath,
+      currentFile: untitledPath,
+      currentContent: "",
+      dirty: false,
+      saving: false,
+      saveError: null,
+      recentFiles: [],
+    });
+  }
+
+  beforeEach(() => {
+    saveMock.mockReset().mockResolvedValue("/docs/saved.md");
+    askMock.mockReset();
+    writeTextFileMock.mockReset().mockResolvedValue(undefined);
+    fileMtimeMock.mockReset().mockResolvedValue(1_234);
+    fileStatMock.mockReset().mockResolvedValue({ mtimeUs: 1_234_000, size: 0 });
+    isTauriMock.mockReturnValue(true);
+    localStorage.clear();
+    resetBlankDraft();
+  });
+
+  it("dirty=false 的空白草稿按 Ctrl+S / 点击保存提示：仍弹另存为并落盘 0 字节文件", async () => {
+    await useWorkspace.getState().saveCurrent();
+
+    expect(saveMock).toHaveBeenCalledWith({
+      defaultPath: "未命名.md",
+      filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
+    });
+    expect(writeTextFileMock).toHaveBeenCalledWith("/docs/saved.md", "");
+    const state = useWorkspace.getState();
+    expect(state.activeTabPath).toBe("/docs/saved.md");
+    expect(state.currentFile).toBe("/docs/saved.md");
+    expect(state.openTabs[0]).toMatchObject({
+      path: "/docs/saved.md",
+      isUntitled: false,
+      dirty: false,
+      content: "",
+    });
+    expect(state.saving).toBe(false);
+    expect(state.saveError).toBeNull();
+  });
+
+  it("空白草稿取消另存为：保持未命名草稿、saving 复位且不写盘", async () => {
+    saveMock.mockResolvedValue(null);
+
+    await useWorkspace.getState().saveCurrent();
+
+    expect(writeTextFileMock).not.toHaveBeenCalled();
+    const state = useWorkspace.getState();
+    expect(state.openTabs[0]).toMatchObject({
+      path: untitledPath,
+      isUntitled: true,
+      dirty: false,
+    });
+    expect(state.saving).toBe(false);
+    expect(state.currentFile).toBe(untitledPath);
+  });
+
+  it("空白草稿的非交互保存仍跳过（不弹另存为、不写盘）", async () => {
+    await useWorkspace.getState().saveCurrent({ interactive: false });
+
+    expect(saveMock).not.toHaveBeenCalled();
+    expect(writeTextFileMock).not.toHaveBeenCalled();
+    expect(useWorkspace.getState().openTabs[0]).toMatchObject({
+      path: untitledPath,
+      isUntitled: true,
+    });
+  });
+
+  it("普通干净文件（非草稿）的交互保存仍被 clean-tab 守卫拦截（不放宽范围）", async () => {
+    useWorkspace.setState({
+      openTabs: [
+        {
+          path: "/docs/clean.md",
+          content: "# 已保存",
+          dirty: false,
+          isUntitled: false,
+          lastSavedAt: Date.now(),
+          cursorPos: null,
+          scrollTop: null,
+        },
+      ],
+      activeTabPath: "/docs/clean.md",
+      currentFile: "/docs/clean.md",
+      currentContent: "# 已保存",
+      dirty: false,
+      saving: false,
+      saveError: null,
+    });
+
+    await useWorkspace.getState().saveCurrent();
+
+    expect(saveMock).not.toHaveBeenCalled();
+    expect(writeTextFileMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("saveCurrent 另存为到已打开路径的合并 (#150)", () => {
   function existingTab(dirty: boolean): OpenTab {
     return {
