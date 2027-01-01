@@ -188,7 +188,7 @@ function App() {
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
 
   // 新建未命名草稿并聚焦编辑区（#498）：
-  // Ctrl/Cmd+N、欢迎页「新建文档」、侧栏「+」与更多菜单共用同一入口，避免多份聚焦逻辑漂移。
+  // Ctrl/Cmd+N、欢迎页「新建文档」与侧栏「+」共用同一入口，避免多份聚焦逻辑漂移。
   const handleNewDocument = useCallback(() => {
     pendingFocusRef.current = true;
     useWorkspace.getState().newTab();
@@ -328,7 +328,6 @@ function App() {
               onToggleSourceMode={() => useWorkspace.getState().toggleTabSourceMode()}
               onToggleZenMode={toggleZenMode}
               onToggleSidebar={toggleSidebar}
-              onNewDocument={handleNewDocument}
               onOpenShortcuts={() => requestModal("shortcutsHelp")}
               onOpenSettings={() => requestModal("settings")}
               getEditor={getEditor}

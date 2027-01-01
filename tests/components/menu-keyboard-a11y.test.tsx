@@ -112,7 +112,6 @@ describe("#188 顶栏下拉 Esc 与触发器 ARIA（EditorTopbar）", () => {
         onToggleSourceMode={() => {}}
         onToggleZenMode={() => {}}
         onToggleSidebar={() => {}}
-        onNewDocument={() => {}}
         onOpenShortcuts={() => {}}
         onOpenSettings={() => {}}
         getEditor={() => undefined}

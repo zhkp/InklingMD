@@ -1,7 +1,7 @@
 // E2E：#498 新建文档入口可发现性
 // 覆盖：欢迎页「新建文档」→ 未命名草稿自动聚焦可输入；侧栏「+」新建菜单（无工作区智能禁用、
-// 工作区新建文件内联命名并落盘、新建文件夹）；更多菜单新建文档；快捷键帮助列出 Ctrl/Cmd+N；
-// 浅/深主题 × 1200×800 / 2048×1104 无溢出。
+// 工作区新建文件内联命名并落盘、新建文件夹、菜单打开时按 Ctrl/Cmd+N 自动收起遮罩）；
+// 快捷键帮助列出 Ctrl/Cmd+N；浅/深主题 × 1200×800 / 2048×1104 无溢出。
 
 import { test, expect, type Page } from "@playwright/test";
 import { appendToEditor, MOD, openFile, openMockWorkspace } from "./helpers";
@@ -127,19 +127,24 @@ test.describe("#498 新建文档入口", () => {
     ).toBeVisible({ timeout: 5_000 });
   });
 
-  test("更多菜单含「新建文档」入口并创建草稿", async ({ page }) => {
+  test("侧栏新建菜单打开时按 Ctrl/Cmd+N：创建草稿、收起菜单遮罩且编辑区可交互（Codex P2）", async ({
+    page,
+  }) => {
     await openMockWorkspace(page);
-    await openFile(page, "readme.md");
-    const tabsBefore = await page.locator(".tab").count();
+    await openSidebarNewMenu(page);
+    await expect(page.locator(".sidebar-new-backdrop")).toBeVisible();
 
-    await page.locator('.topbar-btn[title="更多操作"]').click();
-    const item = page.locator(".export-item", { hasText: "新建文档" });
-    await expect(item).toBeVisible();
-    await expect(item).toContainText(/Ctrl\+N|⌘\+N/);
-    await item.click();
+    await page.keyboard.press(`${MOD}+n`);
+    await expect(page.locator(".tab-active")).toContainText("未命名", { timeout: 5_000 });
+    await expect(page.locator(".sidebar-new-menu")).toHaveCount(0);
+    await expect(page.locator(".sidebar-new-backdrop")).toHaveCount(0);
 
-    await expect(page.locator(".tab")).toHaveCount(tabsBefore + 1, { timeout: 5_000 });
-    await expect(page.locator(".tab-active")).toContainText("未命名");
+    // 遮罩已收起：无需手动关闭菜单即可直接输入
+    const editor = page.locator(".ProseMirror");
+    await expect(editor).toBeVisible({ timeout: 10_000 });
+    await expect(editor).toBeFocused({ timeout: 5_000 });
+    await page.keyboard.type("快捷键收起菜单");
+    await expect(editor).toContainText("快捷键收起菜单", { timeout: 5_000 });
   });
 
   test("快捷键帮助列出「新建未命名草稿」与 Ctrl/Cmd+N，并标记固定快捷键", async ({ page }) => {

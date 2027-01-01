@@ -19,7 +19,6 @@ interface EditorTopbarProps {
   onToggleSourceMode: () => void;
   onToggleZenMode: () => void;
   onToggleSidebar: () => void;
-  onNewDocument: () => void;
   onOpenShortcuts: () => void;
   onOpenSettings: () => void;
   getEditor: () => Editor | undefined;
@@ -31,7 +30,6 @@ export function EditorTopbar({
   onToggleSourceMode,
   onToggleZenMode,
   onToggleSidebar,
-  onNewDocument,
   onOpenShortcuts,
   onOpenSettings,
   getEditor,
@@ -124,7 +122,6 @@ export function EditorTopbar({
           }}
           zenMode={false}
           onToggleZen={onToggleZenMode}
-          onNewDocument={onNewDocument}
           onOpenShortcuts={onOpenShortcuts}
           onOpenSettings={onOpenSettings}
         />

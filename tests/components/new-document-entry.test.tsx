@@ -1,14 +1,12 @@
 // #498 新建文档入口可发现性：
 // - 侧栏「+」菜单：新建文档 / 新建文件 / 新建文件夹，无工作区时智能禁用并提示；
-// - 顶栏更多菜单：新建文档入口；
+//   菜单打开期间全局快捷键新建/切换文档（如 Ctrl/Cmd+N）会自动收起菜单与遮罩；
 // - 快捷键帮助列出 Ctrl/Cmd+N 并标识固定（保留）快捷键；自定义面板展示固定清单；
 // - 草稿标识一致：标签页 / 顶栏同名「未命名 N」，保存指示器明示未落盘草稿与另存为出口。
 
-import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Sidebar } from "../../src/components/Sidebar/Sidebar";
-import { MoreMenu } from "../../src/components/Topbar/MoreMenu";
 import { EditorTopbar } from "../../src/components/Topbar/EditorTopbar";
 import { SaveIndicator } from "../../src/components/Topbar/SaveIndicator";
 import { TabsBar } from "../../src/components/Tabs/TabsBar";
@@ -131,35 +129,20 @@ describe("#498 侧栏「+」新建菜单", () => {
     expect(screen.queryByRole("menu", { name: "新建" })).toBeNull();
     expect(trigger).toHaveFocus();
   });
-});
 
-describe("#498 顶栏更多菜单新建文档", () => {
-  function MoreMenuHarness({ onNewDocument }: { onNewDocument: () => void }) {
-    const [open, setOpen] = useState(false);
-    return (
-      <MoreMenu
-        open={open}
-        onOpenChange={setOpen}
-        zenMode={false}
-        onToggleZen={() => {}}
-        onNewDocument={onNewDocument}
-        onOpenShortcuts={() => {}}
-        onOpenSettings={() => {}}
-      />
-    );
-  }
+  it("菜单打开时按全局 Ctrl/Cmd+N 新建草稿（activeTabPath 变化）→ 菜单与遮罩自动关闭", () => {
+    useWorkspace.setState({ tree: dir("/workspace", []) });
+    render(<Sidebar onNewDocument={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "新建" }));
+    expect(screen.getByRole("menu", { name: "新建" })).toBeInTheDocument();
 
-  it("菜单含「新建文档」并展示快捷键提示，点击触发新建并收起菜单", () => {
-    const onNewDocument = vi.fn();
-    render(<MoreMenuHarness onNewDocument={onNewDocument} />);
-    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    // 全局快捷键由 App 处理，这里模拟新建草稿导致的激活 tab 变化
+    act(() => {
+      useWorkspace.setState({ activeTabPath: "untitled-1" });
+    });
 
-    const item = screen.getByRole("menuitem", { name: /^新建文档/ });
-    expect(item.textContent).toContain(formatBinding("mod+n"));
-    fireEvent.click(item);
-
-    expect(onNewDocument).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menu", { name: "新建" })).toBeNull();
+    expect(document.querySelector(".sidebar-new-backdrop")).toBeNull();
   });
 });
 
@@ -226,7 +209,6 @@ describe("#498 草稿标识一致与未落盘提示", () => {
         onToggleSourceMode={() => {}}
         onToggleZenMode={() => {}}
         onToggleSidebar={() => {}}
-        onNewDocument={() => {}}
         onOpenShortcuts={() => {}}
         onOpenSettings={() => {}}
         getEditor={() => undefined}

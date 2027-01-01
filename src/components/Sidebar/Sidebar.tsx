@@ -37,6 +37,7 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
   const workspaceLoading = useWorkspace((s) => s.workspaceLoading);
   const recentFiles = useWorkspace((s) => s.recentFiles);
   const bookmarks = useWorkspace((s) => s.bookmarks);
+  const activeTabPath = useWorkspace((s) => s.activeTabPath);
   const [menu, setMenu] = useState<MenuPayload | null>(null);
   // #498：头部「+」新建菜单（新建文档 / 新建文件 / 新建文件夹）
   const [newMenuOpen, setNewMenuOpen] = useState(false);
@@ -59,6 +60,12 @@ export function Sidebar({ onNewDocument }: SidebarProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [newMenuOpen]);
+
+  // 菜单打开期间若全局快捷键新建/切换了文档（如菜单上展示的 Ctrl/Cmd+N），
+  // 必须收起菜单与全屏遮罩，否则遮罩会挡住编辑区交互（#498 Codex 评审）。
+  useEffect(() => {
+    setNewMenuOpen(false);
+  }, [activeTabPath]);
 
   // 监听文件树派发的右键事件
   useEffect(() => {
