@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+## [3.8.1] - 2027-01-01
+
+> **P0 缺陷修复批次**：自 v3.8.0 起 **26 个提交（含 4 个 merge，合并 3 个 PR：#516 / #517 / #518）/ 51 个代码与测试文件（+8915 / −167，不含 Benchmark 基线播种与发版文档提交）**。
+>
+> 用一句话说：这一版只修 3 个 P0 缺陷——桌面端 PDF 导出改用当前 WebView 打印、任务列表恢复可交互复选框、源码模式往返不再悄悄改写磁盘。
+
+### 桌面端 PDF 导出改用当前 WebView 打印（#495，PR #516）
+
+- 新增 `exportPrint.ts::mountPrintRoot`：把已清理、已内联资源的导出快照 DOM 节点直接 clone 到当前编辑器的打印副本，`@media print` 下隐藏其余节点、只显示副本并复用 `EXPORT_FRAMING_CSS` 防裁切；`waitForImages` 解码完成后再调用 `window.print()`，`afterprint` 后清理并进入完成态，`printing` 阶段可「取消等待」。
+- 浏览器端保留独立打印窗口（点击同步打开保住手势、主题化等待页、3s 超时 + `pagehide` / `closed` 轮询）。
+- 新增 `pdfErrors.ts` 真实错误模型（`PDF_POPUP_BLOCKED` / `PDF_POPUP_OPEN_FAILED` / `PDF_POPUP_CLOSED` / `PDF_POPUP_WRITE_FAILED` / `PDF_PRINT_UNAVAILABLE` / `PDF_PRINT_FAILED` / `PDF_EXPORT_FAILED` / `PDF_EMPTY_CONTENT`），不再把桌面能力缺失说成浏览器弹窗拦截；弹窗被拦截 / 关闭时可一键「在当前窗口打印」。
+- 新增 `ExportFeedbackDialog` 应用内进度 / 错误反馈：三步进度 + 青瓷进度丝、真实原因与可操作建议、错误码、「复制错误信息」与可展开诊断；全部色值走既有语义 token，`prefers-reduced-motion` 覆盖全部动效。
+- 模态完整性：背景兄弟节点 `inert` + `aria-hidden`（`MutationObserver` 覆盖后挂载浮层）、焦点陷阱与焦点归还、快捷键让位但不误吞粘贴 / 不回归既有模态。
+
+### 任务列表渲染可访问复选框并支持点击 / 键盘切换（#496，PR #517）
+
+- 新增 `task-list-item-view.ts`：任务项 NodeView 渲染 `button[role=checkbox][aria-checked]`（18px 方框、≥24×24 点击热区），点击或 `Tab` 聚焦后 `Space`/`Enter` 切换完成态并回写 Markdown（`[x]` ↔ `[ ]`）走既有自动保存；普通列表项回退默认渲染。
+- Enter 切分：`splitTaskItem` + keymap 只为真正新建的任务项置未勾选，覆盖段首 / 段中 / 段尾 / 空嵌套末项，原项文字与勾选不变、有序序号连续重排；只读态 `Enter` 不切分不改文档。
+- 有序任务列表三列稳定布局（序号列 / 复选框列 / 正文列），序号列宽按该列表实际最大序号位数写 `ol[data-ordinal-digits]` 分 6 档（`100.` / `1000.` 不溢出、不换行）；混合无序列表圆点与复选框同列；已完成项文字弱化 + 删除线（不只靠颜色）。
+- 导出与富文本剪贴板静态化：`stripChrome` 先 `staticizeTaskItems` 换成 `span.task-checkbox-static` + 内联 SVG（`role="img"` + `aria-label` 暴露完成态）；`copyRichText` 另走 `flattenTaskItemsForClipboard`，无应用 CSS 时复选框与正文首行同行。
+
+### 源码模式往返不标脏改写磁盘并保真语法（#497，PR #518）
+
+- `useSourceModeTransition.ts` 退出源码模式的整文档替换事务打 `SKIP_MARKDOWN_PUBLISH_META`，`markdown-publisher.ts` 新增 `isSkipPublishTr` 沿 `appendedTransaction` 回溯根事务；`formula-numbering.ts` 排除带 skip meta 的批次——仅切换源码模式不再标脏、不触发自动保存、磁盘字节逐字不变。
+- `markdown-serialize.ts` 新增 `configureMarkdownFidelity`（`text` raw 通道与按节点 `marker` 选 bullet 的 `list` handler）、`remarkBulletMarkerPlugin`（记录原文无序列表 marker）、`bulletListMarkerSchema` 与 `listItemSpreadSchema`（`spread` 布尔化 + 安全相邻白名单）——紧凑列表保持紧凑与原有 bullet 风格（`-`/`*`/`+`）。
+- `callout.ts` 保留原文 `[!TYPE]`（含大小写 / 别名）与首行行内格式、首段非空时合段消除多余 `>` 空行；`toc.ts` 让 `[TOC]` 走 raw 文本原样输出——真实编辑保存后 Typora / GitHub Alerts 仍正确识别。
+
 ## [3.8.0] - 2026-12-27
 
 > **墨纸·青瓷视觉升级 + 原生标题栏 + 版式与编辑手感**：自 v3.7.0 起 **54 个提交（含 14 个 merge，合并 11 个 PR）/ 148 个文件（+17462 / −1488，不含本版发版文档提交）**。
