@@ -322,6 +322,11 @@ export function wrapOrderedList(view: EditorView): void {
 }
 
 export function wrapBlockquote(view: EditorView): void {
+  // 跨引用边界选区（如段落 → 引用内、区间内含已有引用块）：包裹会产生嵌套引用，直接 no-op
+  if (selectionQuoteState(view.state) === "crossing") {
+    view.focus();
+    return;
+  }
   const t = view.state.schema.nodes.blockquote;
   if (t) wrapBlock(view, t);
 }
@@ -472,7 +477,7 @@ export function toggleBlockquote(view: EditorView): void {
 
 /**
  * 任务列表可逆切换（#499）：
- * - 不在列表内：把当前段落包成无序任务列表（首项 checked=false）；
+ * - 不在列表内：把选区覆盖的每个段落/标题各自包成一个任务项（checked=false，标题先转回段落）；
  * - 在普通列表项内：把光标/选区覆盖的列表项转为任务项（checked=false），不退出列表、不丢文字；
  * - 已在任务项内：全部为任务项时转回普通列表项（checked=null），保持原列表容器类型。
  * 多选时只切换与选区相交的当前列表直接子项；嵌套列表只作用于最内层所在列表。
@@ -540,27 +545,57 @@ export function toggleTaskList(view: EditorView): void {
   }
   const bulletList = state.schema.nodes.bullet_list;
   const listItem = state.schema.nodes.list_item;
-  if (!bulletList || !listItem) return;
+  const paragraphType = state.schema.nodes.paragraph;
+  if (!bulletList || !listItem || !paragraphType) return;
   const range = $from.blockRange($to);
   if (!range) return;
-  try {
-    const tr = state.tr;
-    if (parentName === "heading") {
-      const paragraphType = state.schema.nodes.paragraph;
-      if (!paragraphType) {
-        view.focus();
-        return;
-      }
-      tr.setNodeMarkup($from.start($from.depth) - 1, paragraphType);
+  // 收集选区覆盖的顶层块：每个段落/标题生成独立任务项（#523 复审：
+  // 整段选区包进单个 list_item 会让多个段落共用一个复选框，无法独立勾选）。
+  // 含代码块/表格/已有列表/引用等非段落块时整体 no-op，避免把其它块嵌进任务项。
+  const blocks: Array<{ node: Node; start: number; end: number }> = [];
+  let offset = range.start;
+  let supported = true;
+  range.parent.forEach((child, _childOffset, index) => {
+    if (index < range.startIndex || index >= range.endIndex) return;
+    if (child.type.name !== "paragraph" && child.type.name !== "heading") {
+      supported = false;
     }
-    tr.wrap(range, [
-      { type: bulletList },
-      { type: listItem, attrs: { checked: false } },
-    ]);
-    view.dispatch(tr.scrollIntoView());
-  } catch {
-    // 内容不匹配（如选区起点不是段落/标题）时静默忽略
+    blocks.push({ node: child, start: offset, end: offset + child.nodeSize });
+    offset += child.nodeSize;
+  });
+  if (!supported || blocks.length === 0) {
+    view.focus();
+    return;
   }
+  const items = blocks.map(({ node }) =>
+    listItem.create(
+      { checked: false },
+      node.type.name === "heading" ? paragraphType.create(null, node.content) : node,
+    ),
+  );
+  const list = bulletList.create(null, items);
+  const tr = state.tr.replaceWith(range.start, range.end, list);
+  // 选区端点映射到新列表：第 i 个块前新增 1（列表开标签）+ 1（项开标签）+ 2*i（之前各项标签）
+  const { selection } = state;
+  if (selection instanceof TextSelection) {
+    const mapPos = (pos: number): number | null => {
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (pos >= block.start && pos <= block.end) return pos + 2 + 2 * i;
+      }
+      return null;
+    };
+    const anchor = mapPos(selection.anchor);
+    const head = mapPos(selection.head);
+    if (anchor != null && head != null) {
+      try {
+        tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
+      } catch {
+        // 映射位置异常时保留事务默认选区
+      }
+    }
+  }
+  view.dispatch(tr.scrollIntoView());
   view.focus();
 }
 

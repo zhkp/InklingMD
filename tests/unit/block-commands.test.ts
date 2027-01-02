@@ -1199,6 +1199,97 @@ describe("toggleTaskList 任务列表三态切换（#499）", () => {
     view.destroy();
   });
 
+  it("多个段落选区：每个段落各自生成一个任务项（独立复选框），文字与选区保留", () => {
+    const schema = makeSchema();
+    const p = (text: string) =>
+      schema.nodes.paragraph.create(null, [schema.text(text)]);
+    // p1 0..5（文本 1..4），p2 5..10（文本 6..9），p3 10..15（文本 11..14）
+    const { view } = makeView(schema, [p("one"), p("two"), p("three")], { from: 2, to: 13 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(() => doc.check()).not.toThrow();
+    expect(doc.childCount).toBe(1);
+    const list = doc.firstChild!;
+    expect(list.type.name).toBe("bullet_list");
+    expect(list.childCount).toBe(3);
+    const texts = [0, 1, 2].map((i) => list.child(i).textContent);
+    expect(texts).toEqual(["one", "two", "three"]);
+    for (let i = 0; i < 3; i++) {
+      expect(list.child(i).type.name).toBe("list_item");
+      expect(list.child(i).attrs.checked).toBe(false);
+      expect(list.child(i).firstChild?.type.name).toBe("paragraph");
+    }
+    // 选区端点映射到对应任务项内的相对位置（第 1 项偏移 1 → 第 3 项偏移 2）
+    expect(view.state.selection.$from.parent.textContent).toBe("one");
+    expect(view.state.selection.$from.parentOffset).toBe(1);
+    expect(view.state.selection.$to.parent.textContent).toBe("three");
+    expect(view.state.selection.$to.parentOffset).toBe(2);
+    view.destroy();
+  });
+
+  it("标题 + 段落多块选区：每块独立任务项，标题转回段落且文字保留", () => {
+    const schema = makeSchema();
+    const heading = schema.nodes.heading.create({ level: 2 }, [schema.text("H")]);
+    const para = schema.nodes.paragraph.create(null, [schema.text("P")]);
+    // heading 0..3（文本 1..2），para 3..6（文本 4..5）
+    const { view } = makeView(schema, [heading, para], { from: 1, to: 5 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(() => doc.check()).not.toThrow();
+    const list = doc.firstChild!;
+    expect(list.type.name).toBe("bullet_list");
+    expect(list.childCount).toBe(2);
+    expect(list.child(0).firstChild?.type.name).toBe("paragraph");
+    expect(list.child(0).textContent).toBe("H");
+    expect(list.child(1).firstChild?.type.name).toBe("paragraph");
+    expect(list.child(1).textContent).toBe("P");
+    expect(list.child(0).attrs.checked).toBe(false);
+    expect(list.child(1).attrs.checked).toBe(false);
+    view.destroy();
+  });
+
+  it("选区含已有列表/代码块等非段落块：整体 no-op，不把其它块嵌进任务项", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("out")]);
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("in")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const doc = schema.nodes.doc.create(null, [para, ul]);
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "out") from = pos + 1;
+      if (node.isText && node.text === "in") to = pos + 1;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }),
+    });
+    toggleTaskList(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+
+    const para2 = schema.nodes.paragraph.create(null, [schema.text("p")]);
+    const cb = schema.nodes.code_block.create(null, [schema.text("code")]);
+    const doc2 = schema.nodes.doc.create(null, [para2, cb]);
+    let from2 = -1;
+    let to2 = -1;
+    doc2.descendants((node, pos) => {
+      if (node.isText && node.text === "p") from2 = pos + 1;
+      if (node.isText && node.text === "code") to2 = pos + 1;
+      return true;
+    });
+    const view2 = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc: doc2, selection: TextSelection.create(doc2, from2, to2) }),
+    });
+    toggleTaskList(view2);
+    expect(view2.state.doc.eq(doc2)).toBe(true);
+    view2.destroy();
+  });
+
   it("普通无序列表项 → 任务项（不退出列表、不丢文字、保留 listType）", () => {
     const schema = makeSchema();
     const li = schema.nodes.list_item.create(null, [
@@ -1521,6 +1612,36 @@ describe("#499 任务列表 / 列表容器互转：撤销与重做可回退", ()
     view.destroy();
   });
 
+  it("toggleTaskList 多段落 → 多个任务项：undo 回退为原段落，redo 恢复独立任务项", () => {
+    const schema = makeSchema();
+    const p = (text: string) =>
+      schema.nodes.paragraph.create(null, [schema.text(text)]);
+    const doc = schema.nodes.doc.create(null, [p("a"), p("b")]);
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const state = EditorState.create({
+      doc,
+      // p("a") 0..3（文本 1..2），p("b") 3..6（文本 4..5）
+      selection: TextSelection.create(doc, 1, 5),
+      plugins: [history()],
+    });
+    const view = new EditorView(root, { state });
+
+    toggleTaskList(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild?.childCount).toBe(2);
+
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.childCount).toBe(2);
+    expect(view.state.doc.child(0).type.name).toBe("paragraph");
+    expect(view.state.doc.child(1).textContent).toBe("b");
+
+    expect(redo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild?.childCount).toBe(2);
+    view.destroy();
+  });
+
   it("toggleTaskList 普通列表项 → 任务项：undo 回退普通项，redo 恢复任务项", () => {
     const schema = makeSchema();
     const li = schema.nodes.list_item.create(null, [
@@ -1686,6 +1807,9 @@ describe("#499 toggleBlockquote / canLiftOutOfBlockquote 规划一致性（边�
     expect(view.state.doc.eq(doc)).toBe(true);
     expect(view.state.doc.childCount).toBe(2);
     expect(view.state.doc.child(1).type.name).toBe("blockquote");
+    // 直接调用 wrapBlockquote 同样不产生嵌套引用
+    wrapBlockquote(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
     view.destroy();
   });
 
