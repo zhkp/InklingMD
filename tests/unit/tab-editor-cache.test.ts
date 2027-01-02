@@ -532,6 +532,26 @@ describe("水合补齐的作用域（#431 评审）", () => {
   });
 });
 
+describe("#499 水合选区归位：doc 顶层位置（新草稿 pos 0）必须落到文本块内", () => {
+  it("selection {0,0} 经 near 归位到首段内容起点（depth 1、inlineContent），不再停在 doc 顶层", () => {
+    const { view } = mountView(1);
+    const task = startDocHydration({
+      view,
+      fullDoc: makeDoc(1),
+      fromCache: false,
+      selection: { anchor: 0, head: 0 },
+      chunkSize: 8,
+    });
+    const sel = view.state.selection;
+    expect(sel.$from.depth).toBe(1);
+    expect(sel.$from.parent.type.name).toBe("paragraph");
+    expect(sel.$from.parent.inlineContent).toBe(true);
+    expect(sel.from).toBe(1);
+    task.cancel();
+    view.destroy();
+  });
+});
+
 function waitForMacrotask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }

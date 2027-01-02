@@ -1,4 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+// 格式工具栏（#499 重构）：
+// - 第一层：行内格式（加粗/斜体/删除线/行内代码）+ 标题 + 列表/引用/代码块；
+// - 低频技术块（分割线/公式/Mermaid/提示框/目录/元数据）收纳进「插入」菜单，斜杠菜单保持快捷补全；
+// - 破坏性操作「删除当前块」不再常驻主行，收进插入菜单底部「当前块」分组，执行后给撤销提示；
+// - 表格上下文不再追加 10 个按钮撑高工具栏：光标在表格内时「表格」按钮切换为「表格操作」菜单，
+//   宽度与高度保持不变（零布局跳动）；
+// - 单行固定高度、不换行；窄宽度由 CSS 容器查询收成图标按钮（保持高度不变）。
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import type { CmdKey, Editor } from "@milkdown/kit/core";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { commandsCtx, editorViewCtx } from "@milkdown/kit/core";
@@ -15,11 +28,12 @@ import {
 import { deleteColumn, deleteRow } from "@milkdown/kit/prose/tables";
 import { flushActiveHydration } from "./tab-editor-cache";
 import {
-  turnIntoHeading,
+  toggleHeading,
   wrapBulletList,
   wrapOrderedList,
-  wrapBlockquote,
-  turnIntoCodeBlock,
+  toggleTaskList,
+  toggleBlockquote,
+  toggleCodeBlock,
   insertHr,
   insertMathBlock,
   insertInlineMath,
@@ -28,9 +42,14 @@ import {
   insertToc,
   insertFrontmatter,
   deleteCurrentBlock,
+  deleteBlockLabel,
   exitListIfNeeded,
   isFirstBlockInListItem,
 } from "./block-commands";
+import { toggleInlineFormat } from "./inline-commands";
+import type { ToolbarContext } from "./toolbar-context";
+import { useMenuA11y } from "../../hooks/useMenuA11y";
+import { useUI } from "../../store/ui";
 import {
   IconAlignCenter,
   IconAlignLeft,
@@ -39,19 +58,25 @@ import {
   IconArrowLeftToLine,
   IconArrowRightToLine,
   IconArrowUpToLine,
+  IconBold,
   IconBraces,
+  IconChevronDown,
   IconCode,
   IconEraser,
   IconHeading1,
   IconHeading2,
   IconHeading3,
+  IconItalic,
   IconList,
   IconListOrdered,
   IconListTree,
   IconMessageSquare,
   IconMinus,
+  IconPlus,
   IconQuote,
   IconSigma,
+  IconSquareCheck,
+  IconStrikethrough,
   IconSuperscript,
   IconTable,
   IconTrash2,
@@ -61,30 +86,132 @@ import "./TableToolbar.css";
 
 interface TableToolbarProps {
   getEditor: () => Editor | undefined;
-  inTable: boolean;
+  context: ToolbarContext;
 }
 
 /** 网格选择器最大尺寸 */
 const GRID = 8;
 
 type Align = "left" | "center" | "right";
+type OpenMenu = "table" | "insert" | null;
 
-export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
-  const [pickerOpen, setPickerOpen] = useState(false);
+/** 阻止按钮抢占编辑器焦点：鼠标点击工具栏时选区保持可见，frontmatter 等内嵌编辑器也不丢焦点 */
+const keepFocus = (e: ReactMouseEvent) => e.preventDefault();
+
+export function TableToolbar({ getEditor, context }: TableToolbarProps) {
+  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [hover, setHover] = useState({ row: 1, col: 1 });
-  const pickerRef = useRef<HTMLDivElement>(null);
+  // 打开插入菜单时按与 deleteCurrentBlock 同一口径解析出的删除目标名称（含 DOM 回退），
+  // 菜单提示与执行后的撤销文案共用，避免提示与真实删除对象不一致
+  const [deleteHint, setDeleteHint] = useState<string | null>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const insertGroupRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const tableBtnRef = useRef<HTMLButtonElement>(null);
+  const insertBtnRef = useRef<HTMLButtonElement>(null);
+  // 打开菜单前的活动元素：菜单会把焦点移入菜单项，删除当前块需要它保留 frontmatter 的 DOM 回退定位
+  const activeElementRef = useRef<Element | null>(null);
+  // 表格浮层打开时的模式（true=表格操作菜单 / false=插入表格网格选择器）：
+  // 以打开瞬间的上下文为唯一事实源，避免打开期间光标进出表格导致浮层内容被替换
+  const tableMenuOpenedInTableRef = useRef(false);
 
-  // 点击外部关闭网格选择器
+  const showPicker = openMenu === "table" && !tableMenuOpenedInTableRef.current;
+  const isMenuOpen =
+    openMenu === "insert" || (openMenu === "table" && tableMenuOpenedInTableRef.current);
+
+  // 菜单键盘导航（方向键 / Home / End）
+  useMenuA11y({ ref: popoverRef, enabled: isMenuOpen });
+
+  // 打开 / 切换菜单后聚焦首个可用菜单项（含鼠标打开，符合菜单交互惯例；键盘可达）
   useEffect(() => {
-    if (!pickerOpen) return;
+    if (!isMenuOpen) return;
+    const first = popoverRef.current?.querySelector<HTMLElement>(
+      '[role="menuitem"]:not([disabled])',
+    );
+    first?.focus();
+  }, [openMenu, isMenuOpen]);
+
+  // 点击触发器与浮层之外的区域关闭
+  useEffect(() => {
+    if (!openMenu) return;
     const handler = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setPickerOpen(false);
-      }
+      if (insertGroupRef.current?.contains(e.target as Node)) return;
+      setOpenMenu(null);
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [pickerOpen]);
+  }, [openMenu]);
+
+  // Esc 关闭并归还焦点到触发按钮；捕获阶段拦截，避免禅模式下 Esc 同时退出禅模式。
+  // 若更高层应用模态已打开（带 data-titlebar-overlay 的 role=dialog / 设置遮罩，例如菜单打开时
+  // 按 Mod+/ 唤起快捷键帮助），Esc 归模态处理：只收起本菜单、不拦截事件。
+  // 限定在应用浮层内查询，避免文档里的用户 HTML（<div role="dialog">）被误判为模态。
+  useEffect(() => {
+    if (!openMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const higherModalOpen =
+        document.querySelector(
+          '[data-titlebar-overlay] [role="dialog"], [role="dialog"][data-titlebar-overlay], .settings-backdrop[data-titlebar-overlay]',
+        ) !== null;
+      if (higherModalOpen) {
+        setOpenMenu(null);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const trigger = openMenu === "table" ? tableBtnRef.current : insertBtnRef.current;
+      setOpenMenu(null);
+      trigger?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [openMenu]);
+
+  // 活动目标编辑器切换（主/分屏切换、源码模式切换导致 getEditor 身份变化）时收起浮层并清空捕获，
+  // 避免菜单仍显示旧目标的删除提示/把命令落到另一个编辑器
+  const prevGetEditorRef = useRef(getEditor);
+  useEffect(() => {
+    if (prevGetEditorRef.current === getEditor) return;
+    prevGetEditorRef.current = getEditor;
+    setOpenMenu(null);
+    setDeleteHint(null);
+    activeElementRef.current = null;
+  }, [getEditor]);
+
+  // 插入菜单打开期间选区/文档上下文变化（水合补齐、外部重载等）时重算删除提示，
+  // 保证菜单提示始终与点击删除时的实际目标一致
+  useEffect(() => {
+    if (openMenu !== "insert") return;
+    const editor = getEditor();
+    if (!editor) {
+      setDeleteHint(null);
+      return;
+    }
+    let label: string | null = null;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      flushActiveHydration(view);
+      label = deleteBlockLabel(view, activeElementRef.current);
+    });
+    setDeleteHint(label);
+  }, [openMenu, context, getEditor]);
+
+  // 菜单打开时焦点离开工具组（Tab 离开 / 快捷键唤起模态）即收起菜单，避免残留浮层抢 Esc。
+  // relatedTarget 为 null（菜单内容切换导致旧菜单项被卸载）时不关闭，避免打断菜单切换。
+  const handleGroupBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
+    if (!isMenuOpen) return;
+    const next = e.relatedTarget as Node | null;
+    if (!next || e.currentTarget.contains(next)) return;
+    setOpenMenu(null);
+  };
+
+  // 表格浮层打开期间上下文与打开模式不再一致（光标进出表格）时直接收起，
+  // 不把网格选择器原地替换成表格操作菜单（反之亦然）
+  useEffect(() => {
+    if (openMenu !== "table") return;
+    if (tableMenuOpenedInTableRef.current !== context.inTable) setOpenMenu(null);
+  }, [openMenu, context.inTable]);
 
   /** 调用 Milkdown 命令并重新聚焦编辑器 */
   const callCmd = <T,>(key: CmdKey<T>, payload?: T) => {
@@ -123,7 +250,7 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
       commands.call(insertTableCommand.key, { row, col });
       view.focus();
     });
-    setPickerOpen(false);
+    setOpenMenu(null);
   };
 
   // 删除整张表格：先全选表格再删除
@@ -167,201 +294,543 @@ export function TableToolbar({ getEditor, inTable }: TableToolbarProps) {
 
   const setAlign = (a: Align) => callCmd(setAlignCommand.key, a);
 
+  /** 切换浮层：打开前记录活动元素，供删除当前块保留内嵌编辑器焦点回退 */
+  const toggleMenu = (next: Exclude<OpenMenu, null>) => {
+    if (openMenu === next) {
+      // 再次点击同一触发按钮收起：焦点归还触发按钮（菜单项即将卸载，不能停在 body）
+      setOpenMenu(null);
+      (next === "table" ? tableBtnRef : insertBtnRef).current?.focus();
+      return;
+    }
+    // 仅在焦点不在工具栏/菜单内时更新捕获值：Esc 归还焦点到触发按钮、
+    // 菜单间互切时不能把原先的编辑器/内嵌 CodeMirror 活动元素冲掉
+    const active = document.activeElement;
+    if (!active || !toolbarRef.current?.contains(active)) {
+      activeElementRef.current = active;
+    }
+    if (next === "table") tableMenuOpenedInTableRef.current = context.inTable;
+    if (next === "insert") {
+      // 与 deleteCurrentBlock 同口径解析删除目标名称（含 activeElement 的 DOM 回退），
+      // 菜单打开时就把真实目标显示给用户，而不是用可能陈旧的 selection 推导值；
+      // 先补齐在途水合，避免大文档首片 selection 让提示与实际删除目标不一致
+      const editor = getEditor();
+      let label: string | null = null;
+      if (editor) {
+        const activeEl = activeElementRef.current;
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx);
+          flushActiveHydration(view);
+          label = deleteBlockLabel(view, activeEl);
+        });
+      }
+      setDeleteHint(label);
+    }
+    setOpenMenu(next);
+  };
+
+  /** 执行菜单动作并收起菜单 */
+  const runAndClose = (fn: () => void) => {
+    setOpenMenu(null);
+    fn();
+  };
+
+  /** 删除当前块（收在插入菜单底部，执行后给可撤销的非阻塞提示） */
+  const handleDeleteBlock = () => {
+    const activeEl = activeElementRef.current;
+    setOpenMenu(null);
+    const editor = getEditor();
+    if (!editor) return;
+    let deletedLabel: string | null = null;
+    editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      flushActiveHydration(view);
+      deletedLabel = deleteCurrentBlock(view, activeEl);
+    });
+    if (deletedLabel) {
+      // 用实际删除目标生成提示：DOM 回退路径（frontmatter 内嵌编辑器聚焦）可能与陈旧 selection 不同
+      useUI.getState().showNotice(`已删除${deletedLabel}（Ctrl/Cmd+Z 可撤销）`);
+    } else {
+      // 未删除（无目标块）时也把焦点还给编辑器，避免停在已卸载的菜单项上
+      editor.action((ctx) => ctx.get(editorViewCtx).focus());
+    }
+  };
+
+  const inlineDisabled = !context.canFormatInline;
+
   return (
-    <div className="table-toolbar">
-      {/* 块插入按钮组：图标统一为线性 SVG（与斜杠菜单同一套几何数据） */}
-      <div className="tt-group">
+    <div className="table-toolbar" role="toolbar" aria-label="格式工具栏" ref={toolbarRef}>
+      {/* 行内格式组：最高频操作放在最左侧，点击不抢焦点保持选区可见 */}
+      <div className="tt-group" role="group" aria-label="行内格式">
         <button
-          className="tt-btn tt-icon-only"
-          onClick={() => withView((v) => turnIntoHeading(v, 1))}
+          type="button"
+          className={`tt-btn tt-icon-only tt-format${context.strong ? " tt-active" : ""}`}
+          title="加粗 (Ctrl/Cmd+B)"
+          aria-label="加粗"
+          aria-pressed={context.strong}
+          aria-disabled={inlineDisabled || undefined}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            if (inlineDisabled) return;
+            withView((v) => toggleInlineFormat(v, "strong"));
+          }}
+        >
+          <IconBold size={16} />
+        </button>
+        <button
+          type="button"
+          className={`tt-btn tt-icon-only tt-format${context.emphasis ? " tt-active" : ""}`}
+          title="斜体 (Ctrl/Cmd+I)"
+          aria-label="斜体"
+          aria-pressed={context.emphasis}
+          aria-disabled={inlineDisabled || undefined}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            if (inlineDisabled) return;
+            withView((v) => toggleInlineFormat(v, "emphasis"));
+          }}
+        >
+          <IconItalic size={16} />
+        </button>
+        <button
+          type="button"
+          className={`tt-btn tt-icon-only tt-format${context.strike ? " tt-active" : ""}`}
+          title="删除线 (Ctrl/Cmd+Alt+X)"
+          aria-label="删除线"
+          aria-pressed={context.strike}
+          aria-disabled={inlineDisabled || undefined}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            if (inlineDisabled) return;
+            withView((v) => toggleInlineFormat(v, "strike_through"));
+          }}
+        >
+          <IconStrikethrough size={16} />
+        </button>
+        <button
+          type="button"
+          className={`tt-btn tt-icon-only tt-format${context.inlineCode ? " tt-active" : ""}`}
+          title="行内代码 (Ctrl/Cmd+E)"
+          aria-label="行内代码"
+          aria-pressed={context.inlineCode}
+          aria-disabled={inlineDisabled || undefined}
+          onMouseDown={keepFocus}
+          onClick={() => {
+            if (inlineDisabled) return;
+            withView((v) => toggleInlineFormat(v, "inlineCode"));
+          }}
+        >
+          <IconCode size={16} />
+        </button>
+      </div>
+
+      <span className="tt-sep" aria-hidden="true" />
+
+      {/* 标题组：点击已激活的级别可转回普通段落 */}
+      <div className="tt-group" role="group" aria-label="标题">
+        <button
+          type="button"
+          className={`tt-btn tt-icon-only${context.headingLevel === 1 ? " tt-active" : ""}`}
+          onClick={() => withView((v) => toggleHeading(v, 1))}
           title="标题 1"
           aria-label="标题 1"
+          aria-pressed={context.headingLevel === 1}
+          onMouseDown={keepFocus}
         >
           <IconHeading1 size={16} />
         </button>
         <button
-          className="tt-btn tt-icon-only"
-          onClick={() => withView((v) => turnIntoHeading(v, 2))}
+          type="button"
+          className={`tt-btn tt-icon-only${context.headingLevel === 2 ? " tt-active" : ""}`}
+          onClick={() => withView((v) => toggleHeading(v, 2))}
           title="标题 2"
           aria-label="标题 2"
+          aria-pressed={context.headingLevel === 2}
+          onMouseDown={keepFocus}
         >
           <IconHeading2 size={16} />
         </button>
         <button
-          className="tt-btn tt-icon-only"
-          onClick={() => withView((v) => turnIntoHeading(v, 3))}
+          type="button"
+          className={`tt-btn tt-icon-only${context.headingLevel === 3 ? " tt-active" : ""}`}
+          onClick={() => withView((v) => toggleHeading(v, 3))}
           title="标题 3"
           aria-label="标题 3"
+          aria-pressed={context.headingLevel === 3}
+          onMouseDown={keepFocus}
         >
           <IconHeading3 size={16} />
         </button>
       </div>
 
-      <span className="tt-sep" />
+      <span className="tt-sep" aria-hidden="true" />
 
-      <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView(wrapBulletList)} title="无序列表">
-          <IconList size={15} /> 无序
+      {/* 列表 / 块类型组：无序/有序可互相转换；任务列表三态可逆切换 */}
+      <div className="tt-group" role="group" aria-label="列表与块">
+        <button
+          type="button"
+          className={`tt-btn${context.inBulletList ? " tt-active" : ""}`}
+          onClick={() => {
+            if (!context.canWrapList) return;
+            withView(wrapBulletList);
+          }}
+          title="无序列表"
+          aria-pressed={context.inBulletList}
+          aria-disabled={!context.canWrapList || undefined}
+          onMouseDown={keepFocus}
+        >
+          <IconList size={15} />
+          <span className="tt-btn-label">无序</span>
         </button>
-        <button className="tt-btn" onClick={() => withView(wrapOrderedList)} title="有序列表">
-          <IconListOrdered size={15} /> 有序
+        <button
+          type="button"
+          className={`tt-btn${context.inOrderedList ? " tt-active" : ""}`}
+          onClick={() => {
+            if (!context.canWrapList) return;
+            withView(wrapOrderedList);
+          }}
+          title="有序列表"
+          aria-pressed={context.inOrderedList}
+          aria-disabled={!context.canWrapList || undefined}
+          onMouseDown={keepFocus}
+        >
+          <IconListOrdered size={15} />
+          <span className="tt-btn-label">有序</span>
         </button>
-        <button className="tt-btn" onClick={() => withView(wrapBlockquote)} title="引用块">
-          <IconQuote size={15} /> 引用
+        <button
+          type="button"
+          className={`tt-btn tt-icon-only${context.taskItem ? " tt-active" : ""}`}
+          onClick={() => {
+            if (!context.canWrapList) return;
+            withView(toggleTaskList);
+          }}
+          title="任务列表（输入 - [ ] 空格也可创建）"
+          aria-label="任务列表"
+          aria-pressed={context.taskItem}
+          aria-disabled={!context.canWrapList || undefined}
+          onMouseDown={keepFocus}
+        >
+          <IconSquareCheck size={16} />
         </button>
-        <button className="tt-btn" onClick={() => withView(turnIntoCodeBlock)} title="代码块">
-          <IconCode size={15} /> 代码
+        <button
+          type="button"
+          className={`tt-btn${context.inBlockquote ? " tt-active" : ""}`}
+          onClick={() => {
+            if (!context.canWrapQuote) return;
+            withView(toggleBlockquote);
+          }}
+          title="引用块"
+          aria-pressed={context.inBlockquote}
+          aria-disabled={!context.canWrapQuote || undefined}
+          onMouseDown={keepFocus}
+        >
+          <IconQuote size={15} />
+          <span className="tt-btn-label">引用</span>
+        </button>
+        <button
+          type="button"
+          className={`tt-btn${context.inCodeBlock ? " tt-active" : ""}`}
+          onClick={() => withView(toggleCodeBlock)}
+          title="代码块"
+          aria-pressed={context.inCodeBlock}
+          onMouseDown={keepFocus}
+        >
+          <IconCode size={15} />
+          <span className="tt-btn-label">代码</span>
         </button>
       </div>
 
-      <span className="tt-sep" />
+      <span className="tt-sep" aria-hidden="true" />
 
-      <div className="tt-group">
+      {/* 插入组：表格按钮在表格内切换为「表格操作」菜单，宽度不变；「插入」菜单收纳低频块与删除当前块 */}
+      <div
+        className="tt-group tt-insert-group"
+        ref={insertGroupRef}
+        onBlur={handleGroupBlur}
+      >
         <button
-          className="tt-btn tt-icon-only"
-          onClick={() => withView(insertHr)}
-          title="分割线"
-          aria-label="分割线"
+          ref={tableBtnRef}
+          type="button"
+          className={`tt-btn tt-icon-only tt-has-caret${context.inTable ? " tt-active" : ""}`}
+          onClick={() => toggleMenu("table")}
+          onMouseDown={keepFocus}
+          title={context.inTable ? "表格操作" : "插入表格"}
+          aria-label={context.inTable ? "表格操作" : "插入表格"}
+          aria-haspopup={context.inTable ? "menu" : undefined}
+          aria-expanded={openMenu === "table"}
         >
-          <IconMinus size={16} />
+          <IconTable size={16} />
+          <IconChevronDown size={10} className="tt-caret" />
         </button>
-        <div className="tt-group tt-has-picker">
-          <button
-            className="tt-btn"
-            onClick={() => setPickerOpen((v) => !v)}
-            title="插入表格"
+        <button
+          ref={insertBtnRef}
+          type="button"
+          className={`tt-btn tt-has-caret${openMenu === "insert" ? " tt-active" : ""}`}
+          onClick={() => toggleMenu("insert")}
+          onMouseDown={keepFocus}
+          title="插入或更多操作"
+          aria-haspopup="menu"
+          aria-expanded={openMenu === "insert"}
+        >
+          <IconPlus size={15} />
+          <span className="tt-btn-label">插入</span>
+          <IconChevronDown size={10} className="tt-caret" />
+        </button>
+
+        {openMenu && (
+          <div
+            ref={popoverRef}
+            className={`tt-popover${showPicker ? " table-picker" : " tt-menu"}`}
+            role={isMenuOpen ? "menu" : undefined}
+            aria-label={
+              openMenu === "insert" ? "插入" : isMenuOpen ? "表格操作" : undefined
+            }
+            data-titlebar-overlay=""
           >
-            <IconTable size={15} /> 表格
-          </button>
-          {pickerOpen && (
-            <div className="table-picker" ref={pickerRef} data-titlebar-overlay="">
-              <div className="picker-grid">
-                {Array.from({ length: GRID }).map((_, r) =>
-                  Array.from({ length: GRID }).map((__, c) => (
-                    <button
-                      key={`${r}-${c}`}
-                      className={`picker-cell ${r < hover.row && c < hover.col ? "active" : ""}`}
-                      onMouseEnter={() => setHover({ row: r + 1, col: c + 1 })}
-                      onClick={() => insertTable(r + 1, c + 1)}
-                    />
-                  ))
-                )}
-              </div>
-              <div className="picker-label">
-                {hover.row} 行 × {hover.col} 列
-              </div>
-            </div>
-          )}
-        </div>
-        <button className="tt-btn" onClick={() => withView(insertMathBlock)} title="块级公式">
-          <IconSigma size={15} /> 公式
-        </button>
-        <button className="tt-btn" onClick={() => withView(insertInlineMath)} title="行内公式">
-          <IconSuperscript size={15} /> 行内
-        </button>
-        <button className="tt-btn" onClick={() => withView(turnIntoMermaid)} title="Mermaid 图表">
-          <IconWorkflow size={15} /> Mermaid
-        </button>
+            {showPicker && (
+              <>
+                <div className="picker-grid">
+                  {Array.from({ length: GRID }).map((_, r) =>
+                    Array.from({ length: GRID }).map((__, c) => (
+                      <button
+                        type="button"
+                        key={`${r}-${c}`}
+                        className={`picker-cell ${r < hover.row && c < hover.col ? "active" : ""}`}
+                        aria-label={`${r + 1} 行 ${c + 1} 列`}
+                        onMouseDown={keepFocus}
+                        onMouseEnter={() => setHover({ row: r + 1, col: c + 1 })}
+                        onClick={() => insertTable(r + 1, c + 1)}
+                      />
+                    )),
+                  )}
+                </div>
+                <div className="picker-label">
+                  {hover.row} 行 × {hover.col} 列
+                </div>
+              </>
+            )}
+
+            {openMenu === "table" && !showPicker && (
+              <>
+                <div className="tt-menu-label" aria-hidden="true">
+                  行
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => callCmd(addRowBeforeCommand.key))}
+                >
+                  <IconArrowUpToLine size={15} />
+                  在上方插入行
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => callCmd(addRowAfterCommand.key))}
+                >
+                  <IconArrowDownToLine size={15} />
+                  在下方插入行
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item tt-danger"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(deleteRow_)}
+                >
+                  <IconTrash2 size={15} />
+                  删除当前行
+                </button>
+
+                <div className="tt-menu-label" aria-hidden="true">
+                  列
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => callCmd(addColBeforeCommand.key))}
+                >
+                  <IconArrowLeftToLine size={15} />
+                  在左侧插入列
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => callCmd(addColAfterCommand.key))}
+                >
+                  <IconArrowRightToLine size={15} />
+                  在右侧插入列
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item tt-danger"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(deleteCol)}
+                >
+                  <IconTrash2 size={15} />
+                  删除当前列
+                </button>
+
+                <div className="tt-menu-label" aria-hidden="true">
+                  对齐
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => setAlign("left"))}
+                >
+                  <IconAlignLeft size={15} />
+                  左对齐
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => setAlign("center"))}
+                >
+                  <IconAlignCenter size={15} />
+                  居中
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => setAlign("right"))}
+                >
+                  <IconAlignRight size={15} />
+                  右对齐
+                </button>
+
+                <div className="tt-menu-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item tt-danger"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(deleteTable)}
+                >
+                  <IconTrash2 size={15} />
+                  删除整张表格
+                </button>
+              </>
+            )}
+
+            {openMenu === "insert" && (
+              <>
+                <div className="tt-menu-label" aria-hidden="true">
+                  插入块
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView(insertHr))}
+                >
+                  <IconMinus size={15} />
+                  分割线
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView(insertMathBlock))}
+                >
+                  <IconSigma size={15} />
+                  块级公式
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView(insertInlineMath))}
+                >
+                  <IconSuperscript size={15} />
+                  行内公式
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView(turnIntoMermaid))}
+                >
+                  <IconWorkflow size={15} />
+                  Mermaid 图表
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView((v) => insertCallout(v, "note")))}
+                >
+                  <IconMessageSquare size={15} />
+                  提示框
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  onMouseDown={keepFocus}
+                  onClick={() => runAndClose(() => withView(insertToc))}
+                >
+                  <IconListTree size={15} />
+                  目录 [TOC]
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item"
+                  disabled={context.hasFrontmatter}
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    if (context.hasFrontmatter) return;
+                    runAndClose(() => withView(insertFrontmatter));
+                  }}
+                >
+                  <IconBraces size={15} />
+                  YAML Front Matter
+                  {context.hasFrontmatter && <span className="tt-menu-item-hint">已有</span>}
+                </button>
+
+                <div className="tt-menu-sep" role="separator" />
+                <div className="tt-menu-label" aria-hidden="true">
+                  当前块
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="tt-menu-item tt-danger"
+                  onMouseDown={keepFocus}
+                  onClick={handleDeleteBlock}
+                >
+                  <IconEraser size={15} />
+                  删除当前块
+                  <span className="tt-menu-item-hint">
+                    {deleteHint ?? context.blockLabel}
+                  </span>
+                </button>
+                <div className="tt-menu-hint">提示：在空行输入 / 可快速插入任意块</div>
+              </>
+            )}
+          </div>
+        )}
       </div>
-
-      <span className="tt-sep" />
-
-      <div className="tt-group">
-        <button className="tt-btn" onClick={() => withView((v) => insertCallout(v, "note"))} title="提示框（注意）">
-          <IconMessageSquare size={15} /> 提示框
-        </button>
-        <button className="tt-btn" onClick={() => withView(insertToc)} title="目录 [TOC]">
-          <IconListTree size={15} /> 目录
-        </button>
-        <button className="tt-btn" onClick={() => withView(insertFrontmatter)} title="YAML Front Matter">
-          <IconBraces size={15} /> 元数据
-        </button>
-      </div>
-
-      <span className="tt-sep" />
-
-      <div className="tt-group">
-        <button
-          className="tt-btn tt-danger"
-          // 阻止按钮抢占焦点：frontmatter 的 CodeMirror 获得焦点时，
-          // deleteCurrentBlock 需要读 document.activeElement 反查所属 atom 块，
-          // 若按钮抢走焦点，activeElement 会变成按钮本身，导致反查失败、误删别处。
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => withView(deleteCurrentBlock)}
-          title="删除光标所在的整个块（引用/代码块/图表/提示框/元数据等）"
-        >
-          <IconEraser size={15} /> 删除块
-        </button>
-      </div>
-
-      {inTable && (
-        <>
-          <span className="tt-sep" />
-
-          <div className="tt-group">
-            <button className="tt-btn" onClick={() => callCmd(addRowBeforeCommand.key)} title="在上方插入行">
-              <IconArrowUpToLine size={15} /> 上行
-            </button>
-            <button className="tt-btn" onClick={() => callCmd(addRowAfterCommand.key)} title="在下方插入行">
-              <IconArrowDownToLine size={15} /> 下行
-            </button>
-            <button className="tt-btn tt-danger" onClick={deleteRow_} title="删除当前行">
-              <IconTrash2 size={15} /> 删行
-            </button>
-          </div>
-
-          <span className="tt-sep" />
-
-          <div className="tt-group">
-            <button className="tt-btn" onClick={() => callCmd(addColBeforeCommand.key)} title="在左侧插入列">
-              <IconArrowLeftToLine size={15} /> 左列
-            </button>
-            <button className="tt-btn" onClick={() => callCmd(addColAfterCommand.key)} title="在右侧插入列">
-              <IconArrowRightToLine size={15} /> 右列
-            </button>
-            <button className="tt-btn tt-danger" onClick={deleteCol} title="删除当前列">
-              <IconTrash2 size={15} /> 删列
-            </button>
-          </div>
-
-          <span className="tt-sep" />
-
-          <div className="tt-group">
-            <button
-              className="tt-btn tt-icon-only"
-              onClick={() => setAlign("left")}
-              title="左对齐"
-              aria-label="左对齐"
-            >
-              <IconAlignLeft size={16} />
-            </button>
-            <button
-              className="tt-btn tt-icon-only"
-              onClick={() => setAlign("center")}
-              title="居中"
-              aria-label="居中"
-            >
-              <IconAlignCenter size={16} />
-            </button>
-            <button
-              className="tt-btn tt-icon-only"
-              onClick={() => setAlign("right")}
-              title="右对齐"
-              aria-label="右对齐"
-            >
-              <IconAlignRight size={16} />
-            </button>
-          </div>
-
-          <span className="tt-sep" />
-
-          <div className="tt-group">
-            <button className="tt-btn tt-danger" onClick={deleteTable} title="删除整张表格">
-              <IconTrash2 size={15} /> 删除表格
-            </button>
-          </div>
-        </>
-      )}
     </div>
   );
 }

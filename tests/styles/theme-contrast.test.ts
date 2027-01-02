@@ -15,6 +15,7 @@ import {
   parseColor,
   type TokenResolver,
 } from "../helpers/theme-color";
+import { BUILTIN_SELF_THEMES } from "../../src/theme/builtin-themes";
 
 const light = appThemeTokens("light");
 const dark = appThemeTokens("dark");
@@ -479,5 +480,83 @@ describe("#498 新建入口与草稿提示对比度矩阵", () => {
     expect(
       declOf(file, ".sidebar-new-item:hover:not(:disabled) svg, .sidebar-new-item:focus-visible svg", "color"),
     ).toBe("var(--accent)");
+  });
+});
+
+describe("#499 格式工具栏：激活态 / 菜单 / 危险项对比度与 token 消费", () => {
+  it("CSS 规则消费约定 token（激活态 / 菜单项 / 危险项）", () => {
+    const css = "src/components/Editor/TableToolbar.css";
+    expect(declOf(css, ".tt-btn.tt-active, .tt-btn.tt-active:hover", "background")).toBe(
+      "var(--accent-subtle)",
+    );
+    expect(declOf(css, ".tt-btn.tt-active, .tt-btn.tt-active:hover", "color")).toBe(
+      "var(--accent-hover)",
+    );
+    expect(
+      declOf(css, ".tt-menu-item:hover, .tt-menu-item:focus-visible", "background"),
+    ).toBe("var(--accent-subtle)");
+    expect(declOf(css, ".tt-menu-item:hover, .tt-menu-item:focus-visible", "color")).toBe(
+      "var(--accent-hover)",
+    );
+    expect(declOf(css, ".tt-menu-item.tt-danger", "color")).toBe("var(--danger)");
+    expect(
+      declOf(css, ".tt-menu-item.tt-danger:hover, .tt-menu-item.tt-danger:focus-visible", "background"),
+    ).toBe("var(--shell-danger-subtle-hover)");
+    expect(declOf(css, ".tt-menu-item-hint", "color")).toBe("var(--text-muted)");
+  });
+
+  it("浅/深色基线：激活态与菜单 hover / 危险项 / 菜单文字全部达 AA", () => {
+    for (const [name, theme] of [
+      ["light", light],
+      ["dark", dark],
+    ] as const) {
+      expectAA(
+        `${name} 激活态 --accent-hover on --accent-subtle over --editor-bg`,
+        ratioOn(theme, "--accent-hover", "--editor-bg", ["--accent-subtle"]),
+      );
+      expectAA(
+        `${name} 菜单 hover --accent-hover on --accent-subtle over --bg-elevated`,
+        ratioOn(theme, "--accent-hover", "--bg-elevated", ["--accent-subtle"]),
+      );
+      expectAA(
+        `${name} 菜单危险项 --danger on --bg-elevated`,
+        ratioOn(theme, "--danger", "--bg-elevated"),
+      );
+      expectAA(
+        `${name} 菜单危险项 hover --danger on --shell-danger-subtle-hover over --bg-elevated`,
+        ratioOn(theme, "--danger", "--bg-elevated", ["--shell-danger-subtle-hover"]),
+      );
+      expectAA(`${name} 菜单文字 --text on --bg-elevated`, ratioOn(theme, "--text", "--bg-elevated"));
+      expectAA(
+        `${name} 菜单说明 --text-muted on --bg-elevated`,
+        ratioOn(theme, "--text-muted", "--bg-elevated"),
+      );
+      expectAA(
+        `${name} 菜单分组 --text-faint on --bg-elevated`,
+        ratioOn(theme, "--text-faint", "--bg-elevated"),
+      );
+    }
+  });
+
+  it("全部自研内置主题：激活态 / 菜单 hover / 危险项仍达 AA", () => {
+    for (const theme of BUILTIN_SELF_THEMES) {
+      const resolver = builtinThemeTokens(theme.id);
+      expectAA(
+        `${theme.id} 激活态 --accent-hover on --accent-subtle over --editor-bg`,
+        ratioOn(resolver, "--accent-hover", "--editor-bg", ["--accent-subtle"]),
+      );
+      expectAA(
+        `${theme.id} 菜单 hover --accent-hover on --accent-subtle over --bg-elevated`,
+        ratioOn(resolver, "--accent-hover", "--bg-elevated", ["--accent-subtle"]),
+      );
+      expectAA(
+        `${theme.id} 菜单危险项 --danger on --bg-elevated`,
+        ratioOn(resolver, "--danger", "--bg-elevated"),
+      );
+      expectAA(
+        `${theme.id} 菜单危险项 hover --danger on --shell-danger-subtle-hover over --bg-elevated`,
+        ratioOn(resolver, "--danger", "--bg-elevated", ["--shell-danger-subtle-hover"]),
+      );
+    }
   });
 });

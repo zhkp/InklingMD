@@ -11,11 +11,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState, NodeSelection, TextSelection, AllSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
+import { history, redo, undo } from "@milkdown/kit/prose/history";
 import {
   insertMathBlock,
   insertInlineMath,
   insertHr,
   deleteCurrentBlock,
+  deleteBlockLabel,
+  canLiftOutOfBlockquote,
   wrapBulletList,
   wrapOrderedList,
   wrapBlockquote,
@@ -23,6 +26,10 @@ import {
   turnIntoHeading,
   turnIntoMermaid,
   exitListIfNeeded,
+  toggleHeading,
+  toggleBlockquote,
+  toggleCodeBlock,
+  toggleTaskList,
 } from "../../src/components/Editor/block-commands";
 
 // 构建完整 schema：覆盖所有被测命令涉及的节点类型
@@ -99,17 +106,25 @@ function makeSchema() {
       bullet_list: {
         group: "block",
         content: "list_item+",
+        attrs: { spread: { default: false } },
         toDOM: () => ["ul", 0],
         parseDOM: [{ tag: "ul" }],
       },
       ordered_list: {
         group: "block",
         content: "list_item+",
+        attrs: { order: { default: 1 }, spread: { default: false } },
         toDOM: () => ["ol", 0],
         parseDOM: [{ tag: "ol" }],
       },
       list_item: {
         content: "paragraph block*",
+        attrs: {
+          checked: { default: null },
+          label: { default: "•" },
+          listType: { default: "bullet" },
+          spread: { default: true },
+        },
         toDOM: () => ["li", 0],
         parseDOM: [{ tag: "li" }],
       },
@@ -444,7 +459,7 @@ describe("deleteCurrentBlock 列表子项精准删除（#65）", () => {
     const ul = schema.nodes.bullet_list.create(null, [li]);
     const after = schema.nodes.paragraph.create(null, [schema.text("after")]);
     const { view } = makeView(schema, [ul, after], { from: 3 });
-    deleteCurrentBlock(view);
+    expect(deleteCurrentBlock(view)).toBe("列表");
     const doc = view.state.doc;
     expect(doc.childCount).toBe(1);
     expect(doc.firstChild?.type.name).toBe("paragraph");
@@ -1066,3 +1081,626 @@ function makeTableDoc(schema: Schema, cellPara: any) {
   return { doc, table, cursor };
 }
 
+
+// ===== #499：工具栏重构新增的块级切换/任务列表/删除块契约 =====
+
+describe("wrapListBlock 列表容器互转（#499）", () => {
+  it("无序列表 → 有序列表：容器类型、列表项 listType/label 同步更新，文字保留", () => {
+    const schema = makeSchema();
+    const li1 = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("one")]),
+    ]);
+    const li2 = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("two")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li1, li2]);
+    const { view } = makeView(schema, [ul], { from: 3 });
+    wrapOrderedList(view);
+
+    const doc = view.state.doc;
+    expect(doc.childCount).toBe(1);
+    const ol = doc.firstChild!;
+    expect(ol.type.name).toBe("ordered_list");
+    expect(ol.attrs.order).toBe(1);
+    expect(ol.childCount).toBe(2);
+    expect(ol.child(0).type.name).toBe("list_item");
+    expect(ol.child(0).attrs.listType).toBe("ordered");
+    expect(ol.child(0).attrs.label).toBe("1.");
+    expect(ol.child(1).attrs.listType).toBe("ordered");
+    expect(ol.child(1).attrs.label).toBe("2.");
+    expect(ol.child(0).textContent).toBe("one");
+    expect(ol.child(1).textContent).toBe("two");
+    view.destroy();
+  });
+
+  it("有序列表 → 无序列表：保留任务项 checked（含已勾选 true）与文字", () => {
+    const schema = makeSchema();
+    const li1 = schema.nodes.list_item.create({ checked: true, listType: "ordered", label: "1." }, [
+      schema.nodes.paragraph.create(null, [schema.text("todo")]),
+    ]);
+    const li2 = schema.nodes.list_item.create({ listType: "ordered", label: "2." }, [
+      schema.nodes.paragraph.create(null, [schema.text("plain")]),
+    ]);
+    const ol = schema.nodes.ordered_list.create({ order: 1 }, [li1, li2]);
+    const { view } = makeView(schema, [ol], { from: 3 });
+    wrapBulletList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    const ul = doc.firstChild!;
+    expect(ul.child(0).attrs.checked).toBe(true);
+    expect(ul.child(0).attrs.listType).toBe("bullet");
+    expect(ul.child(0).attrs.label).toBe("•");
+    expect(ul.child(0).textContent).toBe("todo");
+    expect(ul.child(1).attrs.checked).toBe(null);
+    expect(ul.child(1).attrs.listType).toBe("bullet");
+    expect(ul.child(1).textContent).toBe("plain");
+    view.destroy();
+  });
+
+  it("已是有序列表内再点有序列表：不改变结构与属性", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create({ listType: "ordered", label: "1." }, [
+      schema.nodes.paragraph.create(null, [schema.text("item")]),
+    ]);
+    const ol = schema.nodes.ordered_list.create({ order: 1 }, [li]);
+    const { view } = makeView(schema, [ol], { from: 3 });
+    const before = view.state.doc;
+    wrapOrderedList(view);
+    expect(view.state.doc.eq(before)).toBe(true);
+    view.destroy();
+  });
+
+  it("标题转列表：先转回段落再包 list_item，文字保留", () => {
+    const schema = makeSchema();
+    const heading = schema.nodes.heading.create({ level: 2 }, [schema.text("标题文字")]);
+    const { view } = makeView(schema, [heading], { from: 3 });
+    wrapBulletList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    const li = doc.firstChild!.firstChild!;
+    expect(li.type.name).toBe("list_item");
+    expect(li.firstChild?.type.name).toBe("paragraph");
+    expect(li.textContent).toBe("标题文字");
+    view.destroy();
+  });
+});
+
+describe("toggleTaskList 任务列表三态切换（#499）", () => {
+  it("普通段落 → 无序任务列表（首项 checked=false），文字保留", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("买牛奶")]);
+    const { view } = makeView(schema, [para], { from: 2 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    const li = doc.firstChild!.firstChild!;
+    expect(li.type.name).toBe("list_item");
+    expect(li.attrs.checked).toBe(false);
+    expect(li.firstChild?.type.name).toBe("paragraph");
+    expect(li.textContent).toBe("买牛奶");
+    view.destroy();
+  });
+
+  it("标题 → 任务列表：标题先转回段落，文字保留", () => {
+    const schema = makeSchema();
+    const heading = schema.nodes.heading.create({ level: 1 }, [schema.text("待办标题")]);
+    const { view } = makeView(schema, [heading], { from: 2 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    const li = doc.firstChild!.firstChild!;
+    expect(li.attrs.checked).toBe(false);
+    expect(li.firstChild?.type.name).toBe("paragraph");
+    expect(li.textContent).toBe("待办标题");
+    view.destroy();
+  });
+
+  it("普通无序列表项 → 任务项（不退出列表、不丢文字、保留 listType）", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("普通项")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const { view } = makeView(schema, [ul], { from: 3 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    expect(doc.firstChild?.childCount).toBe(1);
+    const item = doc.firstChild!.firstChild!;
+    expect(item.type.name).toBe("list_item");
+    expect(item.attrs.checked).toBe(false);
+    expect(item.attrs.listType).toBe("bullet");
+    expect(item.textContent).toBe("普通项");
+    view.destroy();
+  });
+
+  it("任务项 → 普通列表项（checked=null），再次点击恢复任务项", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create({ checked: true }, [
+      schema.nodes.paragraph.create(null, [schema.text("已完成")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const { view } = makeView(schema, [ul], { from: 3 });
+    toggleTaskList(view);
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(null);
+    expect(view.state.doc.firstChild!.firstChild!.textContent).toBe("已完成");
+
+    toggleTaskList(view);
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(false);
+    view.destroy();
+  });
+
+  it("有序任务项 → 普通有序项保留容器类型与 listType", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create({ checked: false, listType: "ordered", label: "1." }, [
+      schema.nodes.paragraph.create(null, [schema.text("第一步")]),
+    ]);
+    const ol = schema.nodes.ordered_list.create({ order: 1 }, [li]);
+    const { view } = makeView(schema, [ol], { from: 3 });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    expect(doc.firstChild?.type.name).toBe("ordered_list");
+    const item = doc.firstChild!.firstChild!;
+    expect(item.attrs.checked).toBe(null);
+    expect(item.attrs.listType).toBe("ordered");
+    expect(item.attrs.label).toBe("1.");
+    expect(item.textContent).toBe("第一步");
+    view.destroy();
+  });
+
+  it("多选列表项：只切换选区覆盖的项，未选中的项不受影响", () => {
+    const schema = makeSchema();
+    const mk = (text: string) =>
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text(text)]),
+      ]);
+    const ul = schema.nodes.bullet_list.create(null, [mk("A"), mk("B"), mk("C")]);
+    // ul(0) > liA(1)>p(2)>"A"(3..4), liB(5)>p(6)>"B"(7..8), liC(9)>p(10)>"C"(11..12)
+    const { view } = makeView(schema, [ul], { from: 3, to: 8 });
+    toggleTaskList(view);
+
+    const items = view.state.doc.firstChild!;
+    expect(items.child(0).attrs.checked).toBe(false);
+    expect(items.child(1).attrs.checked).toBe(false);
+    expect(items.child(2).attrs.checked).toBe(null);
+
+    // 再选前两项（均已是任务）→ 一起转回普通项
+    toggleTaskList(view);
+    const itemsAfter = view.state.doc.firstChild!;
+    expect(itemsAfter.child(0).attrs.checked).toBe(null);
+    expect(itemsAfter.child(1).attrs.checked).toBe(null);
+    expect(itemsAfter.child(2).attrs.checked).toBe(null);
+    view.destroy();
+  });
+
+  it("嵌套列表：只切换光标所在的最内层列表项，祖先任务项不变", () => {
+    const schema = makeSchema();
+    const nested = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("child")]),
+      ]),
+    ]);
+    const outer = schema.nodes.list_item.create({ checked: false }, [
+      schema.nodes.paragraph.create(null, [schema.text("parent")]),
+      nested,
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [outer]);
+    const fullDoc = schema.nodes.doc.create(null, [ul]);
+    let cursor = -1;
+    fullDoc.descendants((node, pos) => {
+      if (node.isText && node.text === "child") cursor = pos + 2;
+      return true;
+    });
+    expect(cursor).toBeGreaterThan(0);
+    const { view } = makeView(schema, [ul], { from: cursor });
+    toggleTaskList(view);
+
+    const doc = view.state.doc;
+    const outerItem = doc.firstChild!.firstChild!;
+    expect(outerItem.attrs.checked).toBe(false);
+    const innerItem = outerItem.lastChild!.firstChild!;
+    expect(innerItem.attrs.checked).toBe(false);
+    expect(innerItem.textContent).toBe("child");
+    view.destroy();
+  });
+
+  it("代码块内与原子节点选中时安全 no-op", () => {
+    const schema = makeSchema();
+    const cb = schema.nodes.code_block.create(null, [schema.text("code")]);
+    const { view } = makeView(schema, [cb], { from: 2 });
+    const before = view.state.doc;
+    expect(() => toggleTaskList(view)).not.toThrow();
+    expect(view.state.doc.eq(before)).toBe(true);
+    view.destroy();
+
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.math_display.create({ value: "x" }),
+      schema.nodes.paragraph.create(null, [schema.text("p")]),
+    ]);
+    const atomView = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: NodeSelection.create(doc, 0) }),
+    });
+    expect(() => toggleTaskList(atomView)).not.toThrow();
+    expect(atomView.state.doc.eq(doc)).toBe(true);
+    atomView.destroy();
+  });
+
+  it("表格单元格内不包裹任务列表（保持原文档）", () => {
+    const schema = makeSchema();
+    const cellPara = schema.nodes.paragraph.create(null, [schema.text("cell")]);
+    const { doc, table, cursor } = makeTableDoc(schema, cellPara);
+    const { view } = makeView(schema, [table], { from: cursor });
+    toggleTaskList(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+});
+
+describe("toggleHeading / toggleBlockquote / toggleCodeBlock 可逆切换（#499）", () => {
+  it("toggleHeading：普通段落 → 标题，重复点击同级标题转回段落，点另一级切换级别", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("title")]);
+    const { view } = makeView(schema, [para], { from: 2 });
+
+    toggleHeading(view, 2);
+    expect(view.state.doc.firstChild?.type.name).toBe("heading");
+    expect(view.state.doc.firstChild?.attrs.level).toBe(2);
+
+    toggleHeading(view, 2);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("title");
+
+    toggleHeading(view, 2);
+    toggleHeading(view, 1);
+    expect(view.state.doc.firstChild?.type.name).toBe("heading");
+    expect(view.state.doc.firstChild?.attrs.level).toBe(1);
+    view.destroy();
+  });
+
+  it("toggleBlockquote：段落 → 引用，引用内再点把当前块提出引用", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("quote")]);
+    const { view } = makeView(schema, [para], { from: 2 });
+
+    toggleBlockquote(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("blockquote");
+    expect(view.state.doc.firstChild?.textContent).toBe("quote");
+
+    toggleBlockquote(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("quote");
+    view.destroy();
+  });
+
+  it("toggleBlockquote：引用内列表项首段一次点击真正取消引用（逐层 lift 到顶层段落，文字保留）", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("引用内项")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const quote = schema.nodes.blockquote.create(null, [ul]);
+    const { view } = makeView(schema, [quote], { from: 4 });
+    toggleBlockquote(view);
+
+    const doc = view.state.doc;
+    // 引用已取消：顶层是段落，不再残留 blockquote / 列表
+    expect(doc.childCount).toBe(1);
+    expect(doc.firstChild?.type.name).toBe("paragraph");
+    expect(doc.firstChild?.textContent).toBe("引用内项");
+    view.destroy();
+  });
+
+  it("toggleBlockquote：引用内列表项带嵌套列表（单块无法 lift）时降级整体提出列表，保持列表结构与文字", () => {
+    const schema = makeSchema();
+    const nested = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("two")]),
+      ]),
+    ]);
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("one")]),
+      nested,
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const quote = schema.nodes.blockquote.create(null, [ul]);
+    const { view } = makeView(schema, [quote], { from: 4 });
+    toggleBlockquote(view);
+
+    const doc = view.state.doc;
+    expect(doc.childCount).toBe(1);
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    expect(doc.firstChild?.firstChild?.type.name).toBe("list_item");
+    expect(doc.firstChild?.firstChild?.firstChild?.textContent).toBe("one");
+    expect(doc.firstChild?.textContent).toBe("onetwo");
+    view.destroy();
+  });
+
+  it("toggleCodeBlock：段落 → 代码块；已是代码块（含非 text 语言）再点转回段落且不丢文字", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("code")]);
+    const { view } = makeView(schema, [para], { from: 2 });
+
+    toggleCodeBlock(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("code_block");
+    expect(view.state.doc.firstChild?.attrs.language).toBe("text");
+
+    toggleCodeBlock(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("code");
+    view.destroy();
+
+    const jsBlock = schema.nodes.code_block.create({ language: "javascript" }, [
+      schema.text("const x = 1"),
+    ]);
+    const { view: jsView } = makeView(schema, [jsBlock], { from: 2 });
+    toggleCodeBlock(jsView);
+    expect(jsView.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(jsView.state.doc.firstChild?.textContent).toBe("const x = 1");
+    jsView.destroy();
+  });
+});
+
+describe("deleteCurrentBlock 返回值与 activeElement 覆盖（#499）", () => {
+  it("成功删除返回被删块名称；无目标可删（AllSelection 顶层）返回 null", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    const { view } = makeView(schema, [para], { from: 2 });
+    expect(deleteCurrentBlock(view)).toBe("段落");
+    view.destroy();
+
+    const doc = schema.nodes.doc.create(null, [para]);
+    const state = EditorState.create({ doc, selection: new AllSelection(doc) });
+    const view2 = new EditorView(document.createElement("div"), { state });
+    expect(deleteCurrentBlock(view2)).toBe(null);
+    expect(view2.state.doc.eq(doc)).toBe(true);
+    view2.destroy();
+  });
+
+  it("传入菜单打开前捕获的 activeElement 时，frontmatter 内嵌编辑器 DOM 回退仍精准删除元数据块", () => {
+    const schema = makeSchema();
+    const fm = schema.nodes.frontmatter.create({ value: "title: test" });
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    const doc = schema.nodes.doc.create(null, [fm, para]);
+    // 选区停在正文段落（模拟内嵌编辑器焦点被菜单抢走后的陈旧 selection）
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, fm.nodeSize + 2),
+    });
+    const view = new EditorView(document.createElement("div"), { state });
+    // frontmatter 的 DOM 是 view.dom 的第一个顶层子节点；构造其内部元素作为捕获的 activeElement
+    const fmDom = view.dom.children[0] as HTMLElement;
+    const inner = document.createElement("span");
+    fmDom.appendChild(inner);
+
+    // 返回值是实际删除的元数据块名称，而非陈旧 selection 指向的「段落」
+    expect(deleteCurrentBlock(view, inner)).toBe("元数据");
+    const after = view.state.doc;
+    expect(after.childCount).toBe(1);
+    expect(after.firstChild?.type.name).toBe("paragraph");
+    expect(after.firstChild?.textContent).toBe("正文");
+    view.destroy();
+  });
+});
+
+describe("#499 任务列表 / 列表容器互转：撤销与重做可回退", () => {
+  function makeHistoryView(doc: any, from: number) {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, from),
+      plugins: [history()],
+    });
+    return new EditorView(root, { state });
+  }
+
+  it("toggleTaskList 段落 → 任务列表：undo 回退段落，redo 恢复任务列表", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("待办")]);
+    const doc = schema.nodes.doc.create(null, [para]);
+    const view = makeHistoryView(doc, 2);
+
+    toggleTaskList(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(false);
+
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("待办");
+
+    expect(redo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(false);
+    expect(view.state.doc.firstChild!.firstChild!.textContent).toBe("待办");
+    view.destroy();
+  });
+
+  it("toggleTaskList 普通列表项 → 任务项：undo 回退普通项，redo 恢复任务项", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("普通项")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const doc = schema.nodes.doc.create(null, [ul]);
+    const view = makeHistoryView(doc, 3);
+
+    toggleTaskList(view);
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(false);
+
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(null);
+    expect(view.state.doc.firstChild!.firstChild!.textContent).toBe("普通项");
+
+    expect(redo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild!.firstChild!.attrs.checked).toBe(false);
+    view.destroy();
+  });
+
+  it("wrapOrderedList / wrapBulletList 容器互转：undo 回退原类型，redo 恢复转换", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("项")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const doc = schema.nodes.doc.create(null, [ul]);
+    const view = makeHistoryView(doc, 3);
+
+    wrapOrderedList(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("ordered_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.label).toBe("1.");
+
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.label).toBe("•");
+
+    expect(redo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("ordered_list");
+    expect(view.state.doc.firstChild!.firstChild!.attrs.label).toBe("1.");
+
+    wrapBulletList(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
+    expect(undo(view.state, view.dispatch)).toBe(true);
+    expect(view.state.doc.firstChild?.type.name).toBe("ordered_list");
+    view.destroy();
+  });
+});
+
+describe("deleteBlockLabel：与 deleteCurrentBlock 同一目标口径（#499）", () => {
+  it("单项列表返回「列表」，多项列表返回「列表项」", () => {
+    const schema = makeSchema();
+    const mk = (text: string) =>
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text(text)]),
+      ]);
+    const single = schema.nodes.doc.create(null, [
+      schema.nodes.bullet_list.create(null, [mk("only")]),
+    ]);
+    const { view: singleView } = makeView(schema, [single.firstChild!], { from: 3 });
+    expect(deleteBlockLabel(singleView)).toBe("列表");
+    singleView.destroy();
+
+    const multi = schema.nodes.doc.create(null, [
+      schema.nodes.bullet_list.create(null, [mk("one"), mk("two")]),
+    ]);
+    const { view: multiView } = makeView(schema, [multi.firstChild!], { from: 3 });
+    expect(deleteBlockLabel(multiView)).toBe("列表项");
+    multiView.destroy();
+  });
+
+  it("frontmatter 内嵌编辑器 DOM 聚焦 + 陈旧 selection：返回实际目标「元数据」", () => {
+    const schema = makeSchema();
+    const fm = schema.nodes.frontmatter.create({ value: "title: test" });
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    const doc = schema.nodes.doc.create(null, [fm, para]);
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, fm.nodeSize + 2),
+    });
+    const view = new EditorView(document.createElement("div"), { state });
+    const fmDom = view.dom.children[0] as HTMLElement;
+    const inner = document.createElement("span");
+    fmDom.appendChild(inner);
+
+    expect(deleteBlockLabel(view, inner)).toBe("元数据");
+    // dry-run：不修改文档
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+});
+
+describe("#499 toggleBlockquote / canLiftOutOfBlockquote 规划一致性（边界结构）", () => {
+  it("嵌套引用 + 引用内列表项带嵌套列表：一次点击移出所有引用，保留列表结构与文字", () => {
+    const schema = makeSchema();
+    const nested = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("two")]),
+      ]),
+    ]);
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("one")]),
+      nested,
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const innerQuote = schema.nodes.blockquote.create(null, [ul]);
+    const outerQuote = schema.nodes.blockquote.create(null, [innerQuote]);
+    const { view } = makeView(schema, [outerQuote], { from: 5 });
+    toggleBlockquote(view);
+
+    const doc = view.state.doc;
+    expect(doc.childCount).toBe(1);
+    expect(doc.firstChild?.type.name).toBe("bullet_list");
+    expect(doc.firstChild?.textContent).toBe("onetwo");
+    view.destroy();
+  });
+
+  it("引用内列表 → 引用外段落跨边界选区：不抛错、不改文档（不可规划）", () => {
+    const schema = makeSchema();
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("one")]),
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const quote = schema.nodes.blockquote.create(null, [ul]);
+    const outside = schema.nodes.paragraph.create(null, [schema.text("two")]);
+    const doc = schema.nodes.doc.create(null, [quote, outside]);
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "one") from = pos + 1;
+      if (node.isText && node.text === "two") to = pos + 2;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }),
+    });
+    expect(canLiftOutOfBlockquote(view.state)).toBe(false);
+    expect(() => toggleBlockquote(view)).not.toThrow();
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+
+  it("引用内 isolating 容器（提示框）阻断：不可规划、toggle 不改文档不拆列表", () => {
+    const iso = new Schema({
+      nodes: {
+        doc: { content: "block+" },
+        paragraph: { group: "block", content: "inline*", toDOM: () => ["p", 0] },
+        blockquote: { group: "block", content: "block+", toDOM: () => ["blockquote", 0] },
+        callout: {
+          group: "block",
+          content: "block+",
+          isolating: true,
+          toDOM: () => ["div", 0],
+        },
+        bullet_list: { group: "block", content: "list_item+", toDOM: () => ["ul", 0] },
+        list_item: { content: "paragraph block*", toDOM: () => ["li", 0] },
+        text: { group: "inline" },
+      },
+    });
+    const li = iso.nodes.list_item.create(null, [
+      iso.nodes.paragraph.create(null, [iso.text("x")]),
+    ]);
+    const ul = iso.nodes.bullet_list.create(null, [li]);
+    const callout = iso.nodes.callout.create(null, [ul]);
+    const quote = iso.nodes.blockquote.create(null, [callout]);
+    const doc = iso.nodes.doc.create(null, [quote]);
+    let cursor = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "x") cursor = pos + 1;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, cursor) }),
+    });
+    expect(canLiftOutOfBlockquote(view.state)).toBe(false);
+    toggleBlockquote(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    expect(view.state.doc.firstChild?.firstChild?.type.name).toBe("callout");
+    view.destroy();
+  });
+});

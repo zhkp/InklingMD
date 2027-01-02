@@ -398,6 +398,26 @@ export function IconCopy(props: IconProps) {
   return <GlyphIcon glyph="copy" {...props} />;
 }
 
+/** 加粗（#499 行内格式） */
+export function IconBold(props: IconProps) {
+  return <GlyphIcon glyph="bold" {...props} />;
+}
+
+/** 斜体（#499 行内格式） */
+export function IconItalic(props: IconProps) {
+  return <GlyphIcon glyph="italic" {...props} />;
+}
+
+/** 删除线（#499 行内格式） */
+export function IconStrikethrough(props: IconProps) {
+  return <GlyphIcon glyph="strikethrough" {...props} />;
+}
+
+/** 任务列表（#499 列表组三态切换与斜杠菜单共用几何） */
+export function IconSquareCheck(props: IconProps) {
+  return <GlyphIcon glyph="squareCheck" {...props} />;
+}
+
 /** 加号（新建入口，#498） */
 export function IconPlus(props: IconProps) {
   return <GlyphIcon glyph="plus" {...props} />;

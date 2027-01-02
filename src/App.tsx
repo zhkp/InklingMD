@@ -186,6 +186,8 @@ function App() {
 
   // 稳定引用：避免 OutlinePanel 列表项 memo 因 getEditor 身份变化失效
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
+  // 分屏编辑器实例 getter（#499：格式工具栏跟随活动面板，分屏同源可用）
+  const getSplitEditor = useCallback(() => splitEditorRef.current?.(), []);
 
   // 新建未命名草稿并聚焦编辑区（#498）：
   // Ctrl/Cmd+N、欢迎页「新建文档」与侧栏「+」共用同一入口，避免多份聚焦逻辑漂移。
@@ -293,6 +295,7 @@ function App() {
             searchOpen={false}
             searchShowReplace={false}
             getEditor={getEditor}
+            getSplitEditor={getSplitEditor}
             setSearchOpen={setSearchOpen}
             setSearchShowReplace={setSearchShowReplace}
             onEditorReady={handleEditorReady}
@@ -343,6 +346,7 @@ function App() {
               searchOpen={searchOpen}
               searchShowReplace={searchShowReplace}
               getEditor={getEditor}
+              getSplitEditor={getSplitEditor}
               setSearchOpen={setSearchOpen}
               setSearchShowReplace={setSearchShowReplace}
               onEditorReady={handleEditorReady}
