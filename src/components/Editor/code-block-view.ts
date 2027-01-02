@@ -698,8 +698,9 @@ export class CodeBlockNodeView implements NodeView {
         this.closeLangMenu(true);
         break;
       case "Tab":
-        e.preventDefault();
-        e.stopPropagation();
+        // 只关闭面板并归还焦点到触发器，不拦截 Tab 默认行为：
+        // 浏览器会从触发器继续把焦点移到下一个/上一个控件（如复制按钮），
+        // 避免焦点被困在语言选择器内。
         this.closeLangMenu(true);
         break;
       default:

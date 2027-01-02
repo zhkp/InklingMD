@@ -371,7 +371,21 @@ describe("#502 自定义语言面板：分组、ARIA 与键盘交互", () => {
     expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
     openMenu(trigger);
-    keydown(document.activeElement!, "Tab");
+    const tabEvent = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(document.querySelector(".code-block-lang-menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    openMenu(trigger);
+    const shiftTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.activeElement!.dispatchEvent(shiftTabEvent);
+    expect(shiftTabEvent.defaultPrevented).toBe(false);
     expect(document.querySelector(".code-block-lang-menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });

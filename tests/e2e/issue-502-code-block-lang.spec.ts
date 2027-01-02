@@ -119,7 +119,9 @@ test.describe("#502 代码块语言别名识别与自定义选择面板", () => 
     expect(colors.menuBg).not.toBe("rgba(0, 0, 0, 0)");
   });
 
-  test("L3 键盘可达：Enter 打开、方向键移动、Esc 关闭并归还焦点", async ({ page }) => {
+  test("L3 键盘可达：Enter 打开、方向键移动、Esc 关闭归还焦点、Tab 离开选择器", async ({
+    page,
+  }) => {
     const trigger = page.locator(".code-block-lang");
     await trigger.focus();
     await page.keyboard.press("Enter");
@@ -132,6 +134,23 @@ test.describe("#502 代码块语言别名识别与自定义选择面板", () => 
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
     await expect(trigger).toBeFocused();
+
+    // Tab 关闭面板并前进到下一个控件（复制按钮），不得把焦点困在选择器内
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(menu).toHaveCount(0);
+    await expect(page.locator(".code-block-copy")).toBeFocused();
+
+    // Shift+Tab 反向离开：从触发器回退到前一个控件
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Shift+Tab");
+    await expect(menu).toHaveCount(0);
+    await expect(trigger).not.toBeFocused();
+
     const md = await readSourceMarkdown(page);
     expect(md).toContain("```js");
   });
