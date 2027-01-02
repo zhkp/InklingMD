@@ -5,9 +5,36 @@
 //   但额外支持空选区设置 storedMarks，避免用户未选文字时点击出现「无反应」的死按钮。
 
 import { toggleMark } from "@milkdown/kit/prose/commands";
+import type { EditorState } from "@milkdown/kit/prose/state";
+import type { MarkType } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
 export type InlineMarkName = "strong" | "emphasis" | "strike_through" | "inlineCode";
+
+/**
+ * 把选区区间切分为「可承载指定 mark 的文本块内容区间」。
+ * 跨块选区（如段落 + 代码块）中代码块 `marks: ""` 不允许任何 mark，
+ * 必须跳过，避免把行内代码写入不支持 mark 的文本块（PR #523 复审）。
+ */
+function markableRanges(
+  state: EditorState,
+  from: number,
+  to: number,
+  markType: MarkType,
+): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  state.doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    if (node.type.allowsMarkType(markType)) {
+      const start = Math.max(pos + 1, from);
+      const end = Math.min(pos + node.nodeSize - 1, to);
+      if (start < end) ranges.push({ from: start, to: end });
+    }
+    // 文本块内部只有行内内容，不再向下遍历
+    return false;
+  });
+  return ranges;
+}
 
 export function toggleInlineFormat(view: EditorView, name: InlineMarkName): void {
   const { state } = view;
@@ -47,22 +74,28 @@ export function toggleInlineFormat(view: EditorView, name: InlineMarkName): void
   }
 
   // 非空选区：遍历全部 ranges（CellSelection 跨单元格时与 toggleMark 口径一致），
+  // 且只作用于允许该 mark 的文本块（跨段落+代码块选区时跳过代码块）；
   // 已含行内代码则全部移除；否则移除其它 mark 后添加（互斥）
   const { ranges } = selection;
-  const has = ranges.some((range) =>
-    state.doc.rangeHasMark(range.$from.pos, range.$to.pos, markType),
+  const targets = ranges.flatMap((range) =>
+    markableRanges(state, range.$from.pos, range.$to.pos, markType),
+  );
+  if (targets.length === 0) {
+    view.focus();
+    return;
+  }
+  const has = targets.some((target) =>
+    state.doc.rangeHasMark(target.from, target.to, markType),
   );
   const tr = state.tr;
-  for (const range of ranges) {
-    const rangeFrom = range.$from.pos;
-    const rangeTo = range.$to.pos;
+  for (const target of targets) {
     if (has) {
-      tr.removeMark(rangeFrom, rangeTo, markType);
+      tr.removeMark(target.from, target.to, markType);
     } else {
       for (const mark of Object.values(state.schema.marks)) {
-        if (mark !== markType) tr.removeMark(rangeFrom, rangeTo, mark);
+        if (mark !== markType) tr.removeMark(target.from, target.to, mark);
       }
-      tr.addMark(rangeFrom, rangeTo, markType.create());
+      tr.addMark(target.from, target.to, markType.create());
     }
   }
   view.dispatch(tr);

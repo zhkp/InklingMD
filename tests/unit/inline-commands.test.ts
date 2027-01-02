@@ -160,6 +160,69 @@ describe("#499 toggleInlineFormat：代码块内不生效", () => {
   });
 });
 
+describe("#499 toggleInlineFormat：跨段落与代码块混合选区", () => {
+  const schema = makeSchema();
+
+  function makeMixedView(from: number, to: number) {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("hello")]),
+      schema.nodes.code_block.create(null, [schema.text("const x = 1")]),
+    ]);
+    // paragraph 0..7（文本 1..6），code_block 7..20（文本 8..19）
+    const state = EditorState.create({ doc, selection: TextSelection.create(doc, from, to) });
+    return new EditorView(document.createElement("div"), { state });
+  }
+
+  it("行内代码只写入支持 mark 的文本块：代码块文本不产生非法 mark，文档校验通过", () => {
+    const view = makeMixedView(2, 12);
+    toggleInlineFormat(view, "inlineCode");
+    // 文档必须保持 schema 合法（code_block marks: "" 不允许携带任何 mark）
+    expect(() => view.state.doc.check()).not.toThrow();
+    let codeTextMarks: readonly Mark[] | null = null;
+    view.state.doc.descendants((node) => {
+      if (node.isText && node.text === "const x = 1") codeTextMarks = node.marks;
+      return true;
+    });
+    expect(codeTextMarks).toEqual([]);
+    // 段落内选中部分获得 inlineCode，未选中部分不受影响
+    expect(view.state.doc.rangeHasMark(2, 6, schema.marks.inlineCode)).toBe(true);
+    expect(view.state.doc.rangeHasMark(1, 2, schema.marks.inlineCode)).toBe(false);
+    // 代码块文本保持原样
+    expect(view.state.doc.textBetween(8, 19)).toBe("const x = 1");
+    view.destroy();
+  });
+
+  it("再次切换只移除支持 mark 的文本块上的行内代码，文档保持合法", () => {
+    const view = makeMixedView(2, 12);
+    toggleInlineFormat(view, "inlineCode");
+    toggleInlineFormat(view, "inlineCode");
+    expect(() => view.state.doc.check()).not.toThrow();
+    expect(view.state.doc.rangeHasMark(2, 6, schema.marks.inlineCode)).toBe(false);
+    expect(view.state.doc.textBetween(8, 19)).toBe("const x = 1");
+    view.destroy();
+  });
+
+  it("加粗/斜体/删除线在混合选区同样不写入代码块，且工具栏仍允许格式", () => {
+    const view = makeMixedView(2, 12);
+    expect(computeToolbarContext(view.state).canFormatInline).toBe(true);
+    toggleInlineFormat(view, "strong");
+    toggleInlineFormat(view, "emphasis");
+    toggleInlineFormat(view, "strike_through");
+    expect(() => view.state.doc.check()).not.toThrow();
+    expect(view.state.doc.rangeHasMark(2, 6, schema.marks.strong)).toBe(true);
+    expect(view.state.doc.rangeHasMark(2, 6, schema.marks.emphasis)).toBe(true);
+    expect(view.state.doc.rangeHasMark(2, 6, schema.marks.strike_through)).toBe(true);
+    let codeTextMarks: readonly Mark[] | null = null;
+    view.state.doc.descendants((node) => {
+      if (node.isText && node.text === "const x = 1") codeTextMarks = node.marks;
+      return true;
+    });
+    expect(codeTextMarks).toEqual([]);
+    expect(view.state.doc.textBetween(8, 19)).toBe("const x = 1");
+    view.destroy();
+  });
+});
+
 describe("#499 toggleInlineFormat：表格单元格选区（CellSelection）跨单元格一致", () => {
   const schema = makeSchema();
 
