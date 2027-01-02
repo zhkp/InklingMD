@@ -580,7 +580,7 @@ export class CodeBlockNodeView implements NodeView {
   }
 
   /** 打开语言面板（挂到 body 并 fixed 定位，避免被代码块/编辑区 overflow 裁切） */
-  private openLangMenu(focusTarget: "selected" | "first" | "last" = "selected"): void {
+  private openLangMenu(focusTarget: "selected" | "last"): void {
     if (this.langMenu || this.destroyed) return;
     const owner = CodeBlockNodeView.activeLangMenuOwner;
     if (owner && owner !== this) owner.closeLangMenu(false);
@@ -607,10 +607,10 @@ export class CodeBlockNodeView implements NodeView {
     window.addEventListener("resize", this.handleLangViewportChange);
     document.addEventListener("scroll", this.handleLangViewportChange, true);
     const options = this.getLangOptions();
-    let target: HTMLButtonElement | undefined;
-    if (focusTarget === "first") target = options[0];
-    else if (focusTarget === "last") target = options[options.length - 1];
-    else target = options.find((o) => o.getAttribute("aria-selected") === "true") ?? options[0];
+    const target =
+      focusTarget === "last"
+        ? options[options.length - 1]
+        : options.find((o) => o.getAttribute("aria-selected") === "true") ?? options[0];
     if (target) {
       target.focus({ preventScroll: true });
       if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
@@ -619,20 +619,29 @@ export class CodeBlockNodeView implements NodeView {
 
   private positionLangMenu(menu: HTMLElement): void {
     const triggerRect = this.langTrigger.getBoundingClientRect();
+    // 入场动画 menu-in 首帧带 translateY(-6px) scale(0.97)：getBoundingClientRect 会返回
+    // 缩放后的临时尺寸，导致视口边界钳制失准（底/右越界）。测量前临时停用动画，
+    // 读取未变换的精确布局尺寸，定位后再恢复动画（同一任务内无中间绘制）。
+    const animation = menu.style.animation;
+    menu.style.animation = "none";
     const menuRect = menu.getBoundingClientRect();
+    const menuWidth = menuRect.width;
+    const menuHeight = menuRect.height;
     const margin = 8;
     const gap = 6;
     let left = triggerRect.left;
-    if (left + menuRect.width > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - margin - menuRect.width);
+    if (left + menuWidth > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - margin - menuWidth);
     }
     let top = triggerRect.bottom + gap;
-    if (top + menuRect.height > window.innerHeight - margin) {
-      const above = triggerRect.top - gap - menuRect.height;
-      top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - menuRect.height);
+    if (top + menuHeight > window.innerHeight - margin) {
+      const above = triggerRect.top - gap - menuHeight;
+      top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - menuHeight);
     }
-    menu.style.left = `${Math.round(left)}px`;
-    menu.style.top = `${Math.round(top)}px`;
+    // 向下取整避免亚像素舍入把底/右边推过 8px 安全边距
+    menu.style.left = `${Math.floor(left)}px`;
+    menu.style.top = `${Math.floor(top)}px`;
+    menu.style.animation = animation;
   }
 
   private getLangOptions(): HTMLButtonElement[] {

@@ -119,6 +119,56 @@ test.describe("#502 代码块语言别名识别与自定义选择面板", () => 
     expect(colors.menuBg).not.toBe("rgba(0, 0, 0, 0)");
   });
 
+  test("L4 定位边界：入场动画 scale 期间仍按真实尺寸钳制，底部/右侧不越界且下方不足时向上翻转", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 480, height: 800 });
+    const trigger = page.locator(".code-block-lang");
+    // 把触发器 bottom 移到 434px：下方可用 800-434-6=360，真实菜单高 360（放不下需翻转）；
+    // 若误用入场动画中 scale(0.97) 的测量高度 349.2，会误判放得下 → 菜单底边 800 > 792。
+    await page.evaluate(() => {
+      const block = document.querySelector(".code-block") as HTMLElement;
+      const triggerEl = block.querySelector(".code-block-lang") as HTMLElement;
+      const rect = triggerEl.getBoundingClientRect();
+      const currentMargin = parseFloat(getComputedStyle(block).marginTop) || 0;
+      block.style.marginTop = `${currentMargin + (434 - rect.bottom)}px`;
+    });
+    const before = await trigger.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { bottom: r.bottom, left: r.left };
+    });
+    expect(Math.abs(before.bottom - 434)).toBeLessThan(1);
+
+    await trigger.click();
+    const menu = page.locator(".code-block-lang-menu");
+    await expect(menu).toBeVisible();
+    // 临时停用动画仅用于测量，定位后必须恢复入场动画
+    await expect(menu).toHaveCSS("animation-name", "menu-in");
+    // 等入场动画结束（transform 恢复 none）后再读最终布局矩形
+    await expect
+      .poll(() => menu.evaluate((el) => getComputedStyle(el).transform))
+      .toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
+    const layout = await page.evaluate(() => {
+      const menuEl = document.querySelector(".code-block-lang-menu") as HTMLElement;
+      const triggerEl = document.querySelector(".code-block-lang") as HTMLElement;
+      const m = menuEl.getBoundingClientRect();
+      const t = triggerEl.getBoundingClientRect();
+      return {
+        menu: { top: m.top, bottom: m.bottom, left: m.left, right: m.right, height: m.height },
+        trigger: { top: t.top, bottom: t.bottom, left: t.left, right: t.right },
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      };
+    });
+    expect(layout.menu.height).toBeGreaterThanOrEqual(359);
+    // 下方放不下 → 向上翻转；底部与右侧均保留 8px 安全边距
+    expect(layout.menu.bottom).toBeLessThanOrEqual(layout.trigger.top);
+    expect(layout.menu.bottom).toBeLessThanOrEqual(layout.innerHeight - 8);
+    expect(layout.menu.right).toBeLessThanOrEqual(layout.innerWidth - 8);
+    expect(layout.menu.left).toBeGreaterThanOrEqual(8);
+    expect(layout.menu.top).toBeGreaterThanOrEqual(8);
+  });
+
   test("L3 键盘可达：Enter 打开、方向键移动、Esc 关闭归还焦点、Tab 离开选择器", async ({
     page,
   }) => {
