@@ -5,6 +5,8 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createSourceModeExtensions } from "../../lib/codemirror-shared";
 import {
+  closeSourceModeSearch,
+  isSourceModeSearchOpen,
   openSourceModeSearch,
   toggleSourceModeSearch,
 } from "../../lib/source-mode-search-panel";
@@ -22,7 +24,9 @@ import {
 } from "../../lib/source-mode-scroll";
 import {
   registerSourceModeSearch,
+  registerSourceModeSearchPanel,
   unregisterSourceModeSearch,
+  unregisterSourceModeSearchPanel,
 } from "../../lib/source-mode-search";
 import { mapScrollTop } from "../../lib/source-mode-cursor";
 import { readDetachSafeScrollMetrics } from "../../lib/detachSafeScroll";
@@ -370,6 +374,18 @@ export function SourceModeEditor({
         toggleSourceModeSearch(v);
       }
     });
+    // 注册源码查找面板状态/关闭入口：禅模式下 window Esc（焦点在标题栏/body 等 view.dom 外）
+    // 需要先关源码查找面板并回焦编辑器，而不是直接退出禅模式（#500 复审）。
+    registerSourceModeSearchPanel(filePath, {
+      isOpen: () => {
+        const v = viewRef.current;
+        return !!v && isSourceModeSearchOpen(v);
+      },
+      close: () => {
+        const v = viewRef.current;
+        return v ? closeSourceModeSearch(v) : false;
+      },
+    });
     // 进入源码模式的滚动恢复（issue #136）：内容锚点优先——把进入前
     // WYSIWYG 视口顶部那段内容对应的 markdown 偏移（initialAnchorOffset）
     // 滚到 CM 视口顶部。两容器密度分布不同（标题/段落/代码块渲染高度 ≠
@@ -431,6 +447,7 @@ export function SourceModeEditor({
       resizeObs?.disconnect();
       unregisterSourceModeScroll(filePath);
       unregisterSourceModeSearch(filePath);
+      unregisterSourceModeSearchPanel(filePath);
       view.scrollDOM.removeEventListener("scroll", handleScroll);
       {
         // 脱链后 clientHeight/scrollHeight/scrollTop 读 0：refresh 现在用

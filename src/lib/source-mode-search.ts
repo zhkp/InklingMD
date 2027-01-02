@@ -14,8 +14,14 @@ import { SearchQuery, setSearchQuery } from "@codemirror/search";
 import { expandReplacementReferences } from "./regex-replacement";
 
 type SourceModeSearchRunner = (opts: { replace: boolean }) => void;
+type SourceModeSearchPanelController = {
+  isOpen: () => boolean;
+  /** 实际关闭面板并回焦编辑器：成功返回 true；遮挡式模态让位/已关闭返回 false */
+  close: () => boolean;
+};
 
 const registry = new Map<string, SourceModeSearchRunner>();
+const panelControllers = new Map<string, SourceModeSearchPanelController>();
 
 /** SourceModeEditor 挂载时注册自己的命令执行器 */
 export function registerSourceModeSearch(filePath: string, run: SourceModeSearchRunner) {
@@ -25,6 +31,32 @@ export function registerSourceModeSearch(filePath: string, run: SourceModeSearch
 /** SourceModeEditor 卸载时注销 */
 export function unregisterSourceModeSearch(filePath: string) {
   registry.delete(filePath);
+}
+
+/** SourceModeEditor 挂载时注册查找面板状态/关闭入口（禅模式 Esc 层级用） */
+export function registerSourceModeSearchPanel(
+  filePath: string,
+  controller: SourceModeSearchPanelController,
+) {
+  panelControllers.set(filePath, controller);
+}
+
+/** SourceModeEditor 卸载时注销查找面板控制 */
+export function unregisterSourceModeSearchPanel(filePath: string) {
+  panelControllers.delete(filePath);
+}
+
+/** 指定文件路径的源码查找面板是否打开（未注册/非源码模式返回 false） */
+export function isSourceModeSearchPanelOpen(filePath: string | null | undefined): boolean {
+  if (!filePath) return false;
+  return panelControllers.get(filePath)?.isOpen() ?? false;
+}
+
+/** 关闭指定文件路径的源码查找面板；未注册、面板未打开或遮挡式模态让位时返回 false */
+export function closeSourceModeSearchPanel(filePath: string | null | undefined): boolean {
+  const controller = filePath ? panelControllers.get(filePath) : undefined;
+  if (!controller || !controller.isOpen()) return false;
+  return controller.close() !== false;
 }
 
 /**

@@ -33,6 +33,10 @@ import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { resolveModalAction, type ModalId } from "./lib/modals";
 import { setOpenModalProbe, isOpenModalBlocking } from "./lib/modal-guard";
 import { cancelEditorFocusFrame, scheduleEditorFocus } from "./lib/find-panel-focus";
+import {
+  closeSourceModeSearchPanel,
+  isSourceModeSearchPanelOpen,
+} from "./lib/source-mode-search";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
@@ -307,10 +311,18 @@ function App() {
       setSearchShowReplace(showReplace);
       setSearchOpen(true);
     },
-    // 禅模式 Esc 层级（#500 复审）：查找面板打开时即使焦点在面板外（编辑器/标题栏/body），
-    // 第一次 Esc 也只关面板并把焦点还给编辑器，第二次 Esc 才退出禅模式
-    isFindPanelOpen: () => searchOpenRef.current,
-    closeFindPanel: closeFindPanelAndFocusEditor,
+    // 禅模式 Esc 层级（#500 复审）：WYSIWYG 或源码查找面板打开时，即使焦点在面板外
+    // （编辑器/标题栏/body），第一次 Esc 也只关面板并回焦编辑器，第二次 Esc 才退出禅模式
+    isFindPanelOpen: () =>
+      searchOpenRef.current ||
+      isSourceModeSearchPanelOpen(useWorkspace.getState().activeTabPath),
+    closeFindPanel: () => {
+      if (searchOpenRef.current) {
+        closeFindPanelAndFocusEditor();
+        return;
+      }
+      closeSourceModeSearchPanel(useWorkspace.getState().activeTabPath);
+    },
     toggleShortcutsHelp: () => requestModal("shortcutsHelp"),
     openSettings: () => requestModal("settings"),
     openLinkDialog: () => requestModal("linkDialog"),

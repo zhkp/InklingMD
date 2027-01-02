@@ -14,7 +14,17 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { createSourceModeExtensions } from "../../src/lib/codemirror-shared";
-import { openSourceModeSearch } from "../../src/lib/source-mode-search-panel";
+import {
+  closeSourceModeSearch,
+  isSourceModeSearchOpen,
+  openSourceModeSearch,
+} from "../../src/lib/source-mode-search-panel";
+import {
+  closeSourceModeSearchPanel,
+  isSourceModeSearchPanelOpen,
+  registerSourceModeSearchPanel,
+  unregisterSourceModeSearchPanel,
+} from "../../src/lib/source-mode-search";
 import { setOpenModalProbe } from "../../src/lib/modal-guard";
 
 const views: EditorView[] = [];
@@ -330,6 +340,64 @@ describe("源码模式查找/替换面板（#501）", () => {
     expect(getSearchQuery(view.state).replace).toBe("REPL");
     expect(queryOf<HTMLInputElement>(panel, 'input[name="search"]').value).toBe("alpha");
     expect(queryOf<HTMLInputElement>(panel, 'input[name="replace"]').value).toBe("REPL");
+  });
+
+  it("源码查找面板状态/关闭路由：isSourceModeSearchOpen、closeSourceModeSearch 与注册表", () => {
+    const view = makeView("alpha beta alpha");
+    expect(isSourceModeSearchOpen(view)).toBe(false);
+    openSourceModeSearch(view, { replace: true });
+    let panel = panelOf(view);
+    typeInto(queryOf(panel, 'input[name="search"]'), "alpha");
+    typeInto(queryOf(panel, 'input[name="replace"]'), "REPL");
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    expect(isSourceModeSearchOpen(view)).toBe(true);
+
+    registerSourceModeSearchPanel("/docs/src.md", {
+      isOpen: () => isSourceModeSearchOpen(view),
+      close: () => closeSourceModeSearch(view),
+    });
+    try {
+      expect(isSourceModeSearchPanelOpen("/docs/src.md")).toBe(true);
+      expect(isSourceModeSearchPanelOpen("/docs/other.md")).toBe(false);
+      expect(isSourceModeSearchPanelOpen(null)).toBe(false);
+
+      // 关闭：面板消失、焦点回编辑器，并记住查询/替换词
+      expect(closeSourceModeSearchPanel("/docs/src.md")).toBe(true);
+      expect(isSourceModeSearchOpen(view)).toBe(false);
+      expect(view.dom.querySelector(".cm-search")).toBeNull();
+      expect(view.hasFocus).toBe(true);
+      // 面板已关闭时再次调用返回 false 且无副作用
+      expect(closeSourceModeSearchPanel("/docs/src.md")).toBe(false);
+
+      // 重开经内容区 Ctrl+F：恢复查询/替换词（非空选区 beta 不重播种）
+      const keydown = new KeyboardEvent("keydown", {
+        key: "f",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      view.contentDOM.dispatchEvent(keydown);
+      expect(keydown.defaultPrevented).toBe(true);
+      expect(isSourceModeSearchOpen(view)).toBe(true);
+      panel = panelOf(view);
+      expect(getSearchQuery(view.state).search).toBe("alpha");
+      expect(getSearchQuery(view.state).replace).toBe("REPL");
+      expect(queryOf<HTMLInputElement>(panel, 'input[name="search"]').value).toBe("alpha");
+      expect(queryOf<HTMLInputElement>(panel, 'input[name="replace"]').value).toBe("REPL");
+
+      // 遮挡式模态让位：面板仍打开时关闭路由返回 false，且不会关掉后台面板
+      setOpenModalProbe(() => true);
+      try {
+        expect(closeSourceModeSearchPanel("/docs/src.md")).toBe(false);
+        expect(isSourceModeSearchOpen(view)).toBe(true);
+        expect(isSourceModeSearchPanelOpen("/docs/src.md")).toBe(true);
+      } finally {
+        setOpenModalProbe(null);
+      }
+    } finally {
+      unregisterSourceModeSearchPanel("/docs/src.md");
+    }
+    expect(isSourceModeSearchPanelOpen("/docs/src.md")).toBe(false);
   });
 
   it("遮挡式模态打开时源码查找入口与面板动作让位，Esc 交还顶层模态", () => {

@@ -26,11 +26,11 @@ export interface GlobalShortcutHandlers {
   /** Ctrl/Cmd+F 开关当前文件查找面板（已打开则关闭）/ Ctrl/Cmd+R 展开替换；遮挡式模态期间让位 */
   openFindPanel: (showReplace: boolean) => void;
   /**
-   * 当前文件查找面板（WYSIWYG）是否打开（#500 复审：禅模式 Esc 层级）。
+   * 当前文件查找面板（WYSIWYG 或源码模式）是否打开（#500 复审：禅模式 Esc 层级）。
    * 查找面板打开时即使焦点已移到编辑器/标题栏/body，第一次 Esc 也只关面板不退禅。
    */
   isFindPanelOpen?: () => boolean;
-  /** 关闭 WYSIWYG 查找面板并把焦点还给编辑器（由 window Esc 路径调用） */
+  /** 关闭当前文件查找面板（WYSIWYG 或源码模式）并把焦点还给编辑器（由 window Esc 路径调用） */
   closeFindPanel?: () => void;
   /** Ctrl/Cmd+/ 切换快捷键帮助 */
   toggleShortcutsHelp: () => void;

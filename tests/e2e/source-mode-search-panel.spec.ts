@@ -164,6 +164,39 @@ test.describe("源码模式查找/替换面板（#501）", () => {
     await expect(host.locator(".cm-content")).toBeFocused();
   });
 
+  test("禅模式下源码查找面板打开：焦点移出编辑器后 Esc 只关面板并回焦，不退禅", async ({ page }) => {
+    const host = page.getByTestId("source-mode-editor");
+    const content = host.locator(".cm-content");
+    const panel = page.locator(".cm-search");
+    await content.click();
+    await page.keyboard.press("F11");
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+
+    // 1) 焦点在面板内按 Esc：只关面板，不退出禅模式
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await expect(panel.locator('input[name="search"]')).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    await expect(content).toBeFocused();
+
+    // 2) 焦点移到 body（view.dom 之外）后按 Esc：只关面板并回焦编辑器，不退出禅模式
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    await expect(panel).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    await expect(content).toBeFocused();
+
+    // 3) 面板关闭后再按 Esc 才退出禅模式
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".app-shell.zen-mode")).toHaveCount(0);
+  });
+
   test("遮挡式模态打开时 Ctrl+F / Ctrl+R 让位，不在后台打开或切换源码查找面板", async ({ page }) => {
     const content = page.getByTestId("source-mode-editor").locator(".cm-content");
     // 1) 焦点在源码编辑器内用快捷键打开设置：CM keymap 会先于 window 守卫收到 Mod-f/Mod-r

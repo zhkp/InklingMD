@@ -777,6 +777,25 @@ export function openSourceModeSearch(
   panel.focusSearch();
 }
 
+/** 当前编辑器的源码查找面板是否打开（供 App / 全局快捷键路由查询） */
+export function isSourceModeSearchOpen(view: EditorView): boolean {
+  return searchPanelOpen(view.state);
+}
+
+/**
+ * 关闭已打开的源码查找面板：记忆查询/替换词并回焦编辑器。
+ * 遮挡式模态让位或无面板时返回 false；成功关闭返回 true。
+ * 供禅模式 window Esc（焦点可能在 view.dom 外）与 Ctrl/Cmd+F 开关共用。
+ */
+export function closeSourceModeSearch(view: EditorView): boolean {
+  if (isOpenModalBlocking()) return false;
+  if (!searchPanelOpen(view.state)) return false;
+  rememberClosedQuery(view);
+  closeSearchPanel(view);
+  view.focus();
+  return true;
+}
+
 /**
  * 源码模式 Ctrl/Cmd+F 的开关入口：面板已打开则记住查询/替换词后关闭并回焦编辑器；
  * 未打开则经 openSourceModeSearch 打开（有开关关闭留下的记录时恢复后聚焦查找框）。
@@ -784,9 +803,7 @@ export function openSourceModeSearch(
 export function toggleSourceModeSearch(view: EditorView): void {
   if (isOpenModalBlocking()) return;
   if (searchPanelOpen(view.state)) {
-    rememberClosedQuery(view);
-    closeSearchPanel(view);
-    view.focus();
+    closeSourceModeSearch(view);
     return;
   }
   openSourceModeSearch(view, { replace: false });
