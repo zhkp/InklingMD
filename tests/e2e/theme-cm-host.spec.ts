@@ -397,7 +397,8 @@ test.describe("S17 CM 宿主外观取自应用 token（#310 阻塞项 1 / #472 �
     await openFile(page, "readme.md");
     await insertCodeBlock(page);
     await waitCodeBlockCm(page);
-    await page.locator(".code-block-lang").selectOption("javascript");
+    await page.locator(".code-block-lang").click();
+    await page.locator('.code-block-lang-menu [data-lang-option="javascript"]').click();
     await page.locator(".code-block-cm .cm-content").click();
     await page.keyboard.type("const obj = { key: 1, ok: true };");
     await expect

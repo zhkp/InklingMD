@@ -1381,19 +1381,188 @@ button.save-indicator.save-draft:hover {
   border-bottom: 1px solid var(--code-block-divider);
   box-shadow: var(--code-block-toolbar-shadow);
 }
+/* #502 语言选择触发器：显示规范语言名 + 原始别名小标（js → javascript），
+   自定义 listbox 取代原生 select，避免暗色/独立代码主题下的系统白块。 */
 .editor-scroll .milkdown .code-block-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  min-height: 24px;
+  max-width: 14rem;
+  font-family: inherit;
   font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1.2;
   letter-spacing: 0.02em;
-  padding: 0.16rem 0.48rem;
+  padding: 0.16rem 0.34rem 0.16rem 0.52rem;
   border: 1px solid var(--code-block-border);
   border-radius: var(--radius-sm);
   background: var(--code-block-control-bg);
   color: var(--code-block-text);
   cursor: pointer;
   outline: none;
+  transition:
+    border-color var(--duration) var(--ease),
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
 }
-.editor-scroll .milkdown .code-block-lang:focus {
+.editor-scroll .milkdown .code-block-lang:hover,
+.editor-scroll .milkdown .code-block-lang[aria-expanded="true"] {
   border-color: var(--code-block-focus);
+}
+/* 代码块主题可能与应用明暗相反：焦点环取代码块自己的聚焦色，保证可见 */
+.editor-scroll .milkdown .code-block-lang:focus-visible {
+  border-color: var(--code-block-focus);
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--code-block-toolbar-bg),
+    0 0 0 4px var(--code-block-focus);
+}
+.editor-scroll .milkdown .code-block-lang-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.editor-scroll .milkdown .code-block-lang-alias {
+  flex-shrink: 0;
+  padding: 0.04rem 0.24rem;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: var(--code-block-toolbar-bg);
+  color: var(--code-block-muted);
+  font-family: var(--mono-font);
+  font-size: 0.62rem;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+.editor-scroll .milkdown .code-block-lang-alias:empty {
+  display: none;
+}
+.editor-scroll .milkdown .code-block-lang-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--code-block-muted);
+  transition:
+    transform var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+.editor-scroll .milkdown .code-block-lang-caret svg {
+  display: block;
+}
+.editor-scroll .milkdown .code-block-lang:hover .code-block-lang-caret,
+.editor-scroll .milkdown .code-block-lang[aria-expanded="true"] .code-block-lang-caret {
+  color: var(--code-block-text);
+}
+.editor-scroll .milkdown .code-block-lang[aria-expanded="true"] .code-block-lang-caret {
+  transform: rotate(180deg);
+}
+/* #502 语言选择面板：portal 到 body，走「墨纸 · 青瓷」应用 token（--bg-subtle /
+   --border / --ring），暗色模式不出现原生控件的白块/系统色；分组「常用语言」置顶。 */
+.code-block-lang-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 224px;
+  max-width: 288px;
+  max-height: min(360px, calc(100vh - 16px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--text);
+  animation: menu-in 0.16s var(--ease);
+}
+.code-block-lang-group + .code-block-lang-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.code-block-lang-group-label {
+  padding: 6px 10px 3px;
+  color: var(--text-faint);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  line-height: 1.4;
+}
+.code-block-lang-option {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 32px;
+  padding: 0.38rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-md) - 1px);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease),
+    border-color 0.12s var(--ease);
+}
+/* 浅色 --bg-subtle 比 --bg-elevated 深一档：hover/选中文字用 --accent-hover 保证 AA */
+.code-block-lang-option:hover,
+.code-block-lang-option:focus-visible,
+.code-block-lang-option[aria-selected="true"] {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+}
+.code-block-lang-option:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.code-block-lang-option[aria-selected="true"] {
+  font-weight: 600;
+}
+.code-block-lang-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono-font);
+  letter-spacing: -0.01em;
+}
+.code-block-lang-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.code-block-lang-option-hint {
+  color: var(--text-faint);
+  font-family: var(--mono-font);
+  font-size: 0.66rem;
+  letter-spacing: 0;
+}
+.code-block-lang-option-hint:empty {
+  display: none;
+}
+.code-block-lang-option:hover .code-block-lang-option-hint,
+.code-block-lang-option:focus-visible .code-block-lang-option-hint,
+.code-block-lang-option[aria-selected="true"] .code-block-lang-option-hint {
+  color: var(--accent-hover);
+}
+.code-block-lang-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--accent-hover);
+}
+.code-block-lang-option-check svg {
+  display: block;
 }
 /* #473 代码块一键复制：24×24 ghost 图标按钮（不改变宽度，反馈只靠图标与颜色） */
 .editor-scroll .milkdown .code-block-copy {

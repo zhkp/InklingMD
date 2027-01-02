@@ -117,7 +117,7 @@ function cmHostTheme(
     // 光标边框（#325）：与编辑器文字色（#313）同一竞争关系 —— baseTheme 的
     // `.cm-cursor, .cm-dropCursor { borderLeftColor }` 为 0-1-0，且高亮主题历史上也带同款规则。
     // 提升到 `&.cm-editor …`（0-3-0）之后 token 才真正权威；同一 token 在 App.css 的
-    // `.code-block-lang:focus` 上早已生效。
+    // `.code-block-lang`（hover / focus-visible / 展开态）上早已生效。
     "&.cm-editor .cm-cursor, &.cm-editor .cm-dropCursor": {
       borderLeftColor: "var(--code-block-focus, var(--accent))",
     },
