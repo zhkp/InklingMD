@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import { useGlobalShortcuts, type GlobalShortcutHandlers } from "../../src/lib/useGlobalShortcuts";
 import { useExportFeedback } from "../../src/store/exportFeedback";
+import { useConflict } from "../../src/store/conflict";
 import { useUI } from "../../src/store/ui";
 
 function makeHandlers(overrides: Partial<GlobalShortcutHandlers> = {}): GlobalShortcutHandlers {
@@ -22,6 +23,7 @@ function makeHandlers(overrides: Partial<GlobalShortcutHandlers> = {}): GlobalSh
     openLinkDialog: vi.fn(),
     isModalOpen: () => false,
     isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
+    isBlockingModalOpen: () => useConflict.getState().conflict !== null,
     getEditor: () => undefined,
     ...overrides,
   };
@@ -40,12 +42,14 @@ function press(key: string, init: KeyboardEventInit = {}) {
 
 beforeEach(() => {
   useExportFeedback.getState().dismissPdf();
+  useConflict.getState().dismiss();
   useUI.setState({ zenMode: false });
 });
 
 afterEach(() => {
   cleanup();
   useExportFeedback.getState().dismissPdf();
+  useConflict.getState().dismiss();
   useUI.setState({ zenMode: false });
 });
 
@@ -104,6 +108,93 @@ describe("#495 PDF 反馈弹窗期间的全局快捷键让位", () => {
     useExportFeedback.getState().beginPdf("正在整理版式…");
 
     press("Escape");
+    expect(useUI.getState().zenMode).toBe(true);
+  });
+});
+
+describe("#500 冲突确认（阻断模态）期间的全局快捷键让位", () => {
+  it("冲突弹窗打开：mod+N / F11 / mod+R / mod+P 全部让位并阻止默认行为", () => {
+    const handlers = makeHandlers();
+    renderHook(() => useGlobalShortcuts(handlers));
+    useConflict.getState().openConflict({
+      filePath: "/docs/a.md",
+      localContent: "本地",
+      diskContent: "磁盘",
+      detectedAt: 1,
+    });
+
+    const n = press("n", { ctrlKey: true });
+    expect(n.defaultPrevented).toBe(true);
+    expect(handlers.onNewTab).not.toHaveBeenCalled();
+
+    const f11 = press("F11");
+    expect(f11.defaultPrevented).toBe(true);
+    expect(useUI.getState().zenMode).toBe(false);
+
+    const r = press("r", { ctrlKey: true });
+    expect(r.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+
+    const p = press("p", { ctrlKey: true });
+    expect(p.defaultPrevented).toBe(true);
+    expect(handlers.openQuickOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("#500 复审 遮挡式模态打开期间查找快捷键让位", () => {
+  it("activeModal 打开：mod+F / mod+R 阻止原生默认且不触发 openFindPanel", () => {
+    const handlers = makeHandlers({ isModalOpen: () => true });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const f = press("f", { ctrlKey: true });
+    expect(f.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+
+    const r = press("r", { ctrlKey: true });
+    expect(r.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+  });
+});
+
+describe("#500 复审 禅模式 Esc 层级：查找面板先于退出禅模式", () => {
+  it("查找面板打开（焦点在面板外/内容区/body）：第一次 Esc 只关面板不退禅，关闭后第二次 Esc 才退禅", () => {
+    useUI.setState({ zenMode: true });
+    let findOpen = true;
+    const closeFindPanel = vi.fn(() => {
+      findOpen = false;
+    });
+    const handlers = makeHandlers({
+      isModalOpen: () => false,
+      isFindPanelOpen: () => findOpen,
+      closeFindPanel,
+    });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const first = press("Escape");
+    expect(first.defaultPrevented).toBe(true);
+    expect(closeFindPanel).toHaveBeenCalledTimes(1);
+    expect(useUI.getState().zenMode).toBe(true);
+
+    const second = press("Escape");
+    expect(second.defaultPrevented).toBe(false);
+    expect(closeFindPanel).toHaveBeenCalledTimes(1);
+    expect(useUI.getState().zenMode).toBe(false);
+  });
+
+  it("遮挡式模态打开时 Esc 仍优先交给模态：不关后台查找面板、不退出禅模式", () => {
+    useUI.setState({ zenMode: true });
+    const closeFindPanel = vi.fn();
+    const handlers = makeHandlers({
+      isModalOpen: () => true,
+      isFindPanelOpen: () => true,
+      closeFindPanel,
+      isExportFeedbackOpen: () => false,
+    });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const esc = press("Escape");
+    expect(esc.defaultPrevented).toBe(false);
+    expect(closeFindPanel).not.toHaveBeenCalled();
     expect(useUI.getState().zenMode).toBe(true);
   });
 });

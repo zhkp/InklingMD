@@ -192,6 +192,43 @@ describe("formatBinding", () => {
   });
 });
 
+describe("formatAriaKeyShortcuts", () => {
+  async function loadWithPlatform(platform: string) {
+    vi.resetModules();
+    const original = navigator.platform;
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      get: () => platform,
+    });
+    const mod = await import("../../src/store/shortcuts");
+    Object.defineProperty(navigator, "platform", {
+      configurable: true,
+      get: () => original,
+    });
+    return mod.formatAriaKeyShortcuts;
+  }
+
+  it("Windows 平台 mod+shift+f 格式化为 Control+Shift+F（aria-keyshortcuts 规范名）", async () => {
+    const fn = await loadWithPlatform("Win32");
+    expect(fn("mod+shift+f")).toBe("Control+Shift+F");
+  });
+
+  it("Mac 平台 mod+shift+alt+f 格式化为 Meta+Shift+Alt+F", async () => {
+    const fn = await loadWithPlatform("MacIntel");
+    expect(fn("mod+shift+alt+f")).toBe("Meta+Shift+Alt+F");
+  });
+
+  it("用户自定义的特殊键名规范化为 KeyboardEvent.key 大小写（Enter/Backspace/F1/ArrowUp/Space）", async () => {
+    const fn = await loadWithPlatform("Win32");
+    expect(fn("mod+enter")).toBe("Control+Enter");
+    expect(fn("mod+backspace")).toBe("Control+Backspace");
+    expect(fn("mod+f1")).toBe("Control+F1");
+    expect(fn("mod+arrowup")).toBe("Control+ArrowUp");
+    expect(fn("mod+ ")).toBe("Control+Space");
+    expect(fn("mod+escape")).toBe("Control+Escape");
+  });
+});
+
 describe("SHORTCUT_DEFS", () => {
   it("包含全部 8 个可自定义快捷键", () => {
     const ids = SHORTCUT_DEFS.map((d) => d.id);

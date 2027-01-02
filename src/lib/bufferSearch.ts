@@ -33,7 +33,19 @@ export interface BufferSearchOptions {
   useRegex: boolean;
   /** 最多收录的命中条数（超出只置 exceeded 不再存储） */
   maxHits: number;
+  /**
+   * 命中是否标记为「未保存」；默认 true，保持既有「内存缓冲 = 未保存」语义。
+   * 单文件/无工作区本地搜索（#500）搜已打开的干净标签页与最近文件时传 false。
+   */
+  unsaved?: boolean;
 }
+
+/** 正则不受支持的原因分类（#500） */
+export type BufferUnsupportedKind =
+  /** Rust 写法/语义偏移（\p{...}、POSIX、集合运算、内联标志等），与内容无关 */
+  | "syntax"
+  /** 内容含非 ASCII 时 \w/\d/\b 等 Rust Unicode 语义与 JS ASCII 语义不一致 */
+  | "semantics";
 
 export interface BufferSearchResult {
   hits: SearchHit[];
@@ -50,6 +62,8 @@ export interface BufferSearchResult {
    * 因此统一由 `unsupported` 向上层透传，并给出可见提示。
    */
   unsupported: boolean;
+  /** `unsupported === true` 时给出原因分类（语法不支持 / 非 ASCII 语义差异） */
+  unsupportedKind?: BufferUnsupportedKind;
 }
 
 /**
@@ -200,23 +214,30 @@ export function searchBuffer(
   options: BufferSearchOptions,
 ): BufferSearchResult {
   const { query, caseSensitive, useRegex, maxHits } = options;
+  const markUnsaved = options.unsaved ?? true;
   const hits: SearchHit[] = [];
   if (!query || maxHits <= 0) return { hits, exceeded: false, unsupported: false };
 
   const pattern = useRegex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (
-    useRegex &&
-    isUnsupportedRegex(pattern, /[^\x00-\x7F]/.test(content))
-  ) {
-    // Rust 合法但 JS 语义偏移/不支持的构造：不抛错却含义不同，必须显式标记未检索
-    return { hits, exceeded: false, unsupported: true };
+  if (useRegex) {
+    // 与内容无关的 Rust 写法/语义偏移 → syntax；仅在内容含非 ASCII 时才命中的
+    // \w/\W/\d/\D/\b/\B（Rust Unicode 语义 vs JS ASCII 语义）→ semantics。
+    if (isUnsupportedRegex(pattern, false)) {
+      return { hits, exceeded: false, unsupported: true, unsupportedKind: "syntax" };
+    }
+    if (
+      /[^\x00-\x7F]/.test(content) &&
+      isUnsupportedRegex(pattern, true)
+    ) {
+      return { hits, exceeded: false, unsupported: true, unsupportedKind: "semantics" };
+    }
   }
   let re: RegExp;
   try {
     re = new RegExp(pattern, caseSensitive ? "g" : "gi");
   } catch {
     // 编译失败（如 (?i) 内联标志）：同样显式标记未检索，不静默当空结果
-    return { hits, exceeded: false, unsupported: true };
+    return { hits, exceeded: false, unsupported: true, unsupportedKind: "syntax" };
   }
 
   // 与 Rust BufRead::lines() 的行切分口径对齐：
@@ -246,7 +267,7 @@ export function searchBuffer(
         // 列号按命中前的字符数 + 1（与 Rust 侧 UTF-8 字符计数口径一致）
         column: [...line.slice(0, m.index)].length + 1,
         preview: previewWindow(line, m.index, m.index + m[0].length),
-        unsaved: true,
+        ...(markUnsaved ? { unsaved: true } : {}),
       });
       if (m[0].length === 0) re.lastIndex++;
     }

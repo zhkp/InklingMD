@@ -4,7 +4,12 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createSourceModeExtensions } from "../../lib/codemirror-shared";
-import { openSourceModeSearch } from "../../lib/source-mode-search-panel";
+import {
+  closeSourceModeSearch,
+  isSourceModeSearchOpen,
+  openSourceModeSearch,
+  toggleSourceModeSearch,
+} from "../../lib/source-mode-search-panel";
 import {
   extractMarkdownOutline,
   findActiveMarkdownHeadingIndexByLine,
@@ -19,7 +24,9 @@ import {
 } from "../../lib/source-mode-scroll";
 import {
   registerSourceModeSearch,
+  registerSourceModeSearchPanel,
   unregisterSourceModeSearch,
+  unregisterSourceModeSearchPanel,
 } from "../../lib/source-mode-search";
 import { mapScrollTop } from "../../lib/source-mode-cursor";
 import { readDetachSafeScrollMetrics } from "../../lib/detachSafeScroll";
@@ -358,9 +365,26 @@ export function SourceModeEditor({
       const v = viewRef.current;
       if (!v) return;
       // 新版 @codemirror/search 无独立 replace 命令：替换框内建在搜索面板里。
-      // 查找面板由 createPanel 接管（中文文案/计数/可折叠替换行）；Ctrl+R 展开替换行，
-      // 焦点交还面板输入框（不再在打开后调用 v.focus() 抢走焦点）。
-      openSourceModeSearch(v, { replace: opts.replace });
+      // 查找面板由 createPanel 接管（中文文案/计数/可折叠替换行）；Ctrl+F 为开关
+      // 语义（再按关闭），Ctrl+R 展开替换行，焦点交还面板输入框（不再在打开后调用
+      // v.focus() 抢走焦点）。
+      if (opts.replace) {
+        openSourceModeSearch(v, { replace: true });
+      } else {
+        toggleSourceModeSearch(v);
+      }
+    });
+    // 注册源码查找面板状态/关闭入口：禅模式下 window Esc（焦点在标题栏/body 等 view.dom 外）
+    // 需要先关源码查找面板并回焦编辑器，而不是直接退出禅模式（#500 复审）。
+    registerSourceModeSearchPanel(filePath, {
+      isOpen: () => {
+        const v = viewRef.current;
+        return !!v && isSourceModeSearchOpen(v);
+      },
+      close: () => {
+        const v = viewRef.current;
+        return v ? closeSourceModeSearch(v) : false;
+      },
     });
     // 进入源码模式的滚动恢复（issue #136）：内容锚点优先——把进入前
     // WYSIWYG 视口顶部那段内容对应的 markdown 偏移（initialAnchorOffset）
@@ -423,6 +447,7 @@ export function SourceModeEditor({
       resizeObs?.disconnect();
       unregisterSourceModeScroll(filePath);
       unregisterSourceModeSearch(filePath);
+      unregisterSourceModeSearchPanel(filePath);
       view.scrollDOM.removeEventListener("scroll", handleScroll);
       {
         // 脱链后 clientHeight/scrollHeight/scrollTop 读 0：refresh 现在用

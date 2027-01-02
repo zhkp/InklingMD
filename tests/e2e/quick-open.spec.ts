@@ -1,6 +1,6 @@
 // E2E：Quick Open（Ctrl/Cmd+P，#228）
 //
-// 覆盖：打开并聚焦、实时过滤、键盘选中后打开、Esc 关闭、空态、双向模态互斥、单文件模式。
+// 覆盖：打开并聚焦、实时过滤、键盘选中后打开、Esc 关闭、空态、双向模态互斥、不常驻侧栏行且可在快捷键说明发现（#500）、单文件模式。
 
 import { test, expect } from "@playwright/test";
 import { openMockWorkspace, openFile, MOD } from "./helpers";
@@ -75,6 +75,22 @@ test.describe("Quick Open", () => {
     await expect(page.locator(".gs-modal")).toHaveCount(0);
     await expect(page.locator(".qo-modal")).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(1);
+  });
+
+  // #500 复审：快速打开不设常驻侧栏行，也不塞进「更多操作」；靠查找/帮助流程按需发现
+  test("Q6b 侧栏不常驻快速打开行；快捷键说明给出快速打开与快捷键", async ({ page }) => {
+    await expect(page.locator(".sidebar-quick-open")).toHaveCount(0);
+    await expect(page.locator(".sidebar").getByRole("button", { name: "快速打开文件" })).toHaveCount(0);
+    await page.locator('button[aria-label="更多操作"]').click();
+    await expect(page.locator(".export-dropdown")).toBeVisible();
+    await expect(page.locator(".export-item")).toHaveCount(3);
+    await expect(page.locator(".export-item", { hasText: "快速打开文件" })).toHaveCount(0);
+    await page.locator(".export-item", { hasText: "快捷键说明" }).click();
+    const modal = page.locator(".shortcuts-modal");
+    await expect(modal).toBeVisible({ timeout: 5_000 });
+    const row = modal.locator(".shortcuts-row", { hasText: "快速打开文件" });
+    await expect(row).toBeVisible();
+    await expect(row.locator(".shortcuts-keys")).toHaveText(/Ctrl\+P|⌘\+P/);
   });
 });
 

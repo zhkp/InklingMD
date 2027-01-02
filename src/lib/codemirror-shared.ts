@@ -40,7 +40,9 @@ import {
   createSourceSearchPanel,
   openSourceModeSearch,
   SOURCE_SEARCH_PHRASES,
+  toggleSourceModeSearch,
 } from "./source-mode-search-panel";
+import { isOpenModalBlocking } from "./modal-guard";
 
 /**
  * 与 App.css `.code-block-placeholder` 保持一致的等宽字体族。
@@ -632,9 +634,9 @@ const sourceModeDefaultKeymap = defaultKeymap.filter(
     b.mac !== "Ctrl-p",
 );
 
-/** 源码模式 Mod-f：查找面板已打开时只聚焦查找框（不按选区重播种、不清空替换词） */
+/** 源码模式 Mod-f：开关查找面板（已打开则关闭回焦编辑器；未打开则打开，避免按选区重播种/清空替换词） */
 const openSourceFind: Command = (view) => {
-  openSourceModeSearch(view, { replace: false });
+  toggleSourceModeSearch(view);
   return true;
 };
 
@@ -643,6 +645,8 @@ const openSourceFind: Command = (view) => {
  * searchCommand 包装，查询无效会回退 openSearchPanel 并按选区重播种查询、清空 replace。
  */
 const safeFindNext: Command = (view) => {
+  // 遮挡式模态打开时只消费按键，不在后台移动选区/滚动文档
+  if (isOpenModalBlocking()) return true;
   const query = getSearchQuery(view.state);
   if (query.search && query.valid) return findNext(view);
   // 面板未打开：沿用 CM searchKeymap 语义——打开查找面板（按选区初始化并聚焦查找框）；
@@ -651,6 +655,7 @@ const safeFindNext: Command = (view) => {
   return true;
 };
 const safeFindPrevious: Command = (view) => {
+  if (isOpenModalBlocking()) return true;
   const query = getSearchQuery(view.state);
   if (query.search && query.valid) return findPrevious(view);
   if (!searchPanelOpen(view.state)) openSourceModeSearch(view, { replace: false });
@@ -691,7 +696,8 @@ export function createSourceModeExtensions(opts: SourceModeExtensionOpts): Exten
           b.key !== "Mod-g" &&
           b.key !== "Escape",
       ),
-      { key: "Mod-f", run: openSourceFind },
+      // stopPropagation：避免同一次 Mod-f 又冒泡到 window 全局快捷键导致二次开关
+      { key: "Mod-f", run: openSourceFind, stopPropagation: true },
       {
         key: "F3",
         run: safeFindNext,
