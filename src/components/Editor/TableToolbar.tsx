@@ -356,6 +356,13 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
   };
 
   const inlineDisabled = !context.canFormatInline;
+  // 块级操作禁用态（#523 复审）：表格单元格仅容纳一个段落、原子节点选中/顶层选区
+  // 无法替换块类型，按钮与菜单项显式禁用并给出上下文提示，避免可点击但静默空操作
+  const headingDisabled = !context.canToggleHeading;
+  const codeDisabled = !context.canToggleCodeBlock;
+  const insertBlockDisabled = !context.canInsertBlock;
+  const inlineMathDisabled = !context.canInsertInlineMath;
+  const insertBlockHint = context.inTable ? "表格内不可用" : "当前上下文不可用";
 
   return (
     <div className="table-toolbar" role="toolbar" aria-label="格式工具栏" ref={toolbarRef}>
@@ -430,10 +437,14 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
         <button
           type="button"
           className={`tt-btn tt-icon-only${context.headingLevel === 1 ? " tt-active" : ""}`}
-          onClick={() => withView((v) => toggleHeading(v, 1))}
+          onClick={() => {
+            if (headingDisabled) return;
+            withView((v) => toggleHeading(v, 1));
+          }}
           title="标题 1"
           aria-label="标题 1"
           aria-pressed={context.headingLevel === 1}
+          aria-disabled={headingDisabled || undefined}
           onMouseDown={keepFocus}
         >
           <IconHeading1 size={16} />
@@ -441,10 +452,14 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
         <button
           type="button"
           className={`tt-btn tt-icon-only${context.headingLevel === 2 ? " tt-active" : ""}`}
-          onClick={() => withView((v) => toggleHeading(v, 2))}
+          onClick={() => {
+            if (headingDisabled) return;
+            withView((v) => toggleHeading(v, 2));
+          }}
           title="标题 2"
           aria-label="标题 2"
           aria-pressed={context.headingLevel === 2}
+          aria-disabled={headingDisabled || undefined}
           onMouseDown={keepFocus}
         >
           <IconHeading2 size={16} />
@@ -452,10 +467,14 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
         <button
           type="button"
           className={`tt-btn tt-icon-only${context.headingLevel === 3 ? " tt-active" : ""}`}
-          onClick={() => withView((v) => toggleHeading(v, 3))}
+          onClick={() => {
+            if (headingDisabled) return;
+            withView((v) => toggleHeading(v, 3));
+          }}
           title="标题 3"
           aria-label="标题 3"
           aria-pressed={context.headingLevel === 3}
+          aria-disabled={headingDisabled || undefined}
           onMouseDown={keepFocus}
         >
           <IconHeading3 size={16} />
@@ -529,9 +548,13 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
         <button
           type="button"
           className={`tt-btn${context.inCodeBlock ? " tt-active" : ""}`}
-          onClick={() => withView(toggleCodeBlock)}
+          onClick={() => {
+            if (codeDisabled) return;
+            withView(toggleCodeBlock);
+          }}
           title="代码块"
           aria-pressed={context.inCodeBlock}
+          aria-disabled={codeDisabled || undefined}
           onMouseDown={keepFocus}
         >
           <IconCode size={15} />
@@ -736,61 +759,103 @@ export function TableToolbar({ getEditor, context }: TableToolbarProps) {
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={insertBlockDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView(insertHr))}
+                  onClick={() => {
+                    if (insertBlockDisabled) return;
+                    runAndClose(() => withView(insertHr));
+                  }}
                 >
                   <IconMinus size={15} />
                   分割线
+                  {insertBlockDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={insertBlockDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView(insertMathBlock))}
+                  onClick={() => {
+                    if (insertBlockDisabled) return;
+                    runAndClose(() => withView(insertMathBlock));
+                  }}
                 >
                   <IconSigma size={15} />
                   块级公式
+                  {insertBlockDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={inlineMathDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView(insertInlineMath))}
+                  onClick={() => {
+                    if (inlineMathDisabled) return;
+                    runAndClose(() => withView(insertInlineMath));
+                  }}
                 >
                   <IconSuperscript size={15} />
                   行内公式
+                  {inlineMathDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={codeDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView(turnIntoMermaid))}
+                  onClick={() => {
+                    if (codeDisabled) return;
+                    runAndClose(() => withView(turnIntoMermaid));
+                  }}
                 >
                   <IconWorkflow size={15} />
                   Mermaid 图表
+                  {codeDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={insertBlockDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView((v) => insertCallout(v, "note")))}
+                  onClick={() => {
+                    if (insertBlockDisabled) return;
+                    runAndClose(() => withView((v) => insertCallout(v, "note")));
+                  }}
                 >
                   <IconMessageSquare size={15} />
                   提示框
+                  {insertBlockDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   className="tt-menu-item"
+                  disabled={insertBlockDisabled}
                   onMouseDown={keepFocus}
-                  onClick={() => runAndClose(() => withView(insertToc))}
+                  onClick={() => {
+                    if (insertBlockDisabled) return;
+                    runAndClose(() => withView(insertToc));
+                  }}
                 >
                   <IconListTree size={15} />
                   目录 [TOC]
+                  {insertBlockDisabled && (
+                    <span className="tt-menu-item-hint">{insertBlockHint}</span>
+                  )}
                 </button>
                 <button
                   type="button"

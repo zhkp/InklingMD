@@ -32,6 +32,20 @@ function makeSchema() {
         code: true,
         toDOM: () => ["pre", ["code", 0]],
       },
+      math_inline: {
+        group: "inline",
+        inline: true,
+        atom: true,
+        attrs: { value: { default: "" } },
+        toDOM: () => ["span", 0],
+      },
+      math_display: {
+        group: "block",
+        atom: true,
+        attrs: { value: { default: "" } },
+        toDOM: () => ["div", 0],
+      },
+      toc: { group: "block", atom: true, toDOM: () => ["div", { "data-toc": "" }] },
       blockquote: { group: "block", content: "block+", toDOM: () => ["blockquote", 0] },
       callout: {
         group: "block",
@@ -195,6 +209,8 @@ describe("#499 computeToolbarContext：行内格式激活态", () => {
     expect(ctx.strong).toBe(false);
     expect(ctx.canWrapList).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
+    expect(ctx.canInsertInlineMath).toBe(false);
+    expect(ctx.canToggleCodeBlock).toBe(true);
     expect(ctx.blockLabel).toBe("代码块");
   });
 
@@ -211,6 +227,10 @@ describe("#499 computeToolbarContext：行内格式激活态", () => {
     expect(ctx.canFormatInline).toBe(false);
     expect(ctx.canWrapList).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
+    expect(ctx.canToggleHeading).toBe(false);
+    expect(ctx.canToggleCodeBlock).toBe(false);
+    expect(ctx.canInsertBlock).toBe(false);
+    expect(ctx.canInsertInlineMath).toBe(false);
     expect(ctx.blockLabel).toBe("分割线");
   });
 
@@ -243,6 +263,10 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     expect(ctx.headingLevel).toBeNull();
     expect(ctx.canWrapList).toBe(true);
     expect(ctx.canWrapQuote).toBe(true);
+    expect(ctx.canToggleHeading).toBe(true);
+    expect(ctx.canToggleCodeBlock).toBe(true);
+    expect(ctx.canInsertBlock).toBe(true);
+    expect(ctx.canInsertInlineMath).toBe(true);
     expect(ctx.inBulletList).toBe(false);
     expect(ctx.taskItem).toBe(false);
     expect(ctx.blockLabel).toBe("段落");
@@ -340,6 +364,10 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     expect(ctx.inTable).toBe(true);
     expect(ctx.canWrapList).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
+    expect(ctx.canToggleHeading).toBe(false);
+    expect(ctx.canToggleCodeBlock).toBe(false);
+    expect(ctx.canInsertBlock).toBe(false);
+    expect(ctx.canInsertInlineMath).toBe(true);
     expect(ctx.blockLabel).toBe("表格");
   });
 
@@ -506,6 +534,10 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     expect(ctx.inTable).toBe(true);
     expect(ctx.canWrapList).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
+    expect(ctx.canToggleHeading).toBe(false);
+    expect(ctx.canToggleCodeBlock).toBe(false);
+    expect(ctx.canInsertBlock).toBe(false);
+    expect(ctx.canInsertInlineMath).toBe(false);
     expect(ctx.blockLabel).toBe("表格");
   });
 

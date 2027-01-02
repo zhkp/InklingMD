@@ -136,6 +136,10 @@ const ctx = (patch: Partial<ToolbarContext> = {}): ToolbarContext => ({
   ...DEFAULT_TOOLBAR_CONTEXT,
   canFormatInline: true,
   canWrapList: true,
+  canToggleHeading: true,
+  canToggleCodeBlock: true,
+  canInsertBlock: true,
+  canInsertInlineMath: true,
   canWrapQuote: true,
   ...patch,
 });
@@ -275,6 +279,24 @@ describe("TableToolbar × 块级切换（#499）", () => {
     fireEvent.click(quote);
     expect(toggleBlockquote).not.toHaveBeenCalled();
   });
+
+  it("canToggleHeading=false（表格单元格/原子选中）：三个标题按钮禁用且点击不执行", () => {
+    renderToolbar({ canToggleHeading: false });
+    for (const name of ["标题 1", "标题 2", "标题 3"]) {
+      const btn = screen.getByRole("button", { name });
+      expect(btn).toHaveAttribute("aria-disabled", "true");
+      fireEvent.click(btn);
+    }
+    expect(toggleHeading).not.toHaveBeenCalled();
+  });
+
+  it("canToggleCodeBlock=false（表格单元格/原子选中）：代码按钮禁用且点击不执行", () => {
+    renderToolbar({ canToggleCodeBlock: false });
+    const code = screen.getByRole("button", { name: "代码" });
+    expect(code).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(code);
+    expect(toggleCodeBlock).not.toHaveBeenCalled();
+  });
 });
 
 describe("TableToolbar × 插入菜单与删除当前块（#499）", () => {
@@ -325,6 +347,52 @@ describe("TableToolbar × 插入菜单与删除当前块（#499）", () => {
     expect(vi.mocked(insertCallout).mock.calls).toEqual([[view, "note"]]);
     expect(vi.mocked(insertToc).mock.calls).toEqual([[view]]);
     expect(vi.mocked(insertFrontmatter).mock.calls).toEqual([[view]]);
+  });
+
+  it("表格单元格内（canInsertBlock/canToggleCodeBlock=false）：块级插入项与 Mermaid 禁用并提示，行内公式仍可用", () => {
+    const { editor } = makeFakeEditor();
+    renderToolbar(
+      { inTable: true, canInsertBlock: false, canToggleCodeBlock: false },
+      () => editor,
+    );
+    const menu = openInsertMenu();
+    for (const name of [/分割线/, /块级公式/, /提示框/, /目录 \[TOC\]/, /Mermaid 图表/]) {
+      const item = within(menu).getByRole("menuitem", { name });
+      expect(item).toBeDisabled();
+      expect(item.textContent).toContain("表格内不可用");
+      fireEvent.click(item);
+    }
+    expect(insertHr).not.toHaveBeenCalled();
+    expect(insertMathBlock).not.toHaveBeenCalled();
+    expect(insertCallout).not.toHaveBeenCalled();
+    expect(insertToc).not.toHaveBeenCalled();
+    expect(turnIntoMermaid).not.toHaveBeenCalled();
+
+    const inlineMath = within(menu).getByRole("menuitem", { name: "行内公式" });
+    expect(inlineMath).not.toBeDisabled();
+    fireEvent.click(inlineMath);
+    expect(vi.mocked(insertInlineMath).mock.calls).toEqual([[expect.anything()]]);
+  });
+
+  it("非表格上下文禁用（原子节点选中/代码块）：提示「当前上下文不可用」，行内公式禁用", () => {
+    const { editor } = makeFakeEditor();
+    renderToolbar(
+      {
+        canInsertBlock: false,
+        canToggleCodeBlock: false,
+        canInsertInlineMath: false,
+      },
+      () => editor,
+    );
+    const menu = openInsertMenu();
+    const item = within(menu).getByRole("menuitem", { name: /分割线/ });
+    expect(item).toBeDisabled();
+    expect(item.textContent).toContain("当前上下文不可用");
+    const inlineMath = within(menu).getByRole("menuitem", { name: /行内公式/ });
+    expect(inlineMath).toBeDisabled();
+    expect(inlineMath.textContent).toContain("当前上下文不可用");
+    fireEvent.click(inlineMath);
+    expect(insertInlineMath).not.toHaveBeenCalled();
   });
 
   it("已有 frontmatter 时 YAML Front Matter 菜单项禁用并提示「已有」", () => {

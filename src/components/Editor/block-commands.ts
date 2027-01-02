@@ -67,7 +67,8 @@ function wrapBlock(view: EditorView, nodeType: any): void {
   view.focus();
 }
 
-/** 包裹当前选区所在块为列表；已在列表内时切换容器类型（无序 ⇄ 有序，保留文字与任务勾选） */
+/** 包裹当前选区所在块为列表；已在列表内时切换容器类型（无序 ⇄ 有序，保留文字与任务勾选）；
+ *  已是目标类型时取消列表，把选区所在块提出为普通段落（可逆切换） */
 function wrapListBlock(view: EditorView, listType: any): void {
   const listItem = view.state.schema.nodes.list_item;
   if (!listType || !listItem) return;
@@ -91,6 +92,32 @@ function wrapListBlock(view: EditorView, listType: any): void {
   if (listDepth > 0) {
     const list = $from.node(listDepth);
     if (list.type === listType) {
+      // 可逆切换（#523 复审）：已是目标列表类型时取消列表，把选区所在块提出为普通段落。
+      // 先走标准 lift（单/多列表项均按选区拆出段落，其余项保留在列表内）；
+      // 单块无法 lift（如列表项首段后带嵌套列表/多块）时降级为整体展开当前列表为块序列。
+      const lifted = lift(view.state, (tr) => view.dispatch(tr.scrollIntoView()));
+      if (!lifted) {
+        const listPos = $from.before(listDepth);
+        const blocks: Node[] = [];
+        list.forEach((child) => {
+          if (child.type.name === "list_item") {
+            child.forEach((grand) => blocks.push(grand));
+          } else {
+            blocks.push(child);
+          }
+        });
+        if (blocks.length > 0) {
+          try {
+            view.dispatch(
+              view.state.tr
+                .replaceWith(listPos, listPos + list.nodeSize, blocks)
+                .scrollIntoView(),
+            );
+          } catch {
+            // 展开失败（schema 不兼容等）时静默忽略，避免破坏文档
+          }
+        }
+      }
       view.focus();
       return;
     }
@@ -147,31 +174,59 @@ function wrapListBlock(view: EditorView, listType: any): void {
 }
 
 /**
- * 在当前光标处插入一个块节点：
+ * 当前选区所在容器能否容纳指定块级节点（供 insertBlockHere 守卫与工具栏禁用态共用）：
+ * - 空段落会被原位替换 → 检查容器能否用目标类型替换该段落；
+ * - 非空段落插到其后 → 检查容器在当前位置能否插入目标块。
+ * 表格单元格（content: paragraph）等仅允许单个段落的容器返回 false，避免 ProseMirror fitter 拆表。
+ */
+export function canInsertBlockAtSelection(state: EditorState, nodeType: NodeType): boolean {
+  const { selection } = state;
+  if (selection instanceof NodeSelection) return false;
+  const { $from } = selection;
+  if ($from.depth === 0) return false;
+  const container = $from.node($from.depth - 1);
+  const index = $from.index($from.depth - 1);
+  const parent = $from.parent;
+  const emptyPara = parent.type.name === "paragraph" && parent.content.size === 0;
+  return emptyPara
+    ? container.canReplaceWith(index, index + 1, nodeType)
+    : container.canReplaceWith(index + 1, index + 1, nodeType);
+}
+
+/**
+ * 在当前光标处插入一个块节点，返回插入位置（无插入时 null）：
+ * - 父容器不能容纳该块（如表格单元格仅允许一个 paragraph）→ 安全 no-op
  * - 当前段落为空：直接替换该段落，避免多出空行
  * - 否则：插到当前块之后（若已是文档最后一个块，用 insert 而非 after 避免越界）
  */
-function insertBlockHere(view: EditorView, node: Node): void {
-  const { $from } = view.state.selection;
+function insertBlockHere(view: EditorView, node: Node): number | null {
+  const { state } = view;
+  if (!canInsertBlockAtSelection(state, node.type)) {
+    view.focus();
+    return null;
+  }
+  const { $from } = state.selection;
   const parent = $from.parent;
   if (parent.type.name === "paragraph" && parent.content.size === 0) {
     const start = $from.before($from.depth);
-    view.dispatch(view.state.tr.replaceWith(start, start + parent.nodeSize, node).scrollIntoView());
-  } else {
-    // after() 在文档最后一个顶层块时会抛 "there is no position after the top-level node"
-    // 改用 tr.insert 附加到文档末尾（insert 对末尾位置安全）
-    const docSize = view.state.doc.content.size;
-    let pos: number;
-    try {
-      pos = $from.after($from.depth);
-    } catch {
-      pos = docSize;
-    }
-    // 若 after 返回的位置超出文档范围，夹到末尾
-    pos = Math.min(pos, docSize);
-    view.dispatch(view.state.tr.insert(pos, node).scrollIntoView());
+    view.dispatch(state.tr.replaceWith(start, start + parent.nodeSize, node).scrollIntoView());
+    view.focus();
+    return start;
   }
+  // after() 在文档最后一个顶层块时会抛 "there is no position after the top-level node"
+  // 改用 tr.insert 附加到文档末尾（insert 对末尾位置安全）
+  const docSize = state.doc.content.size;
+  let pos: number;
+  try {
+    pos = $from.after($from.depth);
+  } catch {
+    pos = docSize;
+  }
+  // 若 after 返回的位置超出文档范围，夹到末尾
+  pos = Math.min(pos, docSize);
+  view.dispatch(state.tr.insert(pos, node).scrollIntoView());
   view.focus();
+  return pos;
 }
 
 /**
@@ -648,23 +703,8 @@ export function insertMathBlock(view: EditorView): void {
   if (!t) return;
   // math_display 是 atom 节点，插入空值后 KaTeX 渲染空字符串无可见内容，
   // 用户看不到也不知道要双击编辑。这里插入后自动选中并触发编辑模式。
-  const node = t.create();
-  const { $from } = view.state.selection;
-  const parent = $from.parent;
-  let nodePos: number;
-  if (parent.type.name === "paragraph" && parent.content.size === 0) {
-    const start = $from.before($from.depth);
-    view.dispatch(
-      view.state.tr
-        .replaceWith(start, start + parent.nodeSize, node)
-        .scrollIntoView(),
-    );
-    nodePos = start;
-  } else {
-    const pos = $from.after($from.depth);
-    view.dispatch(view.state.tr.insert(pos, node).scrollIntoView());
-    nodePos = pos;
-  }
+  const nodePos = insertBlockHere(view, t.create());
+  if (nodePos == null) return;
   // 选中新插入的 atom 节点（NodeSelection），下一帧触发双击进入编辑模式
   // 下一帧是为了等 NodeView 完成 DOM 挂载
   requestAnimationFrame(() => {
@@ -692,7 +732,13 @@ export function insertInlineMath(view: EditorView): void {
   const t = view.state.schema.nodes.math_inline;
   if (!t) return;
   const node = t.create();
-  const { from } = view.state.selection;
+  const { selection } = view.state;
+  const { $from, from } = selection;
+  // 父文本块必须允许行内 atom（段落/标题允许；代码块 text*、原子节点选中、顶层选区不允许）
+  if (!$from.parent.canReplaceWith($from.index(), $from.index(), t)) {
+    view.focus();
+    return;
+  }
   // 行内节点直接 insert 在光标处（不替换段落）
   view.dispatch(view.state.tr.insert(from, node).scrollIntoView());
   // 下一帧选中并触发编辑模式
@@ -754,29 +800,32 @@ function atomNodeFromDom(
   view: EditorView,
   el: HTMLElement,
 ): { pos: number; node: Node } | null {
-  // 向上走直到 view.dom 的直接子节点（即某个顶层块的 DOM）
+  // 向上走直到 view.dom 的直接子节点（可能是顶层块 DOM，也可能是视图层 widget 手柄）
   let cur: HTMLElement | null = el;
   while (cur && cur.parentElement !== view.dom) {
     cur = cur.parentElement;
   }
   if (!cur) return null;
-  // 用同级兄弟计数得到该块在顶层的孩子索引
-  let idx = 0;
-  let sib: Element | null = cur;
-  while (sib && sib.previousElementSibling) {
-    idx++;
-    sib = sib.previousElementSibling;
-  }
+  // 按文档顺序用 view.nodeDOM 与 DOM 节点比对：block-drag 手柄等 .ProseMirror-widget
+  // 不是文档节点，不会匹配；禁止用 previousElementSibling 计数（会把 widget 算进块索引）。
   const doc = view.state.doc;
-  if (idx >= doc.childCount) return null;
   let pos = 0;
-  for (let i = 0; i < idx; i++) {
-    pos += doc.child(i).nodeSize;
+  for (let i = 0; i < doc.childCount; i++) {
+    const node = doc.child(i);
+    let dom: Element | null = null;
+    try {
+      const raw = view.nodeDOM(pos);
+      dom = raw instanceof Element ? raw : null;
+    } catch {
+      dom = null;
+    }
+    if (dom && (dom === cur || dom.contains(cur))) {
+      // 只对 atom 节点走 DOM 路径删除，普通块仍走 selection 路径（Node.isAtom 由 spec.atom 推导）
+      return node.isAtom ? { pos, node } : null;
+    }
+    pos += node.nodeSize;
   }
-  const node = doc.child(idx);
-  // 只对 atom 节点走 DOM 路径删除，普通块仍走 selection 路径（Node.isAtom 由 spec.atom 推导）
-  if (!node.isAtom) return null;
-  return { pos, node };
+  return null;
 }
 
 interface DeleteTarget {
@@ -786,9 +835,9 @@ interface DeleteTarget {
 
 /**
  * 解析「删除当前块」的目标（不执行删除），供删除执行与菜单提示/撤销文案共用同一口径：
- * 1. NodeSelection：直接拿选中的节点和位置（atom 节点如 frontmatter/toc/hr/math 被点击选中时）
- * 2. DOM 焦点回退：CodeMirror 等子编辑器获得焦点时，selection 可能不是 NodeSelection，
- *    按 activeElement 反查所属 atom 顶层块
+ * 1. DOM 焦点优先：CodeMirror 等子编辑器获得焦点时，selection 可能陈旧，
+ *    按 activeElement 反查所属 atom 顶层块（忽略视图层 widget，按 doc 节点比对）
+ * 2. NodeSelection：直接拿选中的节点和位置（atom 节点如 frontmatter/toc/hr/math 被点击选中时）
  * 3. 列表子项（list_item）精准定位：只删当前 list_item（父列表仅此一项时删整个父列表）
  * 4. TextSelection：用 $head.before(1) 找顶层块
  */
@@ -797,19 +846,20 @@ function resolveDeleteTarget(
   activeElement: Element | null,
 ): DeleteTarget | null {
   const { state } = view;
-  if (state.selection instanceof NodeSelection) {
-    const pos = state.selection.from;
-    const node = state.doc.nodeAt(pos);
-    return node ? { pos, node } : null;
-  }
-
-  // DOM 焦点回退：frontmatter 的 CodeMirror 获得焦点时，ProseMirror 的
-  // selection 可能仍是旧位置（被 cm.focus()/setNodeAttribute 事务冲掉），
-  // 此时按 activeElement 反查最准，否则会把旧 selection 指向的块误删
+  // 1) DOM 焦点优先：活动焦点位于某个顶层 atom NodeView 内时（如 frontmatter 内嵌
+  //    CodeMirror），ProseMirror 的 selection 可能是陈旧位置（甚至陈旧 NodeSelection），
+  //    以真实焦点所在块作为删除目标最可靠
   const active = activeElement instanceof HTMLElement ? activeElement : null;
   if (active && view.dom.contains(active)) {
     const hit = atomNodeFromDom(view, active);
     if (hit) return hit;
+  }
+
+  // 2) NodeSelection：直接拿选中的节点和位置（atom 节点如 frontmatter/toc/hr/math 被点击选中时）
+  if (state.selection instanceof NodeSelection) {
+    const pos = state.selection.from;
+    const node = state.doc.nodeAt(pos);
+    return node ? { pos, node } : null;
   }
 
   const { $head } = state.selection;

@@ -163,6 +163,25 @@ test.describe("格式工具栏：常驻布局与行内格式（#499）", () => {
     await expect(page.locator(".ProseMirror h2")).toHaveCount(0);
     await expect(page.locator(".ProseMirror > p")).toHaveText("待转换段落");
   });
+
+  test("T6b 无序列表可逆切换：列表内再点「无序」取消列表转段落，再点恢复列表", async ({ page }) => {
+    await newDraft(page);
+    await page.keyboard.type("列表项");
+    const bullet = page.locator('.tt-btn[title="无序列表"]');
+    await bullet.click();
+    await expect(page.locator(".ProseMirror ul li")).toHaveCount(1);
+    await expect(page.locator(".ProseMirror ul li")).toHaveText("列表项");
+    await expect(bullet).toHaveAttribute("aria-pressed", "true");
+
+    await bullet.click();
+    await expect(page.locator(".ProseMirror ul")).toHaveCount(0);
+    await expect(page.locator(".ProseMirror > p")).toHaveText("列表项");
+    await expect(bullet).toHaveAttribute("aria-pressed", "false");
+
+    await bullet.click();
+    await expect(page.locator(".ProseMirror ul li")).toHaveCount(1);
+    await expect(bullet).toHaveAttribute("aria-pressed", "true");
+  });
 });
 
 test.describe("插入菜单与删除当前块（#499）", () => {
@@ -251,6 +270,31 @@ test.describe("插入菜单与删除当前块（#499）", () => {
     await expect(item).toBeDisabled();
     await expect(item).toContainText("已有");
   });
+
+  test("T16 frontmatter 内嵌编辑器聚焦 + 陈旧 selection：删除提示与目标均为「元数据」，正文/标题保留且可撤销", async ({ page }) => {
+    await openFile(page, "frontmatter-demo.md");
+    await expect(page.locator(".ProseMirror > .frontmatter-block")).toBeVisible({ timeout: 10_000 });
+    // 先把 ProseMirror selection 放到正文段落（随后保持为陈旧位置）
+    await page.locator(".ProseMirror p", { hasText: "正文内容" }).click();
+    // 直接聚焦 frontmatter 内嵌 CodeMirror（不走 mousedown，不触发 NodeSelection 设置）
+    await page.locator(".frontmatter-block .cm-content").focus();
+    await expect
+      .poll(() => page.evaluate(() => !!document.activeElement?.closest(".frontmatter-block")))
+      .toBe(true);
+
+    const menu = await openInsertMenu(page);
+    const del = menu.getByRole("menuitem", { name: /删除当前块/ });
+    await expect(del).toContainText("元数据");
+    await del.click();
+
+    await expect(page.locator(".ProseMirror .frontmatter-block")).toHaveCount(0);
+    await expect(page.locator(".ProseMirror h1")).toContainText("Front Matter 示例");
+    await expect(page.locator(".ProseMirror p", { hasText: "正文内容" })).toBeVisible();
+    await expect(page.locator(".recovery-notice")).toContainText("已删除元数据");
+
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(page.locator(".ProseMirror .frontmatter-block")).toHaveCount(1);
+  });
 });
 
 test.describe("表格上下文菜单（#499）", () => {
@@ -293,8 +337,7 @@ test.describe("表格上下文菜单（#499）", () => {
     ]);
   });
 
-  test("T13 表格操作：下方插入行 / 删除当前行 / 右侧插入列 / 居中 / 删除整张表格", async ({ page }) => {
-    await insertTableViaPicker(page);
+  test("T13 表格操作：下方插入行 / 删除当前行 / 右侧插入列 / 居中 / 删除整张表格", async ({ page }) => {    await insertTableViaPicker(page);
     await page.locator(".ProseMirror table td").first().click();
 
     // 下方插入行
@@ -329,6 +372,53 @@ test.describe("表格上下文菜单（#499）", () => {
     menu = await openTableMenu(page);
     await menu.getByRole("menuitem", { name: "删除整张表格" }).click();
     await expect(page.locator(".ProseMirror table")).toHaveCount(0);
+  });
+
+  test("T15 表格单元格内：标题/代码按钮禁用，插入菜单块级项与 Mermaid 禁用并提示，点击不拆表", async ({ page }) => {
+    await insertTableViaPicker(page);
+    const firstCell = page.locator(".ProseMirror table td").first();
+    await firstCell.click();
+    await page.keyboard.type("C");
+    await expect(firstCell).toContainText("C");
+    const rowsBefore = await page.locator(".ProseMirror table tr").count();
+
+    // 标题 / 代码按钮显式禁用，强制点击不改变文档
+    for (const title of ["标题 1", "标题 2", "标题 3", "代码块"]) {
+      const btn = page.locator(`.tt-btn[title="${title}"]`);
+      await expect(btn).toHaveAttribute("aria-disabled", "true");
+      await btn.click({ force: true });
+    }
+    await expect(page.locator(".ProseMirror table")).toHaveCount(1);
+    await expect(page.locator(".ProseMirror > .tableWrapper")).toHaveCount(1);
+    await expect(page.locator(".ProseMirror table tr")).toHaveCount(rowsBefore);
+
+    // 插入菜单：块级项与 Mermaid 禁用并提示「表格内不可用」；派发 click 验证命令守卫不拆表
+    const menu = await openInsertMenu(page);
+    for (const name of [/分割线/, /块级公式/, /提示框/, /目录 \[TOC\]/, /Mermaid 图表/]) {
+      const item = menu.getByRole("menuitem", { name });
+      await expect(item).toBeDisabled();
+      await expect(item).toContainText("表格内不可用");
+      await item.evaluate((el) =>
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true })),
+      );
+    }
+    await expect(page.locator('.tt-menu[aria-label="插入"]')).toBeVisible();
+    await expect(page.locator(".ProseMirror > .tableWrapper")).toHaveCount(1);
+    await expect(page.locator(".ProseMirror table")).toHaveCount(1);
+    await expect(page.locator(".ProseMirror table tr")).toHaveCount(rowsBefore);
+    await expect(page.locator(".ProseMirror table td").first()).toContainText("C");
+
+    const inlineMath = menu.getByRole("menuitem", { name: "行内公式" });
+    await expect(inlineMath).not.toBeDisabled();
+    await page.keyboard.press("Escape");
+
+    // 表外上下文：块级项恢复可用并正常插入
+    await newDraft(page);
+    const outsideMenu = await openInsertMenu(page);
+    const hrItem = outsideMenu.getByRole("menuitem", { name: "分割线" });
+    await expect(hrItem).not.toBeDisabled();
+    await hrItem.click();
+    await expect(page.locator(".ProseMirror hr")).toHaveCount(1);
   });
 });
 

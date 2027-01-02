@@ -7,10 +7,11 @@
 
 import { Plugin, PluginKey, NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorState } from "@milkdown/kit/prose/state";
-import type { MarkType } from "@milkdown/kit/prose/model";
+import type { MarkType, NodeType } from "@milkdown/kit/prose/model";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import {
   blockLabelForNode,
+  canInsertBlockAtSelection,
   canLiftOutOfBlockquote,
   selectionQuoteState,
 } from "./block-commands";
@@ -34,6 +35,14 @@ export interface ToolbarContext {
   taskItem: boolean;
   /** 当前是否可把选区/段落包成列表（列表内或普通段落/标题——标题先转回段落；代码块/表格单元格/原子节点不可） */
   canWrapList: boolean;
+  /** 当前是否可切换标题级别（表格单元格/原子选中/顶层选区等无法替换块类型时为 false） */
+  canToggleHeading: boolean;
+  /** 当前是否可切换代码块（含 Mermaid 转换；表格单元格/原子选中/顶层选区等无法转换时为 false） */
+  canToggleCodeBlock: boolean;
+  /** 当前容器能否插入块级节点（分割线/块级公式/提示框/目录；表格单元格仅允许一个段落，不能插入） */
+  canInsertBlock: boolean;
+  /** 当前选区能否插入行内公式（父文本块需允许行内 atom；代码块/原子选中时为 false） */
+  canInsertInlineMath: boolean;
   /** 当前是否可切换引用块（引用内可取消引用——含逐层 lift 与列表容器降级，不可 lift 时禁用；代码块/表格单元格/列表项首段/原子节点不可包裹） */
   canWrapQuote: boolean;
   // 注：引用内取消引用走逐层 lift + 列表容器降级（对列表项首段同样有效）；仅非引用态包裹时才受首段限制
@@ -57,6 +66,10 @@ export const DEFAULT_TOOLBAR_CONTEXT: ToolbarContext = {
   inOrderedList: false,
   taskItem: false,
   canWrapList: false,
+  canToggleHeading: false,
+  canToggleCodeBlock: false,
+  canInsertBlock: false,
+  canInsertInlineMath: false,
   canWrapQuote: false,
   inBlockquote: false,
   inCodeBlock: false,
@@ -77,6 +90,10 @@ export function toolbarContextEqual(a: ToolbarContext, b: ToolbarContext): boole
     a.inOrderedList === b.inOrderedList &&
     a.taskItem === b.taskItem &&
     a.canWrapList === b.canWrapList &&
+    a.canToggleHeading === b.canToggleHeading &&
+    a.canToggleCodeBlock === b.canToggleCodeBlock &&
+    a.canInsertBlock === b.canInsertBlock &&
+    a.canInsertInlineMath === b.canInsertInlineMath &&
     a.canWrapQuote === b.canWrapQuote &&
     a.inBlockquote === b.inBlockquote &&
     a.inCodeBlock === b.inCodeBlock &&
@@ -117,6 +134,53 @@ function selectionAllowsMark(state: EditorState, type: MarkType | undefined): bo
     return true;
   });
   return allowed;
+}
+
+/** 当前选区能否把所在块替换为指定块类型（与 setBlockType 同口径：表格单元格/原子选中为 false） */
+function canSetBlockTypeAtSelection(state: EditorState, nodeType: NodeType | undefined): boolean {
+  if (!nodeType) return false;
+  const { selection } = state;
+  if (selection instanceof NodeSelection) return false;
+  const { $from } = selection;
+  if ($from.depth === 0) return false;
+  // 列表项首段：命令会先 exitListIfNeeded 到列表后的新段落再转换，必可执行
+  const container = $from.node($from.depth - 1);
+  const index = $from.index($from.depth - 1);
+  if (container.type.name === "list_item" && index === 0) return true;
+  const target = state.doc.nodeAt($from.start($from.depth) - 1);
+  if (!target || !target.isTextblock) return false;
+  return container.canReplaceWith(index, index + 1, nodeType);
+}
+
+/** 当前选区能否转换为代码块（与 convertToCodeBlock / convertCurrentBlockToCodeBlock 同口径） */
+function canConvertToCodeBlock(state: EditorState): boolean {
+  const codeBlockType = state.schema.nodes.code_block;
+  if (!codeBlockType) return false;
+  const { selection } = state;
+  if (selection instanceof NodeSelection) return false;
+  const { $from } = selection;
+  if ($from.depth === 0) return false;
+  const container = $from.node($from.depth - 1);
+  const index = $from.index($from.depth - 1);
+  if (container.type.name === "list_item" && index === 0) return true;
+  const target = state.doc.nodeAt($from.start($from.depth) - 1);
+  if (!target || !target.isTextblock) return false;
+  return (
+    (codeBlockType.validContent(target.content) &&
+      container.canReplaceWith(index, index + 1, codeBlockType)) ||
+    container.canReplaceWith(index + 1, index + 1, codeBlockType)
+  );
+}
+
+/** 当前选区能否插入行内公式（父文本块需允许行内 atom） */
+function canInsertInlineMathAtSelection(state: EditorState): boolean {
+  const mathInline = state.schema.nodes.math_inline;
+  if (!mathInline) return false;
+  const { selection } = state;
+  if (selection instanceof NodeSelection) return false;
+  const { $from } = selection;
+  if ($from.depth === 0) return false;
+  return $from.parent.canReplaceWith($from.index(), $from.index(), mathInline);
 }
 
 /** 选区所在顶层块（或列表项）的中文名称，口径与 deleteCurrentBlock 的删除目标一致 */
@@ -191,6 +255,18 @@ export function computeToolbarContext(state: EditorState): ToolbarContext {
   const isNodeSelection = selection instanceof NodeSelection;
   const isCellSelection = selection instanceof CellSelection;
   const parentName = $from.parent.type.name;
+  const paragraphType = schema.nodes.paragraph;
+  const canToggleHeading =
+    canSetBlockTypeAtSelection(state, schema.nodes.heading) ||
+    (parentName === "heading" && canSetBlockTypeAtSelection(state, paragraphType));
+  const canToggleCodeBlock = inCodeBlock
+    ? canSetBlockTypeAtSelection(state, paragraphType)
+    : canConvertToCodeBlock(state);
+  const canInsertBlock = ["hr", "math_display", "callout", "toc"].some((name) => {
+    const type = schema.nodes[name];
+    return type ? canInsertBlockAtSelection(state, type) : false;
+  });
+  const canInsertInlineMath = canInsertInlineMathAtSelection(state);
   // 引用位置按选区两端 + 区间内是否含引用块判定（#523 复审）：
   // 只有两端都在引用内才算 inBlockquote；跨引用边界（含「段落 → 引用内」）一律视为 crossing
   const quoteState = selectionQuoteState(state);
@@ -224,6 +300,10 @@ export function computeToolbarContext(state: EditorState): ToolbarContext {
     inOrderedList,
     taskItem,
     canWrapList,
+    canToggleHeading,
+    canToggleCodeBlock,
+    canInsertBlock,
+    canInsertInlineMath,
     canWrapQuote,
     inBlockquote,
     inCodeBlock,

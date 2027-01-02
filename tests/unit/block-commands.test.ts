@@ -16,6 +16,7 @@ import {
   insertMathBlock,
   insertInlineMath,
   insertHr,
+  insertToc,
   deleteCurrentBlock,
   deleteBlockLabel,
   canLiftOutOfBlockquote,
@@ -31,6 +32,7 @@ import {
   toggleCodeBlock,
   toggleTaskList,
 } from "../../src/components/Editor/block-commands";
+import { blockDragPlugin } from "../../src/components/Editor/block-drag";
 
 // 构建完整 schema：覆盖所有被测命令涉及的节点类型
 function makeSchema() {
@@ -304,6 +306,94 @@ describe("insertHr（对照组）", () => {
   });
 });
 
+describe("块级插入守卫：表格单元格内不拆表（#523 复审）", () => {
+  it("表格单元格内 insertHr / insertMathBlock / insertToc 均安全 no-op，表格结构不变", () => {
+    const schema = makeSchema();
+    const cellPara = schema.nodes.paragraph.create(null, [schema.text("cell")]);
+    for (const run of [insertHr, insertMathBlock, insertToc]) {
+      const { doc, table, cursor } = makeTableDoc(schema, cellPara);
+      const { view } = makeView(schema, [table], { from: cursor });
+      expect(() => run(view)).not.toThrow();
+      expect(view.state.doc.eq(doc)).toBe(true);
+      expect(view.state.doc.firstChild?.type.name).toBe("table");
+      expect(() => view.state.doc.check()).not.toThrow();
+      view.destroy();
+    }
+  });
+
+  it("表格空单元格内插入块同样 no-op（不替换段落、不拆表）", () => {
+    const schema = makeSchema();
+    const cell = schema.nodes.table_cell.create(null, [schema.nodes.paragraph.create()]);
+    const table = schema.nodes.table.create(null, [
+      schema.nodes.table_header_row.create(null, [
+        schema.nodes.table_header.create(null, [schema.nodes.paragraph.create()]),
+      ]),
+      schema.nodes.table_row.create(null, [cell]),
+    ]);
+    const doc = schema.nodes.doc.create(null, [table]);
+    let cellPos = -1;
+    doc.descendants((node, pos) => {
+      if (node.type.name === "table_cell") cellPos = pos;
+      return true;
+    });
+    // table_cell > paragraph（空）内容起始位置
+    const cursor = cellPos + 2;
+    const { view } = makeView(schema, [table], { from: cursor });
+    for (const run of [insertHr, insertMathBlock, insertToc]) {
+      expect(() => run(view)).not.toThrow();
+      expect(view.state.doc.eq(doc)).toBe(true);
+    }
+    view.destroy();
+  });
+
+  it("表外段落仍正常插入 hr / math_display / toc（守卫不过度限制）", () => {
+    const schema = makeSchema();
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    for (const [run, expected] of [
+      [insertHr, "hr"],
+      [insertMathBlock, "math_display"],
+      [insertToc, "toc"],
+    ] as const) {
+      const { view } = makeView(schema, [para], { from: 2 });
+      run(view);
+      expect(view.state.doc.child(1).type.name).toBe(expected);
+      view.destroy();
+    }
+  });
+
+  it("行内公式：表格单元格段落内正常插入；代码块与原子节点选中时 no-op", () => {
+    const schema = makeSchema();
+    const cellPara = schema.nodes.paragraph.create(null, [schema.text("cell")]);
+    const { table, cursor } = makeTableDoc(schema, cellPara);
+    const { view: cellView } = makeView(schema, [table], { from: cursor });
+    insertInlineMath(cellView);
+    expect(() => cellView.state.doc.check()).not.toThrow();
+    expect(cellView.state.doc.firstChild?.type.name).toBe("table");
+    expect(cellView.state.doc.textContent).toContain("cell");
+    cellView.destroy();
+
+    // 代码块内容 text* 不允许行内 atom
+    const cb = schema.nodes.code_block.create(null, [schema.text("code")]);
+    const { view: codeView } = makeView(schema, [cb], { from: 2 });
+    const before = codeView.state.doc;
+    expect(() => insertInlineMath(codeView)).not.toThrow();
+    expect(codeView.state.doc.eq(before)).toBe(true);
+    codeView.destroy();
+
+    // 原子节点 NodeSelection（顶层选区）
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.math_display.create({ value: "x" }),
+      schema.nodes.paragraph.create(null, [schema.text("p")]),
+    ]);
+    const atomView = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: NodeSelection.create(doc, 0) }),
+    });
+    expect(() => insertInlineMath(atomView)).not.toThrow();
+    expect(atomView.state.doc.eq(doc)).toBe(true);
+    atomView.destroy();
+  });
+});
+
 describe("deleteCurrentBlock", () => {
   it("通过 NodeSelection 删除 frontmatter（点击元数据后删除）", () => {
     const schema = makeSchema();
@@ -509,7 +599,7 @@ describe("wrapListBlock / wrapBlockquote 边界修复", () => {
     view.destroy();
   });
 
-  it("已在列表内时再点列表不重复 wrap（v1.2.7 修复 invalid content for node list_item）", () => {
+  it("已在列表内时再点同类型列表不重复 wrap，而是可逆取消列表为段落（#523 复审）", () => {
     const schema = makeSchema();
     const para = schema.nodes.paragraph.create(null, [schema.text("item")]);
     const li = schema.nodes.list_item.create(null, [para]);
@@ -518,9 +608,10 @@ describe("wrapListBlock / wrapBlockquote 边界修复", () => {
     // paragraph 内部光标在 pos=3
     const { view } = makeView(schema, [ul], { from: 3 });
     expect(() => wrapBulletList(view)).not.toThrow();
-    // 不产生嵌套，仍是单层 bullet_list
-    expect(view.state.doc.firstChild?.type.name).toBe("bullet_list");
-    expect(view.state.doc.firstChild?.childCount).toBe(1);
+    // 不产生嵌套：列表被取消，当前项转为顶层段落
+    expect(view.state.doc.childCount).toBe(1);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("item");
     view.destroy();
   });
 
@@ -1138,16 +1229,64 @@ describe("wrapListBlock 列表容器互转（#499）", () => {
     view.destroy();
   });
 
-  it("已是有序列表内再点有序列表：不改变结构与属性", () => {
+  it("已是有序列表内再点有序列表：取消列表转回普通段落，再次点击恢复列表（可逆切换）", () => {
     const schema = makeSchema();
     const li = schema.nodes.list_item.create({ listType: "ordered", label: "1." }, [
       schema.nodes.paragraph.create(null, [schema.text("item")]),
     ]);
     const ol = schema.nodes.ordered_list.create({ order: 1 }, [li]);
     const { view } = makeView(schema, [ol], { from: 3 });
-    const before = view.state.doc;
     wrapOrderedList(view);
-    expect(view.state.doc.eq(before)).toBe(true);
+    expect(view.state.doc.childCount).toBe(1);
+    expect(view.state.doc.firstChild?.type.name).toBe("paragraph");
+    expect(view.state.doc.firstChild?.textContent).toBe("item");
+
+    wrapOrderedList(view);
+    expect(view.state.doc.firstChild?.type.name).toBe("ordered_list");
+    expect(view.state.doc.firstChild?.textContent).toBe("item");
+    view.destroy();
+  });
+
+  it("多项列表内再点同类型：只把选区所在列表项提出为段落，其余项保留在列表内", () => {
+    const schema = makeSchema();
+    const mk = (text: string) =>
+      schema.nodes.list_item.create({ listType: "bullet", label: "•" }, [
+        schema.nodes.paragraph.create(null, [schema.text(text)]),
+      ]);
+    const ul = schema.nodes.bullet_list.create(null, [mk("one"), mk("two")]);
+    // ul(0) > li1(1)>p(2)>"one"(3..6)，li2(7)>p(8)>"two"(9..12)
+    const { view } = makeView(schema, [ul], { from: 4 });
+    wrapBulletList(view);
+    const doc = view.state.doc;
+    expect(doc.childCount).toBe(2);
+    expect(doc.child(0).type.name).toBe("paragraph");
+    expect(doc.child(0).textContent).toBe("one");
+    expect(doc.child(1).type.name).toBe("bullet_list");
+    expect(doc.child(1).textContent).toBe("two");
+    view.destroy();
+  });
+
+  it("列表项首段带嵌套列表无法 lift 时降级整体展开当前列表，不抛错且保留文字", () => {
+    const schema = makeSchema();
+    const nested = schema.nodes.bullet_list.create(null, [
+      schema.nodes.list_item.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("child")]),
+      ]),
+    ]);
+    const li = schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("parent")]),
+      nested,
+    ]);
+    const ul = schema.nodes.bullet_list.create(null, [li]);
+    const { view } = makeView(schema, [ul], { from: 4 });
+    expect(() => wrapBulletList(view)).not.toThrow();
+    const doc = view.state.doc;
+    expect(() => doc.check()).not.toThrow();
+    // 列表被展开：顶层段落 + 嵌套列表保留
+    expect(doc.child(0).type.name).toBe("paragraph");
+    expect(doc.child(0).textContent).toBe("parent");
+    expect(doc.child(1).type.name).toBe("bullet_list");
+    expect(doc.textContent).toBe("parentchild");
     view.destroy();
   });
 
@@ -1732,6 +1871,61 @@ describe("deleteBlockLabel：与 deleteCurrentBlock 同一目标口径（#499）
     expect(deleteBlockLabel(view, inner)).toBe("元数据");
     // dry-run：不修改文档
     expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+});
+
+describe("deleteCurrentBlock / deleteBlockLabel × blockDragPlugin 顶层 widget（#523 复审）", () => {
+  const widgetChildren = (dom: HTMLElement) =>
+    Array.from(dom.children).filter((el) => el.classList.contains("ProseMirror-widget"));
+
+  it("带真实 blockDragPlugin 手柄时：DOM 回退忽略 widget，精准删除 frontmatter 并保留相邻 hr 与正文", () => {
+    const schema = makeSchema();
+    const fm = schema.nodes.frontmatter.create({ value: "title: test" });
+    const hr = schema.nodes.hr.create();
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    const doc = schema.nodes.doc.create(null, [fm, hr, para]);
+    // 选区停在正文段落（陈旧 selection），活动焦点在 frontmatter 内嵌 DOM
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, doc.content.size - 2),
+      plugins: [blockDragPlugin()],
+    });
+    const view = new EditorView(document.createElement("div"), { state });
+    // 确认 blockDragPlugin 确实为每个顶层块渲染了 widget 手柄（否则该用例无意义）
+    expect(widgetChildren(view.dom).length).toBe(3);
+    const fmDom = view.nodeDOM(0) as HTMLElement;
+    const inner = document.createElement("span");
+    fmDom.appendChild(inner);
+
+    expect(deleteBlockLabel(view, inner)).toBe("元数据");
+    // 即使存在指向相邻 hr 的陈旧 NodeSelection，DOM 焦点证据仍优先
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, fm.nodeSize)));
+    expect(deleteBlockLabel(view, inner)).toBe("元数据");
+    expect(deleteCurrentBlock(view, inner)).toBe("元数据");
+
+    const after = view.state.doc;
+    expect(after.childCount).toBe(2);
+    expect(after.child(0).type.name).toBe("hr");
+    expect(after.child(1).type.name).toBe("paragraph");
+    expect(after.child(1).textContent).toBe("正文");
+    view.destroy();
+  });
+
+  it("焦点在视图层 widget 手柄上时不被当作文档块：回退到 selection 目标", () => {
+    const schema = makeSchema();
+    const fm = schema.nodes.frontmatter.create({ value: "title: test" });
+    const para = schema.nodes.paragraph.create(null, [schema.text("正文")]);
+    const doc = schema.nodes.doc.create(null, [fm, para]);
+    const state = EditorState.create({
+      doc,
+      selection: TextSelection.create(doc, fm.nodeSize + 2),
+      plugins: [blockDragPlugin()],
+    });
+    const view = new EditorView(document.createElement("div"), { state });
+    const widget = widgetChildren(view.dom)[0] as HTMLElement;
+    expect(widget).toBeTruthy();
+    expect(deleteBlockLabel(view, widget)).toBe("段落");
     view.destroy();
   });
 });
