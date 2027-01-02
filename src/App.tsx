@@ -21,6 +21,7 @@ import { TitleBar } from "./components/TitleBar/TitleBar";
 import { useWorkspace } from "./store/workspace";
 import { useUI } from "./store/ui";
 import { useExportFeedback } from "./store/exportFeedback";
+import { useConflict } from "./store/conflict";
 import { computePanelLayout } from "./lib/panel-widths";
 import { useViewportWidth } from "./hooks/useViewportWidth";
 import { initPrivacyMode, useSettings } from "./store/settings";
@@ -30,6 +31,12 @@ import { useWorkspaceDirWatcher } from "./lib/workspaceDirWatcher";
 import { useCtrlWheelZoom } from "./lib/useCtrlWheelZoom";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { resolveModalAction, type ModalId } from "./lib/modals";
+import { setOpenModalProbe, isOpenModalBlocking } from "./lib/modal-guard";
+import { cancelEditorFocusFrame, scheduleEditorFocus } from "./lib/find-panel-focus";
+import {
+  closeSourceModeSearchPanel,
+  isSourceModeSearchPanelOpen,
+} from "./lib/source-mode-search";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
@@ -107,14 +114,71 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   // 查找面板是否显示替换框（受控，便于 Ctrl+R 直接展开替换）
   const [searchShowReplace, setSearchShowReplace] = useState(false);
+  // 供关闭后的回焦 rAF 回调读取最新面板开关状态（同帧内重开则不抢焦点）
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
+  // 关闭查找面板后的回焦 rAF（Ctrl/Cmd+F 开关、禅模式/面板内 Esc 与关闭按钮共用）：
+  // 重开面板/卸载时取消；回调执行时若面板已重开或出现遮挡式模态则放弃回焦
+  const focusEditorFrameRef = useRef<number | null>(null);
 
   // 互斥模态：此前是 6 个彼此不可知的布尔量，导致「全局搜索打开时按 mod+p」会叠加弹层。
   // 收敛为单值后，由 resolveModalAction 统一决定 打开 / 关闭 / 忽略（#228）。
   // 注意：编辑器内的查找面板（searchOpen）不是遮挡式模态，不进这个体系。
   const [activeModal, setActiveModal] = useState<ModalId | null>(null);
+  // 供跳转命中后的 200ms 定位定时器判断「期间是否打开了其他模态」（#500 复审）
+  const activeModalRef = useRef<ModalId | null>(null);
+  activeModalRef.current = activeModal;
 
-  /** 用户发起的模态请求：经互斥规则归并，不叠加 */
+  /** 当前是否有遮挡式模态（activeModal 六模态或阻断模态）：读 ref/store，可在异步回调中随时调用 */
+  const isOpenModalNow = useCallback(
+    () =>
+      activeModalRef.current !== null ||
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle",
+    [],
+  );
+
+  // 把同一判定注册给不经过 window 全局快捷键的入口（CodeMirror keymap / 源码查找面板 / 查找面板）
+  useEffect(() => {
+    setOpenModalProbe(isOpenModalNow);
+    return () => setOpenModalProbe(null);
+  }, [isOpenModalNow]);
+
+  // 卸载时取消待执行的编辑器回焦帧
+  useEffect(() => {
+    return () => {
+      cancelEditorFocusFrame(focusEditorFrameRef);
+    };
+  }, []);
+
+  // 数据安全级阻断模态（冲突确认 / PDF 导出反馈）出现时，关闭其下层的普通模态，
+  // 避免普通模态（尤其带 inert/焦点的搜索面板）遮挡或冻结顶层阻断模态（#500 复审）。
+  // 用 store.subscribe 而不是顶层 hook：避免导出阶段变化触发 App 整树重渲染
+  // （桌面导出测试会在运行时模拟 isTauri，TitleBar 依赖窗口 IPC 桩，不应被无关重渲染惊动）。
+  useEffect(() => {
+    const closeBlockedModal = () => {
+      const blocked =
+        useConflict.getState().conflict !== null ||
+        useExportFeedback.getState().pdf.phase !== "idle";
+      if (!blocked) return;
+      setActiveModal((current) => (current === null ? current : null));
+    };
+    const unsubConflict = useConflict.subscribe(closeBlockedModal);
+    const unsubExport = useExportFeedback.subscribe(closeBlockedModal);
+    return () => {
+      unsubConflict();
+      unsubExport();
+    };
+  }, []);
+
+  /** 用户发起的模态请求：经互斥规则归并，不叠加；阻断模态存在时让位 */
   const requestModal = useCallback((id: ModalId) => {
+    if (
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle"
+    ) {
+      return;
+    }
     setActiveModal((current) => {
       const action = resolveModalAction(current, id);
       if (action === "open") return id;
@@ -187,6 +251,24 @@ function App() {
   // 稳定引用：避免 OutlinePanel 列表项 memo 因 getEditor 身份变化失效
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
 
+  // 关闭当前文件查找面板并把焦点还给编辑器（Ctrl/Cmd+F 开关、禅模式 window Esc、
+  // 面板内 Esc/关闭按钮共用）：状态与选项复位，下一帧确认面板未重开且无遮挡式模态后回焦。
+  const closeFindPanelAndFocusEditor = useCallback(() => {
+    setSearchOpen(false);
+    setSearchShowReplace(false);
+    scheduleEditorFocus({
+      frameRef: focusEditorFrameRef,
+      isPanelOpen: () => searchOpenRef.current,
+      isModalBlocking: isOpenModalBlocking,
+      focusEditor: () => {
+        const editor = getEditor();
+        editor?.action((ctx) => {
+          ctx.get(editorViewCtx).focus();
+        });
+      },
+    });
+  }, [getEditor]);
+
   // 新建未命名草稿并聚焦编辑区（#498）：
   // Ctrl/Cmd+N、欢迎页「新建文档」与侧栏「+」共用同一入口，避免多份聚焦逻辑漂移。
   const handleNewDocument = useCallback(() => {
@@ -213,19 +295,45 @@ function App() {
     openGlobalSearch: () => requestModal("globalSearch"),
     openQuickOpen: () => requestModal("quickOpen"),
     openFindPanel: (showReplace) => {
+      // 遮挡式模态（设置/快捷键/全局搜索/快速打开等）打开期间 Ctrl/Cmd+F 让位：
+      // 否则会把后台查找状态开关一轮，并把焦点从弹窗抢到被遮挡的编辑器（#500 复审）。
+      if (isOpenModalNow()) return;
+      const cancelPendingFocus = () => {
+        cancelEditorFocusFrame(focusEditorFrameRef);
+      };
+      // Ctrl/Cmd+F 开关语义：查找面板已打开时再次触发关闭并把焦点还给编辑器；
+      // Ctrl+R 负责展开替换行（源码模式还会聚焦替换框）。
+      if (!showReplace && searchOpen) {
+        closeFindPanelAndFocusEditor();
+        return;
+      }
+      cancelPendingFocus();
       setSearchShowReplace(showReplace);
       setSearchOpen(true);
+    },
+    // 禅模式 Esc 层级（#500 复审）：WYSIWYG 或源码查找面板打开时，即使焦点在面板外
+    // （编辑器/标题栏/body），第一次 Esc 也只关面板并回焦编辑器，第二次 Esc 才退出禅模式
+    isFindPanelOpen: () =>
+      searchOpenRef.current ||
+      isSourceModeSearchPanelOpen(useWorkspace.getState().activeTabPath),
+    closeFindPanel: () => {
+      if (searchOpenRef.current) {
+        closeFindPanelAndFocusEditor();
+        return;
+      }
+      closeSourceModeSearchPanel(useWorkspace.getState().activeTabPath);
     },
     toggleShortcutsHelp: () => requestModal("shortcutsHelp"),
     openSettings: () => requestModal("settings"),
     openLinkDialog: () => requestModal("linkDialog"),
     // Esc 层级语义：模态打开时先关模态，不退出禅模式（#228 TomGoh 复审建议）
-    // PDF 导出反馈弹窗也是遮罩式模态（#495）：导出忙碌期间必须挡住全局快捷键，
-    // 避免在整理文档/等待打印时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
-    isModalOpen: () =>
-      activeModal !== null ||
-      useExportFeedback.getState().pdf.phase !== "idle",
+    // PDF 导出反馈弹窗/冲突确认也是遮罩式阻断模态（#495/#500）：打开期间让全局快捷键让位，
+    // 避免在整理文档/等待打印/确认冲突时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
+    isModalOpen: isOpenModalNow,
     isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
+    isBlockingModalOpen: () =>
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle",
     getEditor,
   });
 
@@ -259,6 +367,8 @@ function App() {
         <GlobalSearchPanel
           getEditor={getEditor}
           onClose={() => setActiveModal(null)}
+          onOpenQuickOpen={() => setActiveModal("quickOpen")}
+          isAnyModalOpen={isOpenModalNow}
         />
       )}
       {activeModal === "quickOpen" && (
@@ -290,11 +400,12 @@ function App() {
             splitSourceMode={false}
             splitRevision={0}
             editorZoom={editorZoom}
-            searchOpen={false}
-            searchShowReplace={false}
+            searchOpen={searchOpen}
+            searchShowReplace={searchShowReplace}
             getEditor={getEditor}
             setSearchOpen={setSearchOpen}
             setSearchShowReplace={setSearchShowReplace}
+            onCloseSearch={closeFindPanelAndFocusEditor}
             onEditorReady={handleEditorReady}
             onOutlineChange={handleOutlineChange}
             onSplitEditorReady={handleSplitEditorReady}
@@ -309,7 +420,12 @@ function App() {
     <main className="app-shell">
       <TitleBar />
       <div className="app-main" style={appMainStyle}>
-      {sidebarVisible && <Sidebar onNewDocument={handleNewDocument} />}
+      {sidebarVisible && (
+        <Sidebar
+          onNewDocument={handleNewDocument}
+          onOpenGlobalSearch={() => requestModal("globalSearch")}
+        />
+      )}
       {sidebarVisible && (
         <PanelResizer
           side="sidebar"
@@ -345,6 +461,7 @@ function App() {
               getEditor={getEditor}
               setSearchOpen={setSearchOpen}
               setSearchShowReplace={setSearchShowReplace}
+              onCloseSearch={closeFindPanelAndFocusEditor}
               onEditorReady={handleEditorReady}
               onOutlineChange={handleOutlineChange}
               onSplitEditorReady={handleSplitEditorReady}

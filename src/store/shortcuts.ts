@@ -191,6 +191,47 @@ export function formatBinding(binding: string): string {
     .join("+");
 }
 
+/** 命名键（长度 > 1）到 UI Events KeyboardEvent.key 规范名的映射（aria-keyshortcuts 用） */
+const ARIA_KEY_NAMES: Record<string, string> = {
+  enter: "Enter",
+  backspace: "Backspace",
+  delete: "Delete",
+  escape: "Escape",
+  esc: "Escape",
+  tab: "Tab",
+  space: "Space",
+  " ": "Space",
+  home: "Home",
+  end: "End",
+  pageup: "PageUp",
+  pagedown: "PageDown",
+  insert: "Insert",
+  arrowup: "ArrowUp",
+  arrowdown: "ArrowDown",
+  arrowleft: "ArrowLeft",
+  arrowright: "ArrowRight",
+};
+
+function ariaKeyToken(key: string): string {
+  if (key in ARIA_KEY_NAMES) return ARIA_KEY_NAMES[key];
+  if (/^f([1-9]|1[0-2])$/.test(key)) return key.toUpperCase();
+  if (key.length === 1) return key.toUpperCase();
+  return key;
+}
+
+/** 把绑定字符串格式化为 WAI-ARIA aria-keyshortcuts 值（如 Control+Shift+F / Meta+Enter） */
+export function formatAriaKeyShortcuts(binding: string): string {
+  const parts = binding.toLowerCase().split("+");
+  return parts
+    .map((p) => {
+      if (p === "mod") return MAC_PLATFORM ? "Meta" : "Control";
+      if (p === "shift") return "Shift";
+      if (p === "alt") return "Alt";
+      return ariaKeyToken(p);
+    })
+    .join("+");
+}
+
 /** 从键盘事件捕获绑定字符串。返回 null 表示尚未捕获（如仅按了修饰键） */
 export function captureFromEvent(e: KeyboardEvent): string | null {
   // 仅按修饰键不算捕获

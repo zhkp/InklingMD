@@ -50,6 +50,28 @@ export function IconFile(props: IconProps) {
   );
 }
 
+/** 放大镜（全局搜索入口，#500） */
+export function IconSearch(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="11" cy="11" r="8" />
+      <path d="m21 21-4.3-4.3" />
+    </Svg>
+  );
+}
+
+/** 文件搜索（快速打开入口，#500） */
+export function IconFileSearch(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+      <polyline points="14 2 14 8 20 8" />
+      <circle cx="11.5" cy="14.5" r="2.5" />
+      <path d="M13.3 16.3 15 18" />
+    </Svg>
+  );
+}
+
 /** 带文本行的文件（Markdown 文件） */
 export function IconFileText(props: IconProps) {
   return (

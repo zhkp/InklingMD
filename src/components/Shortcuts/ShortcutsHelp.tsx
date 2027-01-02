@@ -32,7 +32,7 @@ const APP_SHORTCUT_DESC: Record<ShortcutId, string> = {
   showShortcuts: "显示快捷键帮助",
   openSettings: "打开偏好设置",
   toggleSourceMode: "切换源代码模式",
-  quickOpen: "快速打开文件",
+  quickOpen: "快速打开文件（当前工作区或已打开与最近文件）",
   pastePlainText: "粘贴为纯文本（跳过 Smart Paste 转换）",
 };
 
@@ -73,7 +73,7 @@ const STATIC_GROUPS: ShortcutGroup[] = [
       { keys: `${MOD}+S`, desc: "保存当前文件", reserved: true },
       { keys: `${MOD}+F`, desc: "查找替换（当前文件）" },
       { keys: `${MOD}+R`, desc: "替换（当前文件）", reserved: true },
-      { keys: `${MOD}+${SHIFT}+F`, desc: "全局搜索（工作区所有文件）", reserved: true },
+      { keys: `${MOD}+${SHIFT}+F`, desc: "全局搜索（工作区；未打开文件夹时搜索已打开与最近文件）", reserved: true },
       { keys: `${MOD}+Z`, desc: "撤销" },
       { keys: `${MOD}+${SHIFT}+Z`, desc: "重做" },
       { keys: `${MOD}+X / C / V`, desc: "剪切 / 复制 / 粘贴" },

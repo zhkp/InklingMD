@@ -21,6 +21,8 @@ export interface EditorBodyProps {
   searchShowReplace: boolean;
   setSearchOpen: (open: boolean) => void;
   setSearchShowReplace: (show: boolean) => void;
+  /** 关闭查找面板并把焦点还给编辑器（App 注入：与 Ctrl/Cmd+F、禅模式 Esc 共用回焦/竞态守卫） */
+  onCloseSearch?: () => void;
   onOutlineChange?: (snapshot: EditorOutlineSnapshot) => void;
   onEditorReady: (getEditor: (() => Editor | undefined) | null) => void;
   onSplitEditorReady: (getEditor: (() => Editor | undefined) | null) => void;
@@ -39,6 +41,7 @@ export const EditorBody = memo(function EditorBody({
   searchShowReplace,
   setSearchOpen,
   setSearchShowReplace,
+  onCloseSearch,
   onOutlineChange,
   onEditorReady,
   onSplitEditorReady,
@@ -76,8 +79,10 @@ export const EditorBody = memo(function EditorBody({
         <div className="editor-scroll" style={{ zoom: editorZoom }}>
           {searchOpen && !mainSourceMode && (
             <SearchPanel
+              key={currentFile}
+              filePath={currentFile}
               getEditor={getEditor}
-              onClose={() => setSearchOpen(false)}
+              onClose={onCloseSearch ?? (() => setSearchOpen(false))}
               showReplace={searchShowReplace}
               onShowReplaceChange={setSearchShowReplace}
             />

@@ -65,7 +65,7 @@
   background: var(--btn-hover-bg);
 }
 
-/* 侧边栏头部图标按钮组（打开文件夹 / 打开文件） */
+/* 侧边栏头部图标按钮组（全局搜索 / 打开文件夹 / 打开文件） */
 .sidebar-actions {
   display: flex;
   align-items: center;
@@ -209,6 +209,15 @@
   line-height: 1.45;
   color: var(--text-muted);
 }
+.sidebar-btn-icon:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+  color: var(--text);
+}
+
+/* #500：全局搜索入口在 header 图标按钮组中（与打开文件夹/文件同尺寸），
+   不额外添加常驻的快速打开行：快速打开是键盘优先的导航动作，
+   可在全局搜索面板页脚/空态切换或快捷键说明中按需发现。 */
 
 .sidebar-tree {
   flex: 1;
@@ -438,6 +447,9 @@
 @media (prefers-reduced-motion: reduce) {
   .tree-file-spinner {
     animation: none;
+  }
+  .sidebar-btn-icon {
+    transition: none;
   }
 }
 

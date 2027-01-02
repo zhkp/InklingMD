@@ -211,6 +211,40 @@ describe("searchBuffer", () => {
     }
   });
 
+  it("unsupportedKind 区分语法不支持与内容相关的非 ASCII 语义差异（#500）", () => {
+    const syntax = searchBuffer("/w/a.md", "中文 needle\n", {
+      ...OPTS,
+      query: "\\p{Han}",
+      useRegex: true,
+    });
+    expect(syntax.unsupported).toBe(true);
+    expect(syntax.unsupportedKind).toBe("syntax");
+
+    const compileFail = searchBuffer("/w/a.md", "needle\n", {
+      ...OPTS,
+      query: "(?i)needle",
+      useRegex: true,
+    });
+    expect(compileFail.unsupported).toBe(true);
+    expect(compileFail.unsupportedKind).toBe("syntax");
+
+    const semantics = searchBuffer("/w/a.md", "中文needle\n", {
+      ...OPTS,
+      query: "\\w+",
+      useRegex: true,
+    });
+    expect(semantics.unsupported).toBe(true);
+    expect(semantics.unsupportedKind).toBe("semantics");
+
+    const asciiOk = searchBuffer("/w/a.md", "needle 123\n", {
+      ...OPTS,
+      query: "\\d+",
+      useRegex: true,
+    });
+    expect(asciiOk.unsupported).toBe(false);
+    expect(asciiOk.unsupportedKind).toBeUndefined();
+  });
+
   it("转义后的字面 \\p{…}（写作 \\\\p{…}）不被误判为 Rust 独有语法", () => {
     // 想匹配字面 "\p{Han}" 时用户写 \\p{Han}，JS 中即字面反斜杠 + p{Han}
     const result = searchBuffer("/w/a.md", "literal \\p{Han} here\n", {

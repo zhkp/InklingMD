@@ -162,6 +162,13 @@
   color: var(--danger);
 }
 
+/* #500：错误/打开命中失败提示（独立 role=alert，不嵌套在 status 内） */
+.gs-status-error {
+  margin: 0;
+  font-size: inherit;
+  line-height: 1.5;
+}
+
 /* 非阻塞警告（#370 评审）：内存侧正则不受支持，未保存内容未被检索 */
 .gs-warn {
   color: var(--warning);
@@ -279,9 +286,331 @@
 }
 
 .gs-empty {
-  padding: 2.5rem 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 2.2rem 1rem 2.4rem;
   text-align: center;
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
+/* #500：对话式空状态与快捷键微提示 */
+.gs-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 0.15rem;
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.gs-empty-title {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.gs-empty-hint {
+  margin: 0;
+  max-width: 30em;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: var(--text-muted);
+  text-wrap: balance;
+}
+
+.gs-empty-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem 0.9rem;
+  margin-top: 0.35rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.gs-empty-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+/* #500：状态行（范围标签 + 实时状态） */
+.gs-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.55rem;
+  min-height: 1.35rem;
+}
+
+.gs-status-live {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.55rem;
+  min-width: 0;
+}
+
+.gs-scope-tag {
+  flex-shrink: 0;
+  padding: 0.08rem 0.5rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+/* #500：未打开文件夹时的引导卡（取代生硬红字「未打开工作区」） */
+.gs-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin: 0.65rem 0.7rem 0.15rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  animation: gs-scope-in 0.2s var(--ease);
+}
+
+@keyframes gs-scope-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.gs-scope-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.gs-scope-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.gs-scope-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.gs-scope-title {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.gs-scope-desc {
+  margin: 0.18rem 0 0;
+  font-size: 0.76rem;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.gs-scope-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-left: calc(30px + 0.65rem);
+}
+
+.gs-scope-error {
+  margin: 0;
+  padding-left: calc(30px + 0.65rem);
+  font-size: 0.74rem;
+  line-height: 1.5;
+  color: var(--danger);
+}
+
+.gs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 30px;
+  padding: 0.32rem 0.85rem;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 0.77rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    border-color var(--duration) var(--ease),
+    color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
+}
+
+.gs-btn:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.gs-btn-primary {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.gs-btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.gs-btn-secondary {
+  border-color: var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+}
+
+.gs-btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--btn-hover-bg);
+}
+
+.gs-spinner {
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: gs-spin 0.7s linear infinite;
+}
+
+@keyframes gs-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* #500：页脚快捷键提示与「快速打开文件」切换 */
+.gs-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.42rem 0.95rem;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.gs-footer-hints {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-footer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.gs-footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+  padding: 0.18rem 0.45rem;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration) var(--ease),
+    color var(--duration) var(--ease);
+}
+
+.gs-footer-link:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+}
+
+.gs-kbd {
+  display: inline-block;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--border-subtle);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--mono-font);
+  font-size: 0.66rem;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* #500：键盘焦点可见（模块内显式声明，与 #188 约定一致） */
+.gs-close:focus-visible,
+.gs-hit:focus-visible,
+.gs-btn:focus-visible,
+.gs-footer-link:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+@media (max-width: 520px) {
+  .gs-scope-actions,
+  .gs-scope-error {
+    padding-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gs-backdrop,
+  .gs-modal,
+  .gs-scope,
+  .gs-spinner {
+    animation: none;
+  }
+  .gs-input,
+  .gs-hit,
+  .gs-btn,
+  .gs-footer-link,
+  .gs-close,
+  .gs-toggle {
+    transition: none;
+  }
 }
 }

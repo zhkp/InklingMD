@@ -1,7 +1,8 @@
 // 源码模式查找替换的命令路由（issue #29）
 // 全局快捷键（App.tsx）在源码模式下不再弹出 WYSIWYG SearchPanel / 提示退出，
-// 而是通过这里把 Ctrl+F / Ctrl+R 定向到当前激活 tab 对应的 CodeMirror 实例，
-// 打开 CM 内置查找/替换面板。分屏时按 filePath 精确命中，不误触隐藏编辑器。
+// 而是通过这里把 Ctrl+F / Ctrl+R 定向到当前激活 tab 对应的 CodeMirror 实例：
+// Ctrl+F 为开关语义（已打开则关闭回焦编辑器，未打开则打开中文查找面板），
+// Ctrl+R 展开查找/替换面板的替换行。分屏时按 filePath 精确命中，不误触隐藏编辑器。
 //
 // 同一模块还提供替换引用口径的补齐（issue #428）：CM 的
 // RegExpQuery.getReplacement 只认 `$n` / `$&` / `$$`，`$<name>` 会整串写进正文，
@@ -13,8 +14,14 @@ import { SearchQuery, setSearchQuery } from "@codemirror/search";
 import { expandReplacementReferences } from "./regex-replacement";
 
 type SourceModeSearchRunner = (opts: { replace: boolean }) => void;
+type SourceModeSearchPanelController = {
+  isOpen: () => boolean;
+  /** 实际关闭面板并回焦编辑器：成功返回 true；遮挡式模态让位/已关闭返回 false */
+  close: () => boolean;
+};
 
 const registry = new Map<string, SourceModeSearchRunner>();
+const panelControllers = new Map<string, SourceModeSearchPanelController>();
 
 /** SourceModeEditor 挂载时注册自己的命令执行器 */
 export function registerSourceModeSearch(filePath: string, run: SourceModeSearchRunner) {
@@ -26,8 +33,35 @@ export function unregisterSourceModeSearch(filePath: string) {
   registry.delete(filePath);
 }
 
+/** SourceModeEditor 挂载时注册查找面板状态/关闭入口（禅模式 Esc 层级用） */
+export function registerSourceModeSearchPanel(
+  filePath: string,
+  controller: SourceModeSearchPanelController,
+) {
+  panelControllers.set(filePath, controller);
+}
+
+/** SourceModeEditor 卸载时注销查找面板控制 */
+export function unregisterSourceModeSearchPanel(filePath: string) {
+  panelControllers.delete(filePath);
+}
+
+/** 指定文件路径的源码查找面板是否打开（未注册/非源码模式返回 false） */
+export function isSourceModeSearchPanelOpen(filePath: string | null | undefined): boolean {
+  if (!filePath) return false;
+  return panelControllers.get(filePath)?.isOpen() ?? false;
+}
+
+/** 关闭指定文件路径的源码查找面板；未注册、面板未打开或遮挡式模态让位时返回 false */
+export function closeSourceModeSearchPanel(filePath: string | null | undefined): boolean {
+  const controller = filePath ? panelControllers.get(filePath) : undefined;
+  if (!controller || !controller.isOpen()) return false;
+  return controller.close() !== false;
+}
+
 /**
- * 对指定文件路径的源码模式编辑器打开查找/替换面板。
+ * 对指定文件路径的源码模式编辑器执行查找/替换面板命令。
+ * opts.replace 为真时展开替换行；为假时是 Ctrl+F 开关（已打开则关闭）。
  * 未注册（非源码模式或实例未挂载）时返回 false，调用方自行兜底。
  */
 export function runSourceModeSearch(
