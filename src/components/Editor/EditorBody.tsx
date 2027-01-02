@@ -76,6 +76,8 @@ export const EditorBody = memo(function EditorBody({
         <div className="editor-scroll" style={{ zoom: editorZoom }}>
           {searchOpen && !mainSourceMode && (
             <SearchPanel
+              key={currentFile}
+              filePath={currentFile}
               getEditor={getEditor}
               onClose={() => setSearchOpen(false)}
               showReplace={searchShowReplace}

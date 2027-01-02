@@ -131,20 +131,75 @@ test.describe("源码模式查找/替换面板（#501）", () => {
     await searchInput.press("Shift+Enter");
     await expect(panel.locator(".cm-search-count")).toHaveText("2/2");
 
-    // 非空选区下 Ctrl+F 不得按选区重播种查询/清空替换词
+    // Ctrl+F 开关：面板内再按关闭并回焦编辑器，不丢查找/替换词
     await page.keyboard.press(`${MOD}+r`);
     const replaceInput = panel.locator('input[name="replace"]');
     await expect(replaceInput).toBeFocused();
     await replaceInput.fill("X");
     await replaceInput.press(`${MOD}+f`);
-    await expect(searchInput).toBeFocused();
-    await expect(searchInput).toHaveValue("alpha");
-    await expect(replaceInput).toHaveValue("X");
+    await expect(panel).toHaveCount(0);
+    await expect(host.locator(".cm-content")).toBeFocused();
+
+    // 再按 Ctrl+F 重新打开：恢复查找/替换词并聚焦查找框（不被非空选区重播种）
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await expect(panel.locator('input[name="search"]')).toHaveValue("alpha");
+    await expect(panel.locator('input[name="replace"]')).toHaveValue("X");
+    await expect(panel.locator('input[name="search"]')).toBeFocused();
+
+    // 再按 Ctrl+F 关闭后改用 Ctrl+R 重开：同样恢复查询/替换词并展开替换行，聚焦替换框
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toHaveCount(0);
+    await expect(host.locator(".cm-content")).toBeFocused();
+    await page.keyboard.press(`${MOD}+r`);
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await expect(panel.locator(".cm-search-row-replace")).toBeVisible();
+    await expect(panel.locator('input[name="search"]')).toHaveValue("alpha");
+    await expect(panel.locator('input[name="replace"]')).toHaveValue("X");
+    await expect(panel.locator('input[name="replace"]')).toBeFocused();
 
     // Esc 关闭面板并把焦点还给编辑器
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await expect(host.locator(".cm-content")).toBeFocused();
+  });
+
+  test("遮挡式模态打开时 Ctrl+F / Ctrl+R 让位，不在后台打开或切换源码查找面板", async ({ page }) => {
+    const content = page.getByTestId("source-mode-editor").locator(".cm-content");
+    // 1) 焦点在源码编辑器内用快捷键打开设置：CM keymap 会先于 window 守卫收到 Mod-f/Mod-r
+    await content.click();
+    await page.keyboard.press(`${MOD}+,`);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".cm-search")).toHaveCount(0);
+    await page.keyboard.press(`${MOD}+r`);
+    await expect(page.locator(".cm-search")).toHaveCount(0);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+
+    await page.locator(".settings-close").click();
+    await expect(page.locator(".settings-modal")).not.toBeVisible();
+    await expect(page.locator(".cm-search")).toHaveCount(0);
+
+    // 模态关闭后 Ctrl+F 正常打开
+    await page.keyboard.press(`${MOD}+f`);
+    const panel = page.locator(".cm-search");
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+
+    // 2) 面板已打开时再开设置（焦点留在查找框）：面板内 Ctrl+F 不得关闭后台面板
+    await page.keyboard.press(`${MOD}+,`);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toHaveCount(1);
+    // Esc 交给顶层设置模态：设置关闭、后台查找面板保留
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".settings-modal")).not.toBeVisible();
+    await expect(panel).toBeVisible();
+
+    // 模态关闭后在面板内 Ctrl+F 恢复开关语义：关闭并回焦编辑器
+    await panel.locator('input[name="search"]').focus();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(panel).toHaveCount(0);
+    await expect(content).toBeFocused();
   });
 
   test("Ctrl+R 展开替换行，按钮全部替换生效，非法正则只给 inline 提示", async ({ page }) => {

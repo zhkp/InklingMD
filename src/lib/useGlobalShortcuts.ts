@@ -23,7 +23,7 @@ export interface GlobalShortcutHandlers {
   openGlobalSearch: () => void;
   /** Ctrl/Cmd+P 打开快速打开面板（#228） */
   openQuickOpen: () => void;
-  /** Ctrl/Cmd+F / Ctrl/Cmd+R 打开当前文件查找/替换面板 */
+  /** Ctrl/Cmd+F 开关当前文件查找面板（已打开则关闭）/ Ctrl/Cmd+R 展开替换；遮挡式模态期间让位 */
   openFindPanel: (showReplace: boolean) => void;
   /** Ctrl/Cmd+/ 切换快捷键帮助 */
   toggleShortcutsHelp: () => void;
@@ -109,6 +109,8 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
       // Ctrl/Cmd+R 打开替换面板（Typora 标准：展开替换框，可逐个或全部替换）
       if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
+        // 遮挡式模态打开期间不进入源码/富文本查找替换（源码模式不经过 App 的 openFindPanel 守卫）
+        if (handlersRef.current.isModalOpen()) return;
         const tabPath = useWorkspace.getState().activeTabPath;
         if (tabPath && useWorkspace.getState().getTabSourceMode(tabPath)) {
           // 源码模式：打开 CM 内置替换面板（issue #29）
@@ -161,6 +163,8 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
       const tryMatch = (id: ShortcutId) => matchBinding(store.getBinding(id), e);
       if (tryMatch("find")) {
         e.preventDefault();
+        // 遮挡式模态打开期间让位：避免源码模式在设置/全局搜索背后打开查找面板
+        if (handlersRef.current.isModalOpen()) return;
         const tabPath = useWorkspace.getState().activeTabPath;
         if (tabPath && useWorkspace.getState().getTabSourceMode(tabPath)) {
           // 源码模式：打开 CM 内置查找面板（issue #29）

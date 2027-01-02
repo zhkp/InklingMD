@@ -8,16 +8,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "../../store/workspace";
-import {
-  useShortcuts,
-  formatBinding,
-  formatAriaKeyShortcuts,
-} from "../../store/shortcuts";
+import { formatBinding, formatAriaKeyShortcuts } from "../../store/shortcuts";
 import { openStandaloneFileEntry, openWorkspaceEntry } from "../../lib/openEntries";
 import { useMenuA11y } from "../../hooks/useMenuA11y";
 import {
   IconFilePlus,
-  IconFileSearch,
   IconFileText,
   IconFolder,
   IconFolderPlus,
@@ -37,15 +32,9 @@ interface SidebarProps {
   onNewDocument: () => void;
   /** 打开全局搜索面板（App 注入；独立渲染/单测可省略） */
   onOpenGlobalSearch?: () => void;
-  /** 打开快速打开面板（App 注入） */
-  onOpenQuickOpen?: () => void;
 }
 
-export function Sidebar({
-  onNewDocument,
-  onOpenGlobalSearch,
-  onOpenQuickOpen,
-}: SidebarProps) {
+export function Sidebar({ onNewDocument, onOpenGlobalSearch }: SidebarProps) {
   const rootPath = useWorkspace((s) => s.rootPath);
   const tree = useWorkspace((s) => s.tree);
   const workspaceLoading = useWorkspace((s) => s.workspaceLoading);
@@ -59,8 +48,6 @@ export function Sidebar({
   const newButtonRef = useRef<HTMLButtonElement | null>(null);
   // 新建文件/文件夹依赖已打开的文件夹工作区（单文件模式没有文件树可落）
   const canCreateInWorkspace = !!tree && !workspaceLoading;
-  const quickOpenBinding = useShortcuts((s) => s.getBinding("quickOpen"));
-  const quickOpenKeys = formatBinding(quickOpenBinding);
   const searchKeys = formatBinding("mod+shift+f");
 
   // #188：打开聚焦首项 + 方向键导航
@@ -210,18 +197,6 @@ export function Sidebar({
           </div>
         </>
       )}
-      <button
-        type="button"
-        className="sidebar-quick-open"
-        onClick={() => onOpenQuickOpen?.()}
-        title={`快速打开文件 (${quickOpenKeys})`}
-        aria-label="快速打开文件"
-        aria-keyshortcuts={formatAriaKeyShortcuts(quickOpenBinding)}
-      >
-        <IconFileSearch size={14} />
-        <span className="sidebar-quick-open-label">快速打开文件…</span>
-        <kbd className="sidebar-kbd">{quickOpenKeys}</kbd>
-      </button>
       <div className="sidebar-tree">
         <DeletedSnapshots />
         {workspaceLoading && <div className="sidebar-empty">加载中…</div>}

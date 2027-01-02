@@ -32,6 +32,7 @@ import {
 } from "../../lib/localSearch";
 import { openWorkspaceEntry } from "../../lib/openEntries";
 import { formatCmdError } from "../../lib/cmd-error";
+import { scrollProsePosIntoView } from "../../lib/editor-scroll";
 import { flushAllMarkdownPublishers } from "../Editor/markdown-publisher";
 import { flushActiveHydration } from "../Editor/tab-editor-cache";
 import {
@@ -726,8 +727,14 @@ export function GlobalSearchPanel({
         try {
           const finalPos = Math.max(0, Math.min(holder.pos ?? 0, doc.content.size));
           const sel = TextSelection.near(doc.resolve(finalPos));
-          view.dispatch(view.state.tr.setSelection(sel).scrollIntoView());
+          view.dispatch(view.state.tr.setSelection(sel));
           view.focus();
+          // ProseMirror 的 tr.scrollIntoView 在 Milkdown 下不会滚动真实宿主 .editor-scroll，
+          // 等选区布局落定后由辅助函数滚动编辑区到命中行（#500 复审）
+          requestAnimationFrame(() => {
+            if (!view.dom.isConnected) return;
+            scrollProsePosIntoView(view, sel.from);
+          });
         } catch {
           // 忽略定位失败
         }

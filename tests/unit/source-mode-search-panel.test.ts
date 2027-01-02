@@ -9,11 +9,13 @@ import { EditorView } from "@codemirror/view";
 import {
   SearchQuery,
   getSearchQuery,
+  openSearchPanel,
   searchPanelOpen,
   setSearchQuery,
 } from "@codemirror/search";
 import { createSourceModeExtensions } from "../../src/lib/codemirror-shared";
 import { openSourceModeSearch } from "../../src/lib/source-mode-search-panel";
+import { setOpenModalProbe } from "../../src/lib/modal-guard";
 
 const views: EditorView[] = [];
 
@@ -55,6 +57,19 @@ function pressKey(target: Element, key: string, init: KeyboardEventInit = {}): v
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
 }
 
+/** 真实浏览器的 Shift+Mod+g 形态：key="G" 且 keyCode=71（CM 靠 keyCode 还原 base 键名） */
+function shiftModGEvent(): KeyboardEvent {
+  const ev = new KeyboardEvent("keydown", {
+    key: "G",
+    ctrlKey: true,
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(ev, "keyCode", { value: 71 });
+  return ev;
+}
+
 async function expectCount(countEl: HTMLElement, expected: string): Promise<void> {
   await vi.waitFor(() => expect(countEl.textContent).toBe(expected), {
     timeout: 1500,
@@ -63,6 +78,7 @@ async function expectCount(countEl: HTMLElement, expected: string): Promise<void
 }
 
 afterEach(() => {
+  setOpenModalProbe(null);
   for (const view of views.splice(0)) view.destroy();
   document.body.innerHTML = "";
 });
@@ -119,7 +135,7 @@ describe("源码模式查找/替换面板（#501）", () => {
     ).toBe("当前匹配. alpha 所在行 1.");
   });
 
-  it("Ctrl+R 展开/聚焦替换框；Ctrl+F 不按选区重播种查询且双触发不重置选区", () => {
+  it("Ctrl+R 展开/聚焦替换框；Ctrl+F 为开关语义（再按关闭回焦，重开恢复查询/替换词）", () => {
     const view = makeView("alpha beta alpha");
     openSourceModeSearch(view, { replace: true });
     let panel = panelOf(view);
@@ -151,22 +167,18 @@ describe("源码模式查找/替换面板（#501）", () => {
     expect(replaceInput.selectionStart).toBe(1);
     expect(replaceInput.selectionEnd).toBe(3);
 
-    // Ctrl+F 在面板内（替换框上）/ 全局路由：只聚焦查找框，不得用非空编辑器选区
-    // 覆盖查找词或清空替换词（CM 内置 openSearchPanel 的 defaultQuery 会丢 replace）
-    view2.dispatch({ selection: { anchor: 0, head: 5 } });
+    // Ctrl+F 在面板内（替换框上）：第一次按关闭面板并回焦编辑器，不丢查询/替换词
+    // 选区特意设为 "beta"（≠ 已保存查找词 alpha），重开若被选区重播种会立刻暴露
+    view2.dispatch({ selection: { anchor: 6, head: 10 } });
     pressKey(replaceInput, "f", { ctrlKey: true });
-    expect(document.activeElement).toBe(searchInput);
+    expect(searchPanelOpen(view2.state)).toBe(false);
+    expect(view2.dom.querySelector(".cm-search")).toBeNull();
     expect(getSearchQuery(view2.state).search).toBe("alpha");
     expect(getSearchQuery(view2.state).replace).toBe("REPL");
-    expect(searchInput.value).toBe("alpha");
-    expect(replaceInput.value).toBe("REPL");
+    expect(document.activeElement).toBe(view2.contentDOM);
 
-    openSourceModeSearch(view2, { replace: false });
-    expect(document.activeElement).toBe(searchInput);
-    expect(getSearchQuery(view2.state).search).toBe("alpha");
-    expect(getSearchQuery(view2.state).replace).toBe("REPL");
-
-    // 编辑器内容区的 Ctrl+F 走源码模式 keymap（openSourceFind），同样不清空 replace
+    // 编辑器内容区的 Ctrl+F 走源码模式 keymap（openSourceFind）：重新打开并恢复
+    // 查找/替换词（不按非空选区重播种、不清空 replace），焦点回到查找框
     const keydown = new KeyboardEvent("keydown", {
       key: "f",
       ctrlKey: true,
@@ -175,9 +187,294 @@ describe("源码模式查找/替换面板（#501）", () => {
     });
     view2.contentDOM.dispatchEvent(keydown);
     expect(keydown.defaultPrevented).toBe(true);
+    expect(searchPanelOpen(view2.state)).toBe(true);
+    const reopened = panelOf(view2);
+    const reopenedSearch = queryOf<HTMLInputElement>(reopened, 'input[name="search"]');
+    const reopenedReplace = queryOf<HTMLInputElement>(reopened, 'input[name="replace"]');
     expect(getSearchQuery(view2.state).search).toBe("alpha");
     expect(getSearchQuery(view2.state).replace).toBe("REPL");
-    expect(document.activeElement).toBe(searchInput);
+    expect(reopenedSearch.value).toBe("alpha");
+    expect(reopenedReplace.value).toBe("REPL");
+    expect(document.activeElement).toBe(reopenedSearch);
+
+    // 再按一次 Ctrl+F（焦点在内容区）：关闭面板并回焦编辑器
+    const closeKeydown = new KeyboardEvent("keydown", {
+      key: "f",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view2.contentDOM.dispatchEvent(closeKeydown);
+    expect(closeKeydown.defaultPrevented).toBe(true);
+    expect(searchPanelOpen(view2.state)).toBe(false);
+    expect(view2.dom.querySelector(".cm-search")).toBeNull();
+    expect(document.activeElement).toBe(view2.contentDOM);
+
+    // 开关关闭后改用 Ctrl+R 重开（CM keymap Mod-r）：同样恢复查询/替换词，
+    // 展开替换行并聚焦替换框（不再被非空选区 "beta" 重播种）
+    const replaceKeydown = new KeyboardEvent("keydown", {
+      key: "r",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view2.contentDOM.dispatchEvent(replaceKeydown);
+    expect(replaceKeydown.defaultPrevented).toBe(true);
+    expect(searchPanelOpen(view2.state)).toBe(true);
+    const reopenedByReplace = panelOf(view2);
+    const restoredSearch = queryOf<HTMLInputElement>(reopenedByReplace, 'input[name="search"]');
+    const restoredReplace = queryOf<HTMLInputElement>(reopenedByReplace, 'input[name="replace"]');
+    expect(queryOf<HTMLElement>(reopenedByReplace, ".cm-search-row-replace").style.display).toBe("flex");
+    expect(getSearchQuery(view2.state).search).toBe("alpha");
+    expect(getSearchQuery(view2.state).replace).toBe("REPL");
+    expect(restoredSearch.value).toBe("alpha");
+    expect(restoredReplace.value).toBe("REPL");
+    expect(document.activeElement).toBe(restoredReplace);
+  });
+
+  it("Ctrl+F 关闭时查找词为空：重开不恢复旧记录，也不保留被清空的词", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: false });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    typeInto(searchInput, "alpha");
+    expect(getSearchQuery(view.state).search).toBe("alpha");
+    // 先经开关关闭留下旧记录（rememberClosedQuery / closedQuery = alpha）
+    pressKey(searchInput, "f", { ctrlKey: true });
+    expect(searchPanelOpen(view.state)).toBe(false);
+
+    // 绕过恢复入口直接经 CM openSearchPanel 重开（旧记录仍在），再清空查找词
+    openSearchPanel(view);
+    const reopenedPanel = panelOf(view);
+    const reopenedInput = queryOf<HTMLInputElement>(reopenedPanel, 'input[name="search"]');
+    typeInto(reopenedInput, "");
+    expect(getSearchQuery(view.state).search).toBe("");
+
+    // 空查询关闭必须删掉旧记录：否则下次重开会把旧记录 alpha 恢复出来
+    pressKey(reopenedInput, "f", { ctrlKey: true });
+    expect(searchPanelOpen(view.state)).toBe(false);
+    expect(document.activeElement).toBe(view.contentDOM);
+
+    const keydown = new KeyboardEvent("keydown", {
+      key: "f",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view.contentDOM.dispatchEvent(keydown);
+    expect(keydown.defaultPrevented).toBe(true);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    const reopened = panelOf(view);
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect(queryOf<HTMLInputElement>(reopened, 'input[name="search"]').value).toBe("");
+    expect(document.activeElement).toBe(queryOf<HTMLInputElement>(reopened, 'input[name="search"]'));
+  });
+
+  it("仅填写替换词时 Ctrl+F 关闭再重开仍保留替换词（非空选区也不会重播种丢替换词）", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    typeInto(replaceInput, "DONE");
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect(getSearchQuery(view.state).replace).toBe("DONE");
+    // 选区设为 "beta"（非空）：若关闭时未因 replace 非空而保存，
+    // 重开时 defaultQuery 会把查找词重播种成 beta 并丢掉 DONE
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    expect(view.state.selection.main.from).toBe(6);
+    pressKey(replaceInput, "f", { ctrlKey: true });
+    expect(searchPanelOpen(view.state)).toBe(false);
+    expect(document.activeElement).toBe(view.contentDOM);
+
+    const replaceKeydown = new KeyboardEvent("keydown", {
+      key: "r",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view.contentDOM.dispatchEvent(replaceKeydown);
+    expect(replaceKeydown.defaultPrevented).toBe(true);
+    const reopened = panelOf(view);
+    expect(getSearchQuery(view.state).search).toBe("");
+    expect(getSearchQuery(view.state).replace).toBe("DONE");
+    expect(queryOf<HTMLInputElement>(reopened, 'input[name="replace"]').value).toBe("DONE");
+    // 查找词为空时按既有语义聚焦查找框
+    expect(document.activeElement).toBe(queryOf<HTMLInputElement>(reopened, 'input[name="search"]'));
+  });
+
+  it("Esc 关闭同样记住查询/替换词：重开恢复且不被非空选区重播种", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    let panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    const replaceInput = queryOf<HTMLInputElement>(panel, 'input[name="replace"]');
+    typeInto(searchInput, "alpha");
+    typeInto(replaceInput, "REPL");
+    // 非空选区 beta：若无记录，重开会按选区重播种并丢 replace
+    view.dispatch({ selection: { anchor: 6, head: 10 } });
+    expect(view.state.selection.main.from).toBe(6);
+    pressKey(searchInput, "Escape");
+    expect(searchPanelOpen(view.state)).toBe(false);
+
+    const keydown = new KeyboardEvent("keydown", {
+      key: "f",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    view.contentDOM.dispatchEvent(keydown);
+    expect(keydown.defaultPrevented).toBe(true);
+    expect(searchPanelOpen(view.state)).toBe(true);
+    panel = panelOf(view);
+    expect(getSearchQuery(view.state).search).toBe("alpha");
+    expect(getSearchQuery(view.state).replace).toBe("REPL");
+    expect(queryOf<HTMLInputElement>(panel, 'input[name="search"]').value).toBe("alpha");
+    expect(queryOf<HTMLInputElement>(panel, 'input[name="replace"]').value).toBe("REPL");
+  });
+
+  it("遮挡式模态打开时源码查找入口与面板动作让位，Esc 交还顶层模态", () => {
+    const view = makeView("alpha beta alpha");
+    openSourceModeSearch(view, { replace: true });
+    const panel = panelOf(view);
+    const searchInput = queryOf<HTMLInputElement>(panel, 'input[name="search"]');
+    typeInto(searchInput, "alpha");
+    expect(searchPanelOpen(view.state)).toBe(true);
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+    const beforeFrom = view.state.selection.main.from;
+    const beforeTo = view.state.selection.main.to;
+    const beforeDoc = view.state.doc.toString();
+    expect(beforeFrom).toBe(0);
+    expect(beforeTo).toBe(5);
+
+    const windowEscapes: KeyboardEvent[] = [];
+    const onWindowKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") windowEscapes.push(e);
+    };
+    window.addEventListener("keydown", onWindowKey);
+    setOpenModalProbe(() => true);
+    try {
+      // 面板内 Ctrl+F / Ctrl+R 不得切换或重开后台面板
+      pressKey(searchInput, "f", { ctrlKey: true });
+      pressKey(searchInput, "r", { ctrlKey: true });
+      expect(searchPanelOpen(view.state)).toBe(true);
+
+      // 面板内 Esc 不关闭后台面板，也不拦截（模态自己的 Esc 才应生效）
+      const esc = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      searchInput.dispatchEvent(esc);
+      expect(esc.defaultPrevented).toBe(false);
+      expect(searchPanelOpen(view.state)).toBe(true);
+      expect(windowEscapes.length).toBe(1);
+
+      // IME 组合态 Esc 在模态打开时同样必须冒泡给模态（不被面板吞掉）
+      const imeEsc = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(imeEsc, "isComposing", { value: true });
+      searchInput.dispatchEvent(imeEsc);
+      expect(imeEsc.defaultPrevented).toBe(false);
+      expect(searchPanelOpen(view.state)).toBe(true);
+      expect(windowEscapes.length).toBe(2);
+
+      // 内容区 Esc 冒泡给模态，同时阻止 CM 默认 keymap 折叠后台选区
+      const contentEsc = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      view.contentDOM.dispatchEvent(contentEsc);
+      expect(windowEscapes.length).toBe(3);
+      expect(searchPanelOpen(view.state)).toBe(true);
+      expect(view.state.selection.main.from).toBe(0);
+      expect(view.state.selection.main.to).toBe(5);
+
+      // 面板 Enter / Shift+Enter / 按钮均不导航或改动后台文档/选区
+      pressKey(searchInput, "Enter");
+      pressKey(searchInput, "Enter", { shiftKey: true });
+      queryOf<HTMLButtonElement>(panel, 'button[name="prev"]').click();
+      queryOf<HTMLButtonElement>(panel, 'button[name="select"]').click();
+      queryOf<HTMLButtonElement>(panel, 'button[name="replace"]').click();
+      queryOf<HTMLButtonElement>(panel, 'button[name="replaceAll"]').click();
+      expect(view.state.selection.main.from).toBe(0);
+      expect(view.state.selection.main.to).toBe(5);
+      expect(view.state.doc.toString()).toBe(beforeDoc);
+      expect(queryOf<HTMLElement>(panel, ".cm-search-hint").textContent).toBe("");
+
+      // 内容区 Mod-f / Mod-r 消费按键但不改动面板状态
+      for (const key of ["f", "r"]) {
+        const ev = new KeyboardEvent("keydown", {
+          key,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        view.contentDOM.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(true);
+      }
+      // F3 / Shift+F3 / Mod-g / Shift+Mod-g 同样不移动后台选区
+      const navEvents = [
+        new KeyboardEvent("keydown", { key: "F3", bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "F3", shiftKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true, cancelable: true }),
+        shiftModGEvent(),
+      ];
+      for (const ev of navEvents) {
+        view.contentDOM.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(true);
+      }
+      expect(searchPanelOpen(view.state)).toBe(true);
+      expect(view.state.selection.main.from).toBe(0);
+      expect(view.state.selection.main.to).toBe(5);
+      expect(view.state.doc.toString()).toBe(beforeDoc);
+    } finally {
+      setOpenModalProbe(null);
+      window.removeEventListener("keydown", onWindowKey);
+    }
+  });
+
+  it("面板已关闭且模态打开时：内容区 Mod-f / Mod-r / F3 / Mod-g 均消费按键但不打开面板也不移动选区", () => {
+    const view = makeView("alpha beta alpha");
+    view.dispatch({
+      effects: setSearchQuery.of(new SearchQuery({ search: "alpha" })),
+      selection: { anchor: 0, head: 5 },
+    });
+    const beforeDoc = view.state.doc.toString();
+    expect(view.state.selection.main.from).toBe(0);
+    expect(view.state.selection.main.to).toBe(5);
+    setOpenModalProbe(() => true);
+    try {
+      for (const key of ["f", "r"]) {
+        const ev = new KeyboardEvent("keydown", {
+          key,
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        view.contentDOM.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(true);
+      }
+      const navEvents = [
+        new KeyboardEvent("keydown", { key: "F3", bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "F3", shiftKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent("keydown", { key: "g", ctrlKey: true, bubbles: true, cancelable: true }),
+        shiftModGEvent(),
+      ];
+      for (const ev of navEvents) {
+        view.contentDOM.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(true);
+      }
+      expect(searchPanelOpen(view.state)).toBe(false);
+      expect(view.state.selection.main.from).toBe(0);
+      expect(view.state.selection.main.to).toBe(5);
+      expect(view.state.doc.toString()).toBe(beforeDoc);
+    } finally {
+      setOpenModalProbe(null);
+    }
   });
 
   it("匹配计数、上下切换、选项切换、全部替换、提示清理与正则非法提示", async () => {

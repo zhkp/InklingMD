@@ -31,6 +31,7 @@ import { useWorkspaceDirWatcher } from "./lib/workspaceDirWatcher";
 import { useCtrlWheelZoom } from "./lib/useCtrlWheelZoom";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { resolveModalAction, type ModalId } from "./lib/modals";
+import { setOpenModalProbe, isOpenModalBlocking } from "./lib/modal-guard";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
@@ -108,6 +109,12 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   // 查找面板是否显示替换框（受控，便于 Ctrl+R 直接展开替换）
   const [searchShowReplace, setSearchShowReplace] = useState(false);
+  // 供关闭后的回焦 rAF 回调读取最新面板开关状态（同帧内重开则不抢焦点）
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
+  // 关闭查找面板后延迟回焦编辑器用的 rAF（仅 Ctrl/Cmd+F 开关关闭路径调度；Esc/关闭按钮不走此回焦）：
+  // 重开面板/卸载时取消；回调执行时若面板已重开或出现遮挡式模态则放弃回焦
+  const focusEditorFrameRef = useRef<number | null>(null);
 
   // 互斥模态：此前是 6 个彼此不可知的布尔量，导致「全局搜索打开时按 mod+p」会叠加弹层。
   // 收敛为单值后，由 resolveModalAction 统一决定 打开 / 关闭 / 忽略（#228）。
@@ -116,6 +123,31 @@ function App() {
   // 供跳转命中后的 200ms 定位定时器判断「期间是否打开了其他模态」（#500 复审）
   const activeModalRef = useRef<ModalId | null>(null);
   activeModalRef.current = activeModal;
+
+  /** 当前是否有遮挡式模态（activeModal 六模态或阻断模态）：读 ref/store，可在异步回调中随时调用 */
+  const isOpenModalNow = useCallback(
+    () =>
+      activeModalRef.current !== null ||
+      useConflict.getState().conflict !== null ||
+      useExportFeedback.getState().pdf.phase !== "idle",
+    [],
+  );
+
+  // 把同一判定注册给不经过 window 全局快捷键的入口（CodeMirror keymap / 源码查找面板 / 查找面板）
+  useEffect(() => {
+    setOpenModalProbe(isOpenModalNow);
+    return () => setOpenModalProbe(null);
+  }, [isOpenModalNow]);
+
+  // 卸载时取消待执行的编辑器回焦帧
+  useEffect(() => {
+    return () => {
+      if (focusEditorFrameRef.current !== null) {
+        cancelAnimationFrame(focusEditorFrameRef.current);
+        focusEditorFrameRef.current = null;
+      }
+    };
+  }, []);
 
   // 数据安全级阻断模态（冲突确认 / PDF 导出反馈）出现时，关闭其下层的普通模态，
   // 避免普通模态（尤其带 inert/焦点的搜索面板）遮挡或冻结顶层阻断模态（#500 复审）。
@@ -243,6 +275,33 @@ function App() {
     openGlobalSearch: () => requestModal("globalSearch"),
     openQuickOpen: () => requestModal("quickOpen"),
     openFindPanel: (showReplace) => {
+      // 遮挡式模态（设置/快捷键/全局搜索/快速打开等）打开期间 Ctrl/Cmd+F 让位：
+      // 否则会把后台查找状态开关一轮，并把焦点从弹窗抢到被遮挡的编辑器（#500 复审）。
+      if (isOpenModalNow()) return;
+      const cancelPendingFocus = () => {
+        if (focusEditorFrameRef.current !== null) {
+          cancelAnimationFrame(focusEditorFrameRef.current);
+          focusEditorFrameRef.current = null;
+        }
+      };
+      // Ctrl/Cmd+F 开关语义：查找面板已打开时再次触发关闭并把焦点还给编辑器；
+      // Ctrl+R 负责展开替换行（源码模式还会聚焦替换框）。
+      if (!showReplace && searchOpen) {
+        setSearchOpen(false);
+        setSearchShowReplace(false);
+        cancelPendingFocus();
+        focusEditorFrameRef.current = requestAnimationFrame(() => {
+          focusEditorFrameRef.current = null;
+          // 同帧内又按 Ctrl/Cmd+F / Ctrl+R 重开了面板，或出现了模态/阻断弹窗：放弃回焦
+          if (searchOpenRef.current || isOpenModalBlocking()) return;
+          const editor = getEditor();
+          editor?.action((ctx) => {
+            ctx.get(editorViewCtx).focus();
+          });
+        });
+        return;
+      }
+      cancelPendingFocus();
       setSearchShowReplace(showReplace);
       setSearchOpen(true);
     },
@@ -252,10 +311,7 @@ function App() {
     // Esc 层级语义：模态打开时先关模态，不退出禅模式（#228 TomGoh 复审建议）
     // PDF 导出反馈弹窗/冲突确认也是遮罩式阻断模态（#495/#500）：打开期间让全局快捷键让位，
     // 避免在整理文档/等待打印/确认冲突时被 Ctrl+N、Ctrl+P 改掉当前文档或叠加面板。
-    isModalOpen: () =>
-      activeModal !== null ||
-      useConflict.getState().conflict !== null ||
-      useExportFeedback.getState().pdf.phase !== "idle",
+    isModalOpen: isOpenModalNow,
     isExportFeedbackOpen: () => useExportFeedback.getState().pdf.phase !== "idle",
     isBlockingModalOpen: () =>
       useConflict.getState().conflict !== null ||
@@ -294,11 +350,7 @@ function App() {
           getEditor={getEditor}
           onClose={() => setActiveModal(null)}
           onOpenQuickOpen={() => setActiveModal("quickOpen")}
-          isAnyModalOpen={() =>
-            activeModalRef.current !== null ||
-            useConflict.getState().conflict !== null ||
-            useExportFeedback.getState().pdf.phase !== "idle"
-          }
+          isAnyModalOpen={isOpenModalNow}
         />
       )}
       {activeModal === "quickOpen" && (
@@ -330,8 +382,8 @@ function App() {
             splitSourceMode={false}
             splitRevision={0}
             editorZoom={editorZoom}
-            searchOpen={false}
-            searchShowReplace={false}
+            searchOpen={searchOpen}
+            searchShowReplace={searchShowReplace}
             getEditor={getEditor}
             setSearchOpen={setSearchOpen}
             setSearchShowReplace={setSearchShowReplace}
@@ -353,7 +405,6 @@ function App() {
         <Sidebar
           onNewDocument={handleNewDocument}
           onOpenGlobalSearch={() => requestModal("globalSearch")}
-          onOpenQuickOpen={() => requestModal("quickOpen")}
         />
       )}
       {sidebarVisible && (

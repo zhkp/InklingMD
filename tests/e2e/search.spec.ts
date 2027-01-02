@@ -3,7 +3,7 @@
 // 验证 Ctrl+F 打开查找、输入查找词高亮、Ctrl+R 打开替换、替换功能、Esc 关闭
 
 import { test, expect } from "@playwright/test";
-import { openFile, openMockWorkspace } from "./helpers";
+import { openFile, openMockWorkspace, MOD } from "./helpers";
 
 test.describe("查找替换", () => {
   test("Ctrl+F 打开查找面板", async ({ page }) => {
@@ -34,6 +34,106 @@ test.describe("查找替换", () => {
     await expect(page.locator(".search-panel")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.locator(".search-panel")).toHaveCount(0);
+  });
+
+  test("Ctrl+F 开关：再次按下关闭查找面板并回焦编辑器，重开恢复查询/替换词", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await expect(page.locator(".search-input").first()).toBeFocused();
+
+    // 输入查找词与替换词
+    await page.locator(".search-input").first().fill("mock");
+    await page.keyboard.press(`${MOD}+r`);
+    await expect(page.locator(".search-panel .search-input").nth(1)).toBeVisible();
+    await page.locator(".search-panel .search-input").nth(1).fill("MOCK");
+
+    // 第二次 Ctrl+F：关闭面板并把焦点还给编辑器
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+
+    // 第三次 Ctrl+F 可重新打开，并恢复上次的查找/替换词（与源码模式语义一致）
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await expect(page.locator(".search-input").first()).toHaveValue("mock");
+    await expect(page.locator(".search-input").first()).toBeFocused();
+    // Ctrl+F 重开为查找行（替换行收起）；Ctrl+R 展开后替换词仍在
+    await expect(page.locator(".search-panel .search-input")).toHaveCount(1);
+    await page.keyboard.press(`${MOD}+r`);
+    await expect(page.locator(".search-panel .search-input").nth(1)).toHaveValue("MOCK");
+  });
+
+  test("遮挡式模态打开时 Ctrl+F 让位：不切换后台查找面板、不抢焦点、Esc 归模态", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+
+    // 查找面板停在右上角会盖住「更多操作」入口，改用快捷键打开偏好设置
+    await page.keyboard.press(`${MOD}+,`);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    await page.keyboard.press(`${MOD}+f`);
+    // 后台查找面板保持原状（没有被开关关闭），焦点也没有被拽回被遮挡的编辑器
+    await expect(page.locator(".search-panel")).toHaveCount(1);
+    await expect(page.locator(".settings-modal")).toBeVisible();
+    const focusInEditor = await page.evaluate(
+      () => document.activeElement?.classList.contains("ProseMirror") ?? false,
+    );
+    expect(focusInEditor).toBe(false);
+
+    // Esc 交给顶层设置模态关闭：设置消失、后台查找面板不被 Esc 顺带关掉
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".settings-modal")).not.toBeVisible();
+    await expect(page.locator(".search-panel")).toHaveCount(1);
+    // 模态关闭后再按 Ctrl+F 仍能正常关闭并回焦编辑器
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+  });
+
+  test("查找/替换词按文件隔离：切换文件后 Ctrl+F 不继承上一文件的查询", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.press(`${MOD}+f`);
+    await page.locator(".search-input").first().fill("mock");
+    await expect(page.locator(".search-count")).toContainText("/", { timeout: 5_000 });
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+
+    // 切到另一文件：不继承 readme.md 的查找词
+    await openFile(page, "intro.md");
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await expect(page.locator(".search-input").first()).toHaveValue("");
+
+    // 切回 readme.md：仍保留该文件自己的查找词
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await openFile(page, "readme.md");
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-input").first()).toHaveValue("mock");
+  });
+
+  test("禅模式下 Ctrl+F 打开查找面板，Esc 只关面板不退出禅模式", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "readme.md");
+    await page.locator(".ProseMirror").click();
+    await page.keyboard.press("F11");
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    // 再按 Esc 才退出禅模式
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".app-shell.zen-mode")).toHaveCount(0);
   });
 
   test("Ctrl+R 打开替换面板（含替换框）", async ({ page }) => {

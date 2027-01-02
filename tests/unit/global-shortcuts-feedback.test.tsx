@@ -140,3 +140,18 @@ describe("#500 冲突确认（阻断模态）期间的全局快捷键让位", ()
     expect(handlers.openQuickOpen).not.toHaveBeenCalled();
   });
 });
+
+describe("#500 复审 遮挡式模态打开期间查找快捷键让位", () => {
+  it("activeModal 打开：mod+F / mod+R 阻止原生默认且不触发 openFindPanel", () => {
+    const handlers = makeHandlers({ isModalOpen: () => true });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const f = press("f", { ctrlKey: true });
+    expect(f.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+
+    const r = press("r", { ctrlKey: true });
+    expect(r.defaultPrevented).toBe(true);
+    expect(handlers.openFindPanel).not.toHaveBeenCalled();
+  });
+});

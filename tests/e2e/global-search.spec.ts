@@ -1,6 +1,7 @@
 // E2E：全局搜索（Ctrl/Cmd+Shift+F 与侧栏可见入口，#500）
 // 覆盖：打开、搜索匹配、结果分组、点击跳转、正则切换、Esc 关闭、侧栏可见入口、
-//       面板切换到快速打开、单文件模式本地搜索与一键打开所在文件夹、reduced-motion。
+//       面板切换到快速打开、单文件模式本地搜索与一键打开所在文件夹、reduced-motion、
+//       长文档命中滚动定位。
 
 import { test, expect } from "@playwright/test";
 import { openMockWorkspace, openFile, MOD } from "./helpers";
@@ -76,7 +77,7 @@ test.describe("全局搜索", () => {
     await expect(page.locator(".gs-status")).toContainText("无匹配结果", { timeout: 10_000 });
   });
 
-  // #500：无需背快捷键，也能从侧栏可见入口找到并打开全局搜索 / 快速打开
+  // #500：侧栏放大镜按钮是全局搜索的常驻可见入口；快速打开在面板页脚可一键切换
   test("G8 点击侧栏可见搜索入口打开面板并显示空状态快捷键提示", async ({ page }) => {
     await expect(page.locator(".gs-modal")).toHaveCount(0);
     await page.locator(".sidebar").getByRole("button", { name: "全局搜索" }).click();
@@ -92,7 +93,7 @@ test.describe("全局搜索", () => {
     await page.locator(".sidebar").getByRole("button", { name: "全局搜索" }).click();
     await expect(page.locator(".gs-modal")).toBeVisible({ timeout: 5_000 });
     const switchBtn = page.locator(".gs-modal").getByRole("button", { name: /快速打开文件/ });
-    // 面板内全局快捷键互斥，按钮不标 aria-keyshortcuts / kbd，避免承诺死快捷键
+    // 面板内模态切换快捷键互斥，按钮不标 aria-keyshortcuts / kbd，避免承诺死快捷键
     await expect(switchBtn).not.toHaveAttribute("aria-keyshortcuts");
     await switchBtn.click();
     await expect(page.locator(".qo-modal")).toBeVisible({ timeout: 5_000 });
@@ -172,7 +173,6 @@ test.describe("全局搜索（单文件模式）", () => {
         hit: noTransition(".gs-hit"),
         primaryBtn: noTransition(".gs-btn-primary"),
         footerLink: noTransition(".gs-footer-link"),
-        sidebarQuickOpen: noTransition(".sidebar-quick-open"),
         sidebarSearchBtn: noTransition(".sidebar-actions .sidebar-btn-icon"),
       };
     });
@@ -183,7 +183,6 @@ test.describe("全局搜索（单文件模式）", () => {
     expect(motion.hit).toBe(true);
     expect(motion.primaryBtn).toBe(true);
     expect(motion.footerLink).toBe(true);
-    expect(motion.sidebarQuickOpen).toBe(true);
     expect(motion.sidebarSearchBtn).toBe(true);
 
     // 键盘焦点环（focus-visible）：Shift+Tab 从搜索框回绕到页脚「快速打开」
@@ -202,5 +201,46 @@ test.describe("全局搜索（单文件模式）", () => {
     await expect(primary).toBeFocused();
     const primaryRing = await primary.evaluate((el) => getComputedStyle(el).boxShadow);
     expect(primaryRing).not.toBe("none");
+  });
+});
+
+// #500 复审：点击命中后编辑区必须真正滚动到命中位置（不止大纲跟随选区）
+test.describe("全局搜索（长文档滚动跳转）", () => {
+  test("G12 点击长文档深处的命中：编辑区滚动到命中行", async ({ page }) => {
+    await openMockWorkspace(page);
+    await openFile(page, "link-anchor-demo.md");
+    await expect(page.locator(".tab-active")).toContainText("link-anchor-demo.md", { timeout: 10_000 });
+    await expect(page.locator(".ProseMirror")).toBeVisible();
+    expect(await page.locator(".editor-scroll").evaluate((el) => el.scrollTop)).toBe(0);
+
+    await openGlobalSearch(page);
+    await page.locator(".gs-input").fill("版本号标题（slug");
+    await expect(page.locator(".gs-hit").first()).toBeVisible({ timeout: 10_000 });
+    await page.locator(".gs-hit").first().click();
+    await expect(page.locator(".gs-modal")).toHaveCount(0);
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => {
+            const scroller = document.querySelector<HTMLElement>(".editor-scroll");
+            if (!scroller) return false;
+            // 点击后选区先从搜索面板收缩；必须同时等到「编辑区已滚动到位」与
+            // 「命中选区落在编辑区视口内」两个条件都成立（260ms 缓动完成前后都可能）。
+            if (scroller.scrollTop <= 1500) return false;
+            const sel = window.getSelection();
+            const node = sel?.anchorNode ?? null;
+            const el = node instanceof Element ? node : node?.parentElement ?? null;
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            const s = scroller.getBoundingClientRect();
+            return r.bottom >= s.top && r.top <= s.bottom;
+          }),
+        { timeout: 5_000 },
+      )
+      .toBe(true);
+    const scrollTop = await page.locator(".editor-scroll").evaluate((el) => el.scrollTop);
+    expect(scrollTop).toBeGreaterThan(1500);
+    await expect(page.locator(".ProseMirror")).toBeFocused();
   });
 });

@@ -4,7 +4,10 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createSourceModeExtensions } from "../../lib/codemirror-shared";
-import { openSourceModeSearch } from "../../lib/source-mode-search-panel";
+import {
+  openSourceModeSearch,
+  toggleSourceModeSearch,
+} from "../../lib/source-mode-search-panel";
 import {
   extractMarkdownOutline,
   findActiveMarkdownHeadingIndexByLine,
@@ -358,9 +361,14 @@ export function SourceModeEditor({
       const v = viewRef.current;
       if (!v) return;
       // 新版 @codemirror/search 无独立 replace 命令：替换框内建在搜索面板里。
-      // 查找面板由 createPanel 接管（中文文案/计数/可折叠替换行）；Ctrl+R 展开替换行，
-      // 焦点交还面板输入框（不再在打开后调用 v.focus() 抢走焦点）。
-      openSourceModeSearch(v, { replace: opts.replace });
+      // 查找面板由 createPanel 接管（中文文案/计数/可折叠替换行）；Ctrl+F 为开关
+      // 语义（再按关闭），Ctrl+R 展开替换行，焦点交还面板输入框（不再在打开后调用
+      // v.focus() 抢走焦点）。
+      if (opts.replace) {
+        openSourceModeSearch(v, { replace: true });
+      } else {
+        toggleSourceModeSearch(v);
+      }
     });
     // 进入源码模式的滚动恢复（issue #136）：内容锚点优先——把进入前
     // WYSIWYG 视口顶部那段内容对应的 markdown 偏移（initialAnchorOffset）

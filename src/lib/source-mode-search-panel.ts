@@ -10,7 +10,7 @@
 // - 与富文本 SearchPanel 对齐的浮动卡片布局（查找行 + 可折叠替换行），
 //   按钮热区 28px（满足 ≥28px 点击目标）、键盘焦点环走 --ring；
 // - 匹配计数（当前/总数）、正则非法时温和 inline 文案提示（只给提示文字，不把输入框变红闪烁）；
-// - Ctrl+F 仅查找，Ctrl+R 展开替换行；Esc 关闭并把焦点还给编辑器；
+// - Ctrl+F 开关查找面板（再按关闭并回焦编辑器），Ctrl+R 展开替换行；Esc 关闭并把焦点还给编辑器；
 // - 样式由 codemirror-shared.ts 的 CM 主题注入（S17：App.css 无法覆盖 CM 类）。
 
 import {
@@ -30,6 +30,7 @@ import type { EditorState } from "@codemirror/state";
 import { runScopeHandlers } from "@codemirror/view";
 import type { EditorView, Panel, ViewUpdate } from "@codemirror/view";
 import { createSvgIcon } from "../components/icon-dom";
+import { isOpenModalBlocking } from "./modal-guard";
 
 /** CM 内置短语中文化（搜索公告、跳转行对话框等 phrase() 查表） */
 export const SOURCE_SEARCH_PHRASES: Record<string, string> = {
@@ -390,15 +391,32 @@ class SourceSearchPanel implements Panel {
   }
 
   /**
-   * 捕获阶段统一处理 Escape：焦点在面板或编辑器内容区时都先关闭查找面板并阻断冒泡，
-   * 避免禅模式下同一次 Esc 既关面板又退出禅模式；面板关闭后不安装此监听，编辑器原有
-   * 的 Escape（simplifySelection）与全局禅模式行为保持不变。
+   * 捕获阶段统一处理 Escape：
+   * - 无遮挡式模态且焦点在面板或编辑器内容区时，关闭查找面板并阻断冒泡，
+   *   避免禅模式下同一次 Esc 既关面板又退出禅模式；面板关闭后不安装此监听，
+   *   编辑器原有的 Escape（simplifySelection）与全局禅模式行为保持不变。
+   * - 遮挡式模态打开时不关闭后台面板、不阻断冒泡，让 Esc 交给顶层模态；
+   *   仅焦点在内容区时 preventDefault，阻止 CM 默认 keymap 折叠后台选区。
+   * - IME 组合态 Esc 只拦冒泡（不关面板），遮挡式模态打开时不拦，同样交还模态。
    */
   private onEscapeCapture = (e: KeyboardEvent): void => {
     if (e.key !== "Escape") return;
+    const target = e.target as Node | null;
+    // 遮挡式模态打开时让 Esc 冒泡给顶层模态关闭，不关闭后台查找面板；
+    // 焦点仍在后台内容区时只阻止 CM 默认 keymap（simplifySelection）折叠后台选区
+    if (isOpenModalBlocking()) {
+      if (
+        target &&
+        (this.view.contentDOM === target || this.view.contentDOM.contains(target)) &&
+        !e.isComposing &&
+        e.keyCode !== 229
+      ) {
+        e.preventDefault();
+      }
+      return;
+    }
     // 只接管查找面板自身与编辑器内容区的 Esc：同一 view.dom 下的「跳转到行」对话框
     // 等其它面板需要自己消费 Esc，不能被这里抢先关闭查找面板并抢走焦点。
-    const target = e.target as Node | null;
     if (!target) return;
     const inPanel = this.dom === target || this.dom.contains(target);
     const inContent =
@@ -414,6 +432,7 @@ class SourceSearchPanel implements Panel {
     e.preventDefault();
     e.stopPropagation();
     // closeSearchPanel 会在焦点位于面板内时回焦编辑器；焦点已在内容区时不打扰选区
+    rememberClosedQuery(this.view);
     closeSearchPanel(this.view);
   };
 
@@ -426,7 +445,9 @@ class SourceSearchPanel implements Panel {
       if (key === "f") {
         e.preventDefault();
         e.stopPropagation();
-        this.focusSearch();
+        // 查找面板内的 Ctrl/Cmd+F 与全局开关语义一致：再次按关闭并回焦编辑器
+        // （经 toggleSourceModeSearch 保存查询/替换词，再按 Ctrl+F 打开时恢复）
+        toggleSourceModeSearch(this.view);
         return;
       }
       if (key === "r") {
@@ -438,8 +459,9 @@ class SourceSearchPanel implements Panel {
     }
     // 输入法组合态（中文/日文等）：Enter/Esc 归 IME 确认/取消候选，不触发查找导航或
     // 关闭；Esc 也不得冒泡给全局处理器（避免组合态取消候选同时退出禅模式）。
+    // 遮挡式模态打开时例外：Esc 必须冒泡给模态自己关闭。
     if (e.isComposing || e.keyCode === 229) {
-      if (e.key === "Escape") e.stopPropagation();
+      if (e.key === "Escape" && !isOpenModalBlocking()) e.stopPropagation();
       return;
     }
     // 复用 CM 的 search-panel scope（F3/Mod-g 查找导航等），与默认面板一致；
@@ -460,6 +482,7 @@ class SourceSearchPanel implements Panel {
   };
 
   private close = (): void => {
+    rememberClosedQuery(this.view);
     closeSearchPanel(this.view);
     // closeSearchPanel 仅在焦点位于面板内时回焦编辑器；从外部触发也保证回焦
     this.view.focus();
@@ -471,21 +494,25 @@ class SourceSearchPanel implements Panel {
   }
 
   private findNext = (): void => {
+    if (isOpenModalBlocking()) return;
     if (!this.isQueryExecutable()) return;
     findNext(this.view);
   };
 
   private findPrev = (): void => {
+    if (isOpenModalBlocking()) return;
     if (!this.isQueryExecutable()) return;
     findPrevious(this.view);
   };
 
   private selectAllMatches = (): void => {
+    if (isOpenModalBlocking()) return;
     if (!this.isQueryExecutable()) return;
     selectMatches(this.view);
   };
 
   private replaceCurrent = (): void => {
+    if (isOpenModalBlocking()) return;
     if (!this.isQueryExecutable()) return;
     replaceNext(this.view);
   };
@@ -512,6 +539,7 @@ class SourceSearchPanel implements Panel {
   };
 
   private replaceAllMatches = (): void => {
+    if (isOpenModalBlocking()) return;
     const query = this.query;
     if (!query.search) {
       this.clearNotice();
@@ -692,18 +720,35 @@ export function createSourceSearchPanel(view: EditorView): SourceSearchPanel {
   return new SourceSearchPanel(view);
 }
 
+/** 面板关闭时保存的查询（Ctrl+F 开关 / Esc / 关闭按钮共用），重开时恢复，避免选区重播种丢失替换串 */
+const closedQuery = new WeakMap<EditorView, SearchQuery>();
+
+/**
+ * 关闭面板前记住查找/替换词：Ctrl/Cmd+F 开关、Esc 与关闭按钮是同一套语义——
+ * 重开（Ctrl+F / Ctrl+R / 关闭按钮后重开）都能恢复，不被非空选区重播种覆盖。
+ */
+function rememberClosedQuery(view: EditorView): void {
+  const query = getSearchQuery(view.state);
+  if (query.search || query.replace) closedQuery.set(view, query);
+  else closedQuery.delete(view);
+}
+
 /**
  * 打开源码模式查找面板；opts.replace 为真时展开替换行。
- * - Ctrl+F：首次打开由 CM openSearchPanel 按选区初始化查询并聚焦查找框；
- *   面板已打开时不再调用 CM openSearchPanel（避免按当前选区重播种并丢失 replace），
- *   只由本面板 focusSearch() 聚焦并全选查找框；
- * - Ctrl+R：展开替换行；若已有查找词直接聚焦替换框，否则聚焦查找框；
+ * - 首次打开借 CM openSearchPanel 按选区初始化查询并挂载面板；面板已打开时不再调用
+ *   它（避免按当前选区重播种并丢失 replace），只负责聚焦；
+ * - 若面板上一次关闭（Ctrl/Cmd+F 开关、Esc 或关闭按钮）留下了查询记录，这里先恢复
+ *   查找/替换词再聚焦：无论从 Ctrl+F、Ctrl+R 还是 F3 兜底重开，都不会被非空选区重播种覆盖；
+ * - 遮挡式模态打开时直接让位（CodeMirror keymap / 面板内 keydown 不经过 window 全局守卫）；
+ * - Ctrl+R 展开替换行；若已有查找词直接聚焦替换框，否则聚焦查找框；
  *   焦点已在替换框中（重复按 Ctrl+R / CM keymap 与全局快捷键双触发）时不重置选区。
  */
 export function openSourceModeSearch(
   view: EditorView,
   opts: { replace?: boolean } = {},
 ): void {
+  if (isOpenModalBlocking()) return;
+  const saved = closedQuery.get(view);
   const wasOpen = searchPanelOpen(view.state);
   // 面板已打开时一律不再调 CM 的 openSearchPanel：它在「焦点不在查找框」时会用
   // 当前选区重新播种查询（defaultQuery 不保留 replace，还会把选区文字覆盖查找词）。
@@ -713,6 +758,12 @@ export function openSourceModeSearch(
   }
   const panel = activePanels.get(view) ?? null;
   if (!panel) return;
+  if (saved) {
+    closedQuery.delete(view);
+    if (saved.search || saved.replace) {
+      view.dispatch({ effects: setSearchQuery.of(saved) });
+    }
+  }
   if (opts.replace) {
     panel.expandReplace();
     if (panel.isReplaceFocused()) return;
@@ -724,4 +775,19 @@ export function openSourceModeSearch(
     return;
   }
   panel.focusSearch();
+}
+
+/**
+ * 源码模式 Ctrl/Cmd+F 的开关入口：面板已打开则记住查询/替换词后关闭并回焦编辑器；
+ * 未打开则经 openSourceModeSearch 打开（有开关关闭留下的记录时恢复后聚焦查找框）。
+ */
+export function toggleSourceModeSearch(view: EditorView): void {
+  if (isOpenModalBlocking()) return;
+  if (searchPanelOpen(view.state)) {
+    rememberClosedQuery(view);
+    closeSearchPanel(view);
+    view.focus();
+    return;
+  }
+  openSourceModeSearch(view, { replace: false });
 }

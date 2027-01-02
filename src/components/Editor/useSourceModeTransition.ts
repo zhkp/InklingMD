@@ -25,6 +25,7 @@ import {
   prosePosToMarkdownOffset,
 } from "../../lib/source-mode-cursor";
 import { getSourceModeScroll } from "../../lib/source-mode-scroll";
+import { getScrollZoom } from "../../lib/editor-scroll";
 import { showMessage } from "../../lib/dialogs";
 
 export interface CursorScrollSnapshot {
@@ -38,30 +39,6 @@ export interface CursorScrollSnapshot {
   /** 退出时光标所在行是否在源码视口内（#136）：仅此时退出恢复才做
    *  光标可见性微调，避免「只滚动未动光标」往返场景被陈旧光标拽偏 */
   cursorVisible?: boolean;
-}
-
-/**
- * 读取滚动容器的有效 zoom（editorZoom != 100% 时 EditorBody 会对 .editor-scroll
- * 施加 CSS zoom）。优先取 computed zoom（标准返回数值 "1.25"，旧实现返回
- * 百分比 "125%"），不可用时用「视口高度 / 布局高度」几何推断，最终兜底 1。
- */
-function getScrollZoom(el: HTMLElement, rect: DOMRect): number {
-  try {
-    const raw = window.getComputedStyle(el).zoom;
-    if (typeof raw === "string" && raw.trim()) {
-      const parsed = parseFloat(raw);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        return raw.trim().endsWith("%") ? parsed / 100 : parsed;
-      }
-    }
-  } catch {
-    // 走几何兜底
-  }
-  if (el.clientHeight > 0 && rect.height > 0) {
-    const inferred = rect.height / el.clientHeight;
-    if (Number.isFinite(inferred) && inferred > 0) return inferred;
-  }
-  return 1;
 }
 
 /**
@@ -530,9 +507,7 @@ export function useSourceModeTransition({
                     // pos 无效时忽略
                   }
                 }
-                const scrollEl =
-                  (view as EditorView & { scrollDOM?: HTMLElement }).scrollDOM ??
-                  view.dom.closest(".editor-scroll");
+                const scrollEl = view.dom.closest(".editor-scroll");
                 // 把退出恢复后的光标与滚动位置写回 tab 记忆（单一事实源，#136）：
                 // 之后 tab 切走再切回，恢复的是模式切换结束时的位置，
                 // 而非进入源码模式前被容器塌缩钳 0 污染的旧值
