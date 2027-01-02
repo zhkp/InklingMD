@@ -1665,6 +1665,76 @@ describe("#499 toggleBlockquote / canLiftOutOfBlockquote 规划一致性（边�
     view.destroy();
   });
 
+  it("段落 → 引用内跨边界选区：toggleBlockquote 不嵌套引用、不改文档", () => {
+    const schema = makeSchema();
+    const outside = schema.nodes.paragraph.create(null, [schema.text("out")]);
+    const quote = schema.nodes.blockquote.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("in")]),
+    ]);
+    const doc = schema.nodes.doc.create(null, [outside, quote]);
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "out") from = pos + 1;
+      if (node.isText && node.text === "in") to = pos + 1;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }),
+    });
+    toggleBlockquote(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    expect(view.state.doc.childCount).toBe(2);
+    expect(view.state.doc.child(1).type.name).toBe("blockquote");
+    view.destroy();
+  });
+
+  it("引用外两端跨过中间引用块：toggleBlockquote 不嵌套已有引用、不改文档", () => {
+    const schema = makeSchema();
+    const before = schema.nodes.paragraph.create(null, [schema.text("before")]);
+    const quote = schema.nodes.blockquote.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("quoted")]),
+    ]);
+    const after = schema.nodes.paragraph.create(null, [schema.text("after")]);
+    const doc = schema.nodes.doc.create(null, [before, quote, after]);
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "before") from = pos + 1;
+      if (node.isText && node.text === "after") to = pos + 2;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }),
+    });
+    toggleBlockquote(view);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    view.destroy();
+  });
+
+  it("纯段落多块选区仍正常包裹为单个引用（不因跨边界防护过度限制）", () => {
+    const schema = makeSchema();
+    const p1 = schema.nodes.paragraph.create(null, [schema.text("one")]);
+    const p2 = schema.nodes.paragraph.create(null, [schema.text("two")]);
+    const doc = schema.nodes.doc.create(null, [p1, p2]);
+    let from = -1;
+    let to = -1;
+    doc.descendants((node, pos) => {
+      if (node.isText && node.text === "one") from = pos + 1;
+      if (node.isText && node.text === "two") to = pos + 2;
+      return true;
+    });
+    const view = new EditorView(document.createElement("div"), {
+      state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }),
+    });
+    toggleBlockquote(view);
+    expect(view.state.doc.childCount).toBe(1);
+    expect(view.state.doc.firstChild?.type.name).toBe("blockquote");
+    expect(view.state.doc.firstChild?.childCount).toBe(2);
+    expect(view.state.doc.firstChild?.textContent).toBe("onetwo");
+    view.destroy();
+  });
+
   it("引用内 isolating 容器（提示框）阻断：不可规划、toggle 不改文档不拆列表", () => {
     const iso = new Schema({
       nodes: {

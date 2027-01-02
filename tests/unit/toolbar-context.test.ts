@@ -405,7 +405,7 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     expect(ctx.canWrapQuote).toBe(true);
   });
 
-  it("跨引用边界选区：无法取消引用，引用按钮禁用而非空操作", () => {
+  it("跨引用边界选区（引用内 → 引用外）：两端不都在引用内，引用按钮禁用而非空操作", () => {
     const doc = schema.nodes.doc.create(null, [
       schema.nodes.blockquote.create(null, [
         schema.nodes.paragraph.create(null, [schema.text("in")]),
@@ -415,7 +415,36 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     const from = textPos(doc, "in", 1);
     const to = textPos(doc, "out", 2);
     const ctx = computeToolbarContext(stateWith(doc, { from, to }));
-    expect(ctx.inBlockquote).toBe(true);
+    expect(ctx.inBlockquote).toBe(false);
+    expect(ctx.canWrapQuote).toBe(false);
+  });
+
+  it("跨引用边界选区（引用外段落 → 引用内）：不得走包裹路径产生嵌套引用", () => {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("out")]),
+      schema.nodes.blockquote.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("in")]),
+      ]),
+    ]);
+    const from = textPos(doc, "out", 1);
+    const to = textPos(doc, "in", 1);
+    const ctx = computeToolbarContext(stateWith(doc, { from, to }));
+    expect(ctx.inBlockquote).toBe(false);
+    expect(ctx.canWrapQuote).toBe(false);
+  });
+
+  it("引用外两端跨过中间引用块的选区：包裹会嵌套已有引用，引用按钮禁用", () => {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("before")]),
+      schema.nodes.blockquote.create(null, [
+        schema.nodes.paragraph.create(null, [schema.text("quoted")]),
+      ]),
+      schema.nodes.paragraph.create(null, [schema.text("after")]),
+    ]);
+    const from = textPos(doc, "before", 1);
+    const to = textPos(doc, "after", 2);
+    const ctx = computeToolbarContext(stateWith(doc, { from, to }));
+    expect(ctx.inBlockquote).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
   });
 
@@ -433,7 +462,7 @@ describe("#499 computeToolbarContext：块类型、列表与任务", () => {
     const from = textPos(doc, "one", 1);
     const to = textPos(doc, "two", 2);
     const ctx = computeToolbarContext(stateWith(doc, { from, to }));
-    expect(ctx.inBlockquote).toBe(true);
+    expect(ctx.inBlockquote).toBe(false);
     expect(ctx.canWrapQuote).toBe(false);
   });
 

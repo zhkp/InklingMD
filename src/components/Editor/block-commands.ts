@@ -7,7 +7,7 @@
 
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { NodeRange } from "@milkdown/kit/prose/model";
-import type { Node, NodeType } from "@milkdown/kit/prose/model";
+import type { Node, NodeType, ResolvedPos } from "@milkdown/kit/prose/model";
 import { TextSelection, NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 import { lift } from "@milkdown/kit/prose/commands";
@@ -326,13 +326,43 @@ export function wrapBlockquote(view: EditorView): void {
   if (t) wrapBlock(view, t);
 }
 
-/** 选区是否仍在引用块内（state 版本） */
-function stateInBlockquote(state: EditorState): boolean {
-  const { $from } = state.selection;
-  for (let d = $from.depth; d > 0; d--) {
-    if ($from.node(d).type.name === "blockquote") return true;
+/** 位置是否位于引用块内 */
+function posInBlockquote($pos: ResolvedPos): boolean {
+  for (let d = $pos.depth; d > 0; d--) {
+    if ($pos.node(d).type.name === "blockquote") return true;
   }
   return false;
+}
+
+/** 选区起点是否仍在引用块内（state 版本，供逐层 lift 规划使用） */
+function stateInBlockquote(state: EditorState): boolean {
+  return posInBlockquote(state.selection.$from);
+}
+
+export type QuoteSelectionState = "inside" | "outside" | "crossing";
+
+/**
+ * 选区相对引用块的位置（#523 复审）：
+ * - "inside"：两端都在引用内（可尝试取消引用）；
+ * - "outside"：两端都在引用外且区间内不含引用块（可包裹为引用）；
+ * - "crossing"：一端在引用内另一端在外，或区间内已含引用块。
+ *   "crossing" 时包裹会产生嵌套引用、取消引用也无法整体成立，引用按钮必须禁用/命令 no-op。
+ */
+export function selectionQuoteState(state: EditorState): QuoteSelectionState {
+  const { selection, doc } = state;
+  const fromIn = posInBlockquote(selection.$from);
+  const toIn = posInBlockquote(selection.$to);
+  if (fromIn !== toIn) return "crossing";
+  if (fromIn) return "inside";
+  let hasQuote = false;
+  doc.nodesBetween(selection.from, selection.to, (node) => {
+    if (node.type.name === "blockquote") {
+      hasQuote = true;
+      return false;
+    }
+    return true;
+  });
+  return hasQuote ? "crossing" : "outside";
 }
 
 /** 选区是否仍在引用块内（view 版本） */
@@ -420,11 +450,18 @@ export function canLiftOutOfBlockquote(state: EditorState): boolean {
  * 降级为把引用下直接列表整体提出。规划失败时不做任何修改（避免半截破坏结构）。
  */
 export function toggleBlockquote(view: EditorView): void {
+  const state = view.state;
+  // 跨引用边界选区（含「段落 → 引用内」与「区间内含引用块」）：包裹会嵌套已有引用，
+  // 取消引用也无法整体成立，直接 no-op（与 canWrapQuote 的禁用判定同口径）
+  if (selectionQuoteState(state) === "crossing") {
+    view.focus();
+    return;
+  }
   if (!selectionInBlockquote(view)) {
     wrapBlockquote(view);
     return;
   }
-  const plan = planLiftOutOfBlockquote(view.state);
+  const plan = planLiftOutOfBlockquote(state);
   if (plan) {
     for (const tr of plan) {
       view.dispatch(tr.scrollIntoView());

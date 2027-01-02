@@ -9,7 +9,11 @@ import { Plugin, PluginKey, NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorState } from "@milkdown/kit/prose/state";
 import type { MarkType } from "@milkdown/kit/prose/model";
 import { CellSelection } from "@milkdown/kit/prose/tables";
-import { blockLabelForNode, canLiftOutOfBlockquote } from "./block-commands";
+import {
+  blockLabelForNode,
+  canLiftOutOfBlockquote,
+  selectionQuoteState,
+} from "./block-commands";
 
 export interface ToolbarContext {
   /** 光标/选区是否在表格内 */
@@ -154,14 +158,12 @@ export function computeToolbarContext(state: EditorState): ToolbarContext {
   const $from = selection.$from;
 
   let inTable = false;
-  let inBlockquote = false;
   let listDepth = -1;
   let listItemDepth = -1;
   let inTableCell = false;
   for (let d = $from.depth; d > 0; d--) {
     const name = $from.node(d).type.name;
     if (name === "table") inTable = true;
-    else if (name === "blockquote") inBlockquote = true;
     else if (name === "table_cell" || name === "table_header") inTableCell = true;
     else if (name === "list_item") {
       if (listItemDepth < 0) listItemDepth = d;
@@ -189,6 +191,10 @@ export function computeToolbarContext(state: EditorState): ToolbarContext {
   const isNodeSelection = selection instanceof NodeSelection;
   const isCellSelection = selection instanceof CellSelection;
   const parentName = $from.parent.type.name;
+  // 引用位置按选区两端 + 区间内是否含引用块判定（#523 复审）：
+  // 只有两端都在引用内才算 inBlockquote；跨引用边界（含「段落 → 引用内」）一律视为 crossing
+  const quoteState = selectionQuoteState(state);
+  const inBlockquote = quoteState === "inside";
   // 列表项首段：list_item 要求首个子节点是 paragraph，直接包列表/引用都会触发 invalid content
   const firstBlockInListItem = listItemDepth > 0 && $from.index(listItemDepth) === 0;
   const canWrapList =
@@ -201,6 +207,7 @@ export function computeToolbarContext(state: EditorState): ToolbarContext {
     !isNodeSelection &&
     !isCellSelection &&
     !inTableCell &&
+    quoteState !== "crossing" &&
     (inBlockquote
       ? canLiftOutOfBlockquote(state)
       : !firstBlockInListItem && !inCodeBlock);
