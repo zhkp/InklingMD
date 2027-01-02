@@ -4,6 +4,7 @@ import type { Editor } from "@milkdown/kit/core";
 import { MarkdownEditor } from "./Editor";
 import { EditorErrorBoundary } from "./EditorErrorBoundary";
 import { useWorkspace } from "../../store/workspace";
+import type { ToolbarContext } from "./toolbar-context";
 import { IconArrowLeftRight, IconX, IconCode } from "../icons";
 
 interface SplitPaneProps {
@@ -15,6 +16,10 @@ interface SplitPaneProps {
   onToggleSourceMode: () => void;
   /** 分屏编辑器就绪回调（独立于主编辑器实例） */
   onReady: (getEditor: (() => Editor | undefined) | null) => void;
+  /** 分屏编辑器工具栏上下文变化（#499：分屏同源可用） */
+  onToolbarContextChange?: (context: ToolbarContext) => void;
+  /** 用户在分屏面板内交互时通知外层把工具栏指向分屏 */
+  onActivate?: () => void;
 }
 
 export function SplitPane({
@@ -25,12 +30,18 @@ export function SplitPane({
   editorZoom,
   onToggleSourceMode,
   onReady,
+  onToolbarContextChange,
+  onActivate,
 }: SplitPaneProps) {
   const splitClose = useWorkspace((s) => s.splitClose);
   const splitSwap = useWorkspace((s) => s.splitSwap);
 
   return (
-    <div className="split-pane">
+    <div
+      className="split-pane"
+      onFocusCapture={onActivate}
+      onMouseDownCapture={onActivate}
+    >
       <div className="split-pane-header">
         <span className="topbar-file" title={file}>
           {file.split(/[\\/]/).pop()}
@@ -65,6 +76,7 @@ export function SplitPane({
               useWorkspace.getState().setSplitContentFor(file, md)
             }
             onReady={onReady}
+            onToolbarContextChange={onToolbarContextChange}
             sourceMode={sourceMode}
           />
         </EditorErrorBoundary>

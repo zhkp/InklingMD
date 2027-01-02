@@ -146,6 +146,26 @@ export const ICON_GLYPHS = {
     { tag: "path", attrs: { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" } },
   ],
   check: [{ tag: "path", attrs: { d: "M20 6 9 17l-5-5" } }],
+  // #499：行内格式 / 插入菜单 / 任务列表（线性几何，供 React 与命令式 DOM 共用）
+  bold: [
+    { tag: "path", attrs: { d: "M6 4h8a4 4 0 0 1 0 8H6z" } },
+    { tag: "path", attrs: { d: "M6 12h9a4 4 0 0 1 0 8H6z" } },
+  ],
+  italic: [
+    { tag: "path", attrs: { d: "M19 4h-9" } },
+    { tag: "path", attrs: { d: "M14 20H5" } },
+    { tag: "path", attrs: { d: "M15 4 9 20" } },
+  ],
+  strikethrough: [
+    { tag: "path", attrs: { d: "M16 4H9a3 3 0 0 0-2.83 4" } },
+    { tag: "path", attrs: { d: "M14 12a4 4 0 0 1 0 8H6" } },
+    { tag: "path", attrs: { d: "M4 12h16" } },
+  ],
+  // #499 任务列表（复选方框）
+  squareCheck: [
+    { tag: "rect", attrs: { width: 18, height: 18, x: 3, y: 3, rx: 3 } },
+    { tag: "path", attrs: { d: "m8.5 12 2.5 2.5 4.5-5" } },
+  ],
   // #498：新建入口（与 IconFolder / IconFileText 同几何风格：文件/文件夹轮廓 + 加号）
   plus: [
     { tag: "path", attrs: { d: "M5 12h14" } },

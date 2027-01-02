@@ -1,5 +1,6 @@
 /* #223/#224：本样式表统一入 @layer base（非缩进包裹，原因见 src/App.css 头注）。
-   存量色值已收敛为语义 token，S9 断言禁止新增散落硬编码色。 */
+   存量色值已收敛为语义 token，S9 断言禁止新增散落硬编码色。
+   #499：单行固定高度工具栏（不换行）+ 浮层菜单 + 容器查询窄屏收成图标。 */
 @layer base {
 .table-toolbar {
   position: sticky;
@@ -8,12 +9,17 @@
   display: flex;
   align-items: center;
   gap: 0.12rem;
-  flex-wrap: wrap;
-  padding: 0.2rem 0.85rem 0.22rem;
+  /* #499：锁定单行高度，任何宽度/上下文（含光标进表格）都不换行、不推动正文 */
+  flex-wrap: nowrap;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 0.85rem;
   background: var(--editor-bg);
   /* 顶部 chrome 的唯一一条内容分隔线（标题栏不再重复画线） */
   border-bottom: 1px solid var(--border-subtle);
   font-size: 0.77rem;
+  /* 容器查询：窄宽度下把块级文字按钮收成图标（见文末 @container），高度保持不变 */
+  container-type: inline-size;
 }
 
 .tt-group {
@@ -21,6 +27,12 @@
   align-items: center;
   gap: 0.08rem;
   position: relative;
+  flex: 0 0 auto;
+}
+
+/* 插入组靠右对齐：左侧是格式，右侧是插入/表格上下文，视觉分组更清晰 */
+.tt-insert-group {
+  margin-left: auto;
 }
 
 .tt-btn {
@@ -28,8 +40,9 @@
   align-items: center;
   justify-content: center;
   gap: 0.3rem;
-  height: 26px;
-  padding: 0.2rem 0.5rem;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 0.42rem;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -46,10 +59,24 @@
     color 0.12s var(--ease);
 }
 
-/* 纯图标按钮（H1–H3 / 分割线 / 对齐）：等宽方圆形，与文字按钮同高 */
+/* 纯图标按钮（行内格式 / H1–H3 / 任务 / 插入组）：28px 目标尺寸（#499 要求 28–32px） */
 .tt-btn.tt-icon-only {
-  width: 26px;
+  width: 28px;
   padding: 0;
+}
+
+/* 带下拉箭头的触发按钮（表格 / 插入）：固定内边距，箭头负外边距收紧间距 */
+.tt-btn.tt-has-caret {
+  padding: 0 0.36rem;
+}
+.tt-btn.tt-icon-only.tt-has-caret {
+  width: auto;
+  padding: 0 0.3rem;
+}
+.tt-caret {
+  flex: 0 0 auto;
+  margin-left: -0.16rem;
+  opacity: 0.75;
 }
 
 .tt-btn svg {
@@ -69,9 +96,23 @@
   background: var(--row-active-bg);
 }
 
-.tt-btn.tt-danger:hover {
-  background: var(--shell-danger-subtle-hover);
-  color: var(--danger);
+/* 激活态（当前选区/光标所在格式）：accent-subtle 底 + accent-hover 前景（浅/深 ≥7:1） */
+.tt-btn.tt-active,
+.tt-btn.tt-active:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+}
+
+/* 不可用态（如代码块内不可加粗）：低对比但可辨，且不响应 hover 强调色 */
+.tt-btn[aria-disabled="true"] {
+  color: var(--text-faint);
+  opacity: 0.55;
+  cursor: default;
+}
+.tt-btn[aria-disabled="true"]:hover,
+.tt-btn[aria-disabled="true"]:active {
+  background: transparent;
+  color: var(--text-faint);
 }
 
 .tt-sep {
@@ -80,20 +121,25 @@
   background: var(--border);
   margin: 0 0.28rem;
   opacity: 0.65;
+  flex: 0 0 auto;
 }
 
-/* 网格选择器 */
-.table-picker {
+/* 浮层容器（表格网格选择器 / 表格操作菜单 / 插入菜单共用）：锚定在插入组右缘下方 */
+.tt-popover {
   position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
+  top: calc(100% + 6px);
+  right: 0;
   z-index: 20;
-  padding: 0.7rem;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   animation: menu-in 0.16s var(--ease);
+}
+
+/* 网格选择器 */
+.table-picker {
+  padding: 0.7rem;
 }
 
 .picker-grid {
@@ -127,6 +173,129 @@
   color: var(--text-muted);
 }
 
-/* 深色主题适配 */
-/* #225 归并：原 dark 侧的按钮悬浮配色覆盖已删除（token 自身随主题翻转） */
+/* 下拉菜单（插入 / 表格操作）：与顶栏 export-dropdown 同一套浮层语言 */
+.tt-menu {
+  min-width: 220px;
+  max-height: min(72vh, 560px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+
+.tt-menu-label {
+  padding: 8px 10px 3px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--text-faint);
+  letter-spacing: 0.06em;
+}
+
+.tt-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.81rem;
+  line-height: 1.45;
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  border-radius: calc(var(--radius-md) - 1px);
+  transition:
+    background-color 0.12s var(--ease),
+    color 0.12s var(--ease);
+}
+.tt-menu-item svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+.tt-menu-item:hover,
+.tt-menu-item:focus-visible {
+  background: var(--accent-subtle);
+  color: var(--accent-hover);
+}
+.tt-menu-item:hover svg,
+.tt-menu-item:focus-visible svg {
+  color: var(--accent-hover);
+}
+.tt-menu-item:disabled {
+  color: var(--text-faint);
+  opacity: 0.6;
+  cursor: default;
+}
+.tt-menu-item:disabled:hover {
+  background: transparent;
+  color: var(--text-faint);
+}
+.tt-menu-item:disabled:hover svg {
+  color: var(--text-muted);
+}
+
+/* 危险项（删除行/列/表格/当前块）：危险色 + 危险浅底 hover */
+.tt-menu-item.tt-danger {
+  color: var(--danger);
+}
+.tt-menu-item.tt-danger svg {
+  color: var(--danger);
+}
+.tt-menu-item.tt-danger:hover,
+.tt-menu-item.tt-danger:focus-visible {
+  background: var(--shell-danger-subtle-hover);
+  color: var(--danger);
+}
+.tt-menu-item.tt-danger:hover svg,
+.tt-menu-item.tt-danger:focus-visible svg {
+  color: var(--danger);
+}
+
+.tt-menu-item-hint {
+  margin-left: auto;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+.tt-menu-item.tt-danger .tt-menu-item-hint {
+  color: var(--danger);
+}
+
+.tt-menu-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 6px 4px;
+}
+
+.tt-menu-hint {
+  padding: 6px 10px 4px;
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* 窄宽度（工具栏内容区 ≤ 670px）：块级文字按钮收成同尺寸图标，保持单行高度不变 */
+@container (max-width: 670px) {
+  .tt-btn-label {
+    display: none;
+  }
+  .tt-btn:not(.tt-icon-only):not(.tt-has-caret) {
+    width: 28px;
+    padding: 0;
+  }
+  .tt-btn.tt-has-caret {
+    padding: 0 0.22rem;
+  }
+  .tt-sep {
+    margin: 0 0.16rem;
+  }
+}
+
+/* 极窄窗口（最小 720px 窗口 + 侧栏展开）：再收紧工具栏左右内边距，避免任何裁切 */
+@media (max-width: 760px) {
+  .table-toolbar {
+    padding: 0 0.55rem;
+  }
+}
 }

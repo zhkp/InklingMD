@@ -14,6 +14,7 @@ import {
 } from "@milkdown/kit/prose/state";
 import type { Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { closeHistory } from "@milkdown/kit/prose/history";
 import type { IconGlyphName } from "../icon-data";
 import { createSvgIcon } from "../icon-dom";
 import { convertToCodeBlock, exitListIfNeeded } from "./block-commands";
@@ -274,6 +275,49 @@ export function buildCommands(view: EditorView): SlashCommand[] {
         // ordered_list 的 content 是 list_item+，同上需包两层
         if (range) tr.wrap(range, [{ type: schema.nodes.ordered_list }, { type: schema.nodes.list_item }]);
         v.dispatch(tr.scrollIntoView());
+        v.focus();
+      },
+    });
+  }
+
+  // 任务列表（#499）：空块插入未勾选任务项；普通列表项内只转当前项，不退出列表、不丢文字
+  if (schema.nodes.bullet_list && schema.nodes.list_item) {
+    cmds.push({
+      label: "任务列表",
+      keywords: "task todo checklist checkbox 任务列表 待办 清单 复选",
+      icon: "squareCheck",
+      run: (v, anchor) => {
+        const selection = v.state.selection;
+        const $head = selection.$head;
+        let listItemDepth = -1;
+        for (let d = $head.depth; d > 0; d--) {
+          if ($head.node(d).type.name === "list_item") {
+            listItemDepth = d;
+            break;
+          }
+        }
+        if (listItemDepth > 0) {
+          // 列表项内：删除 /query 后仅把当前列表项标为任务项（不退出列表）
+          const tr = deleteSlashQuery(v.state.tr, anchor, selection.from);
+          const itemPos = $head.before(listItemDepth);
+          const item = v.state.doc.nodeAt(itemPos);
+          if (item && item.type.name === "list_item") {
+            tr.setNodeMarkup(itemPos, undefined, { ...item.attrs, checked: false });
+          }
+          // 独立成一次撤销步：Ctrl+Z 只回退本次转换并保留刚输入的 /query 文本
+          v.dispatch(closeHistory(tr));
+          v.focus();
+          return;
+        }
+        const { tr } = prepareBlockSlash(v, anchor);
+        const range = tr.selection.$from.blockRange(tr.selection.$to);
+        if (range) {
+          tr.wrap(range, [
+            { type: schema.nodes.bullet_list },
+            { type: schema.nodes.list_item, attrs: { checked: false } },
+          ]);
+        }
+        v.dispatch(closeHistory(tr).scrollIntoView());
         v.focus();
       },
     });

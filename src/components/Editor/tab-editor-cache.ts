@@ -168,7 +168,13 @@ function applySafeSelection(
   const anchor = Math.max(0, Math.min(selection.anchor, max));
   const head = Math.max(0, Math.min(selection.head, max));
   try {
-    tr.setSelection(TextSelection.create(tr.doc, anchor, head));
+    const sel = TextSelection.create(tr.doc, anchor, head);
+    // TextSelection.create 对非文本块位置只告警不抛错（如新草稿 pos 0 落在 doc 顶层），
+    // 会让选区停在 depth 0，工具栏/行内格式命令全部失效；显式校验后走 near 归位
+    if (!sel.$from.parent.inlineContent || !sel.$to.parent.inlineContent) {
+      throw new RangeError("TextSelection endpoint not in inline content");
+    }
+    tr.setSelection(sel);
   } catch {
     try {
       tr.setSelection(TextSelection.near(tr.doc.resolve(head)));

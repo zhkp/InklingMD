@@ -250,6 +250,8 @@ function App() {
 
   // 稳定引用：避免 OutlinePanel 列表项 memo 因 getEditor 身份变化失效
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
+  // 分屏编辑器实例 getter（#499：格式工具栏跟随活动面板，分屏同源可用）
+  const getSplitEditor = useCallback(() => splitEditorRef.current?.(), []);
 
   // 关闭当前文件查找面板并把焦点还给编辑器（Ctrl/Cmd+F 开关、禅模式 window Esc、
   // 面板内 Esc/关闭按钮共用）：状态与选项复位，下一帧确认面板未重开且无遮挡式模态后回焦。
@@ -403,6 +405,7 @@ function App() {
             searchOpen={searchOpen}
             searchShowReplace={searchShowReplace}
             getEditor={getEditor}
+            getSplitEditor={getSplitEditor}
             setSearchOpen={setSearchOpen}
             setSearchShowReplace={setSearchShowReplace}
             onCloseSearch={closeFindPanelAndFocusEditor}
@@ -459,6 +462,7 @@ function App() {
               searchOpen={searchOpen}
               searchShowReplace={searchShowReplace}
               getEditor={getEditor}
+              getSplitEditor={getSplitEditor}
               setSearchOpen={setSearchOpen}
               setSearchShowReplace={setSearchShowReplace}
               onCloseSearch={closeFindPanelAndFocusEditor}

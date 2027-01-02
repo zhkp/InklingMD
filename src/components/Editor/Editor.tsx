@@ -21,7 +21,7 @@ import { nord } from "@milkdown/theme-nord";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import "@milkdown/kit/prose/tables/style/tables.css";
 // TableToolbar 已提升到 App.tsx 的 topbar 下方作为固定非滚动行，
-// 此处不再内部渲染；inTable 状态通过 onInTableChange 回调外露。
+// 此处不再内部渲染；格式激活态/块类型/表格上下文通过 onToolbarContextChange 回调外露（#499）。
 import { codeBlockView } from "./code-block-view";
 import { taskListItemKeymapPlugin, taskListItemView } from "./task-list-item-view";
 import { imageView, refreshImageDocumentPaths } from "./image-node-view";
@@ -47,7 +47,7 @@ import { editorModesPlugin } from "./editor-modes";
 import { blockDragPlugin } from "./block-drag";
 import { searchPlugin } from "./search";
 import { cursorSaverPlugin, flushCursorSaverForTabSwitch } from "./cursor-saver";
-import { tableTrackerPlugin } from "./table-tracker";
+import { toolbarContextPlugin, type ToolbarContext } from "./toolbar-context";
 import { selectAllPlugin } from "./select-all";
 import { useSourceModeTransition } from "./useSourceModeTransition";
 import { useCursorStateRestore } from "./useCursorStateRestore";
@@ -117,8 +117,8 @@ interface EditorProps {
   onReady?: (getEditor: (() => Editor | undefined) | null) => void;
   /** 主编辑器渲染标题或当前标题变化时发布大纲快照 */
   onOutlineChange?: (snapshot: EditorOutlineSnapshot) => void;
-  /** 光标进入/离开表格时回调，供外部工具栏切换上下文按钮组 */
-  onInTableChange?: (inTable: boolean) => void;
+  /** 工具栏上下文（格式激活态 / 块类型 / 表格上下文）变化回调，供外部工具栏渲染 */
+  onToolbarContextChange?: (context: ToolbarContext) => void;
   /** 是否处于源代码模式 */
   sourceMode?: boolean;
 }
@@ -138,7 +138,7 @@ function EditorInner({
   onChange,
   onReady,
   onOutlineChange,
-  onInTableChange,
+  onToolbarContextChange,
   sourceMode = false,
 }: EditorProps) {
   // 动态路径/状态 ref：Milkdown 实例跨 tab 复用（#426），插件与 NodeView 通过 getter 读取当前活跃文件
@@ -195,9 +195,8 @@ function EditorInner({
     sourceMode: boolean;
   } | null>(null);
 
-  // 光标是否位于表格内，用于控制表格工具栏的上下文按钮组
-  const [inTable, setInTable] = useState(false);
-  const inTableRef = useRef(false);
+  // 工具栏上下文（#499）：插件在选区/文档/格式变化时同步回调外部（由 plugin 内部去重），
+  // 不走被动 effect 中转，切 tab / 切分屏文件当帧即可让工具栏拿到新上下文
 
   // 链接跟随失败提示（#298）：非阻塞，4s 自动消失（范式同 SearchPanel 的 role="status"）。
   // 插件在非 React 的点击回调里触发，因此用 ref 持有最新回调，避免保存/重建编辑器。
@@ -222,12 +221,9 @@ function EditorInner({
     },
     [],
   );
-  // inTable 变化时通知外部（工具栏已提升到 App.tsx）
-  const onInTableChangeRef = useRef(onInTableChange);
-  onInTableChangeRef.current = onInTableChange;
-  useEffect(() => {
-    onInTableChangeRef.current?.(inTable);
-  }, [inTable]);
+  // 上下文变化时同步通知外部工具栏（主编辑器与分屏各自上报，由 EditorBody 按活动面板选用）
+  const onToolbarContextChangeRef = useRef(onToolbarContextChange);
+  onToolbarContextChangeRef.current = onToolbarContextChange;
 
   // 水合完成后重采一次视口锚点：首个 rAF 采样时可能只挂上了首个分片，
   // 用部分高度做源码模式映射会失真（#426 评审 N8）。
@@ -274,8 +270,8 @@ function EditorInner({
             ctx.set(headingIdGenerator.key, (node) => slugify(node.textContent));
             ctx.update(prosePluginsCtx, (ps) => [
               ...ps,
-              // 注入选区跟踪插件：光标进入/离开表格时更新 inTable 状态
-              tableTrackerPlugin(inTableRef, (next) => setInTable(next)),
+              // 注入工具栏上下文插件：选区/格式/块类型/表格上下文变化时同步通知工具栏
+              toolbarContextPlugin((next) => onToolbarContextChangeRef.current?.(next)),
               // Markdown 源码发布：全文序列化防抖 150ms，避免每次按键
               // 都 O(n) 序列化整篇文档（万行文档输入掉帧的主因之一）
               markdownPublisherPlugin({
@@ -545,9 +541,6 @@ function EditorInner({
 
         // 旧 tab 收尾完成，切换 onChangeRef 到新 tab
         onChangeRef.current = onChange;
-        inTableRef.current = false;
-        setInTable(false);
-        onInTableChangeRef.current?.(false);
 
         // 文档切换：ProseMirror 对「同位置 + 同 src/属性」的图片节点会复用
         // NodeView 且不调用 update()，这里显式把它们的基准路径刷成新文档，
@@ -862,14 +855,6 @@ function EditorInner({
   const getEditorRef = useRef(getEditor);
   getEditorRef.current = getEditor;
 
-  useEffect(() => {
-    if (sourceMode) {
-      inTableRef.current = false;
-      setInTable(false);
-      onInTableChangeRef.current?.(false);
-    }
-  }, [sourceMode]);
-
   // 进入/退出源代码模式：采集光标、互斥专注/打字机、退出时灌回 PM
   const { enterSnapshot, exitSnapshotRef } = useSourceModeTransition({
     sourceMode,
@@ -1058,7 +1043,7 @@ export function MarkdownEditor({
   onChange,
   onReady,
   onOutlineChange,
-  onInTableChange,
+  onToolbarContextChange,
   sourceMode,
 }: EditorProps) {
   return (
@@ -1070,7 +1055,7 @@ export function MarkdownEditor({
         onChange={onChange}
         onReady={onReady}
         onOutlineChange={onOutlineChange}
-        onInTableChange={onInTableChange}
+        onToolbarContextChange={onToolbarContextChange}
         sourceMode={sourceMode}
       />
     </MilkdownProvider>
