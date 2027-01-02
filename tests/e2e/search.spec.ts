@@ -126,12 +126,37 @@ test.describe("查找替换", () => {
     await page.locator(".ProseMirror").click();
     await page.keyboard.press("F11");
     await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+
+    // 1) 焦点在查找框内按 Esc：关面板、把焦点还给编辑器、不退出禅模式
     await page.keyboard.press(`${MOD}+f`);
     await expect(page.locator(".search-panel")).toBeVisible();
+    await expect(page.locator(".search-input").first()).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(page.locator(".search-panel")).toHaveCount(0);
     await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
-    // 再按 Esc 才退出禅模式
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+
+    // 2) 再次打开后把焦点移到编辑器内容区（面板仍在）：Esc 仍先关面板、不退禅
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await page.locator(".ProseMirror").click();
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+
+    // 3) 再次打开后把焦点移到 body（面板外）：Esc 同样只关面板并把焦点还给编辑器
+    await page.keyboard.press(`${MOD}+f`);
+    await expect(page.locator(".search-panel")).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".search-panel")).toHaveCount(0);
+    await expect(page.locator(".app-shell.zen-mode")).toBeVisible();
+    await expect(page.locator(".ProseMirror")).toBeFocused();
+
+    // 4) 面板已关闭后再按 Esc 才退出禅模式
     await page.keyboard.press("Escape");
     await expect(page.locator(".app-shell.zen-mode")).toHaveCount(0);
   });

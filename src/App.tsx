@@ -32,6 +32,7 @@ import { useCtrlWheelZoom } from "./lib/useCtrlWheelZoom";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
 import { resolveModalAction, type ModalId } from "./lib/modals";
 import { setOpenModalProbe, isOpenModalBlocking } from "./lib/modal-guard";
+import { cancelEditorFocusFrame, scheduleEditorFocus } from "./lib/find-panel-focus";
 import { useStartupFile } from "./lib/useStartupFile";
 import { useExitHandler } from "./lib/useExitHandler";
 import { useStartupRecovery } from "./lib/useStartupRecovery";
@@ -112,7 +113,7 @@ function App() {
   // 供关闭后的回焦 rAF 回调读取最新面板开关状态（同帧内重开则不抢焦点）
   const searchOpenRef = useRef(false);
   searchOpenRef.current = searchOpen;
-  // 关闭查找面板后延迟回焦编辑器用的 rAF（仅 Ctrl/Cmd+F 开关关闭路径调度；Esc/关闭按钮不走此回焦）：
+  // 关闭查找面板后的回焦 rAF（Ctrl/Cmd+F 开关、禅模式/面板内 Esc 与关闭按钮共用）：
   // 重开面板/卸载时取消；回调执行时若面板已重开或出现遮挡式模态则放弃回焦
   const focusEditorFrameRef = useRef<number | null>(null);
 
@@ -142,10 +143,7 @@ function App() {
   // 卸载时取消待执行的编辑器回焦帧
   useEffect(() => {
     return () => {
-      if (focusEditorFrameRef.current !== null) {
-        cancelAnimationFrame(focusEditorFrameRef.current);
-        focusEditorFrameRef.current = null;
-      }
+      cancelEditorFocusFrame(focusEditorFrameRef);
     };
   }, []);
 
@@ -249,6 +247,24 @@ function App() {
   // 稳定引用：避免 OutlinePanel 列表项 memo 因 getEditor 身份变化失效
   const getEditor = useCallback(() => getEditorRef.current?.(), []);
 
+  // 关闭当前文件查找面板并把焦点还给编辑器（Ctrl/Cmd+F 开关、禅模式 window Esc、
+  // 面板内 Esc/关闭按钮共用）：状态与选项复位，下一帧确认面板未重开且无遮挡式模态后回焦。
+  const closeFindPanelAndFocusEditor = useCallback(() => {
+    setSearchOpen(false);
+    setSearchShowReplace(false);
+    scheduleEditorFocus({
+      frameRef: focusEditorFrameRef,
+      isPanelOpen: () => searchOpenRef.current,
+      isModalBlocking: isOpenModalBlocking,
+      focusEditor: () => {
+        const editor = getEditor();
+        editor?.action((ctx) => {
+          ctx.get(editorViewCtx).focus();
+        });
+      },
+    });
+  }, [getEditor]);
+
   // 新建未命名草稿并聚焦编辑区（#498）：
   // Ctrl/Cmd+N、欢迎页「新建文档」与侧栏「+」共用同一入口，避免多份聚焦逻辑漂移。
   const handleNewDocument = useCallback(() => {
@@ -279,32 +295,22 @@ function App() {
       // 否则会把后台查找状态开关一轮，并把焦点从弹窗抢到被遮挡的编辑器（#500 复审）。
       if (isOpenModalNow()) return;
       const cancelPendingFocus = () => {
-        if (focusEditorFrameRef.current !== null) {
-          cancelAnimationFrame(focusEditorFrameRef.current);
-          focusEditorFrameRef.current = null;
-        }
+        cancelEditorFocusFrame(focusEditorFrameRef);
       };
       // Ctrl/Cmd+F 开关语义：查找面板已打开时再次触发关闭并把焦点还给编辑器；
       // Ctrl+R 负责展开替换行（源码模式还会聚焦替换框）。
       if (!showReplace && searchOpen) {
-        setSearchOpen(false);
-        setSearchShowReplace(false);
-        cancelPendingFocus();
-        focusEditorFrameRef.current = requestAnimationFrame(() => {
-          focusEditorFrameRef.current = null;
-          // 同帧内又按 Ctrl/Cmd+F / Ctrl+R 重开了面板，或出现了模态/阻断弹窗：放弃回焦
-          if (searchOpenRef.current || isOpenModalBlocking()) return;
-          const editor = getEditor();
-          editor?.action((ctx) => {
-            ctx.get(editorViewCtx).focus();
-          });
-        });
+        closeFindPanelAndFocusEditor();
         return;
       }
       cancelPendingFocus();
       setSearchShowReplace(showReplace);
       setSearchOpen(true);
     },
+    // 禅模式 Esc 层级（#500 复审）：查找面板打开时即使焦点在面板外（编辑器/标题栏/body），
+    // 第一次 Esc 也只关面板并把焦点还给编辑器，第二次 Esc 才退出禅模式
+    isFindPanelOpen: () => searchOpenRef.current,
+    closeFindPanel: closeFindPanelAndFocusEditor,
     toggleShortcutsHelp: () => requestModal("shortcutsHelp"),
     openSettings: () => requestModal("settings"),
     openLinkDialog: () => requestModal("linkDialog"),
@@ -387,6 +393,7 @@ function App() {
             getEditor={getEditor}
             setSearchOpen={setSearchOpen}
             setSearchShowReplace={setSearchShowReplace}
+            onCloseSearch={closeFindPanelAndFocusEditor}
             onEditorReady={handleEditorReady}
             onOutlineChange={handleOutlineChange}
             onSplitEditorReady={handleSplitEditorReady}
@@ -442,6 +449,7 @@ function App() {
               getEditor={getEditor}
               setSearchOpen={setSearchOpen}
               setSearchShowReplace={setSearchShowReplace}
+              onCloseSearch={closeFindPanelAndFocusEditor}
               onEditorReady={handleEditorReady}
               onOutlineChange={handleOutlineChange}
               onSplitEditorReady={handleSplitEditorReady}

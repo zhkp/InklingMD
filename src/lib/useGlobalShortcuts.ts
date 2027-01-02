@@ -25,6 +25,13 @@ export interface GlobalShortcutHandlers {
   openQuickOpen: () => void;
   /** Ctrl/Cmd+F 开关当前文件查找面板（已打开则关闭）/ Ctrl/Cmd+R 展开替换；遮挡式模态期间让位 */
   openFindPanel: (showReplace: boolean) => void;
+  /**
+   * 当前文件查找面板（WYSIWYG）是否打开（#500 复审：禅模式 Esc 层级）。
+   * 查找面板打开时即使焦点已移到编辑器/标题栏/body，第一次 Esc 也只关面板不退禅。
+   */
+  isFindPanelOpen?: () => boolean;
+  /** 关闭 WYSIWYG 查找面板并把焦点还给编辑器（由 window Esc 路径调用） */
+  closeFindPanel?: () => void;
   /** Ctrl/Cmd+/ 切换快捷键帮助 */
   toggleShortcutsHelp: () => void;
   /** Ctrl/Cmd+, 打开偏好设置 */
@@ -85,10 +92,17 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers) {
         return;
       }
       // Esc 的层级语义：**先关最上层模态**（六个模态各自都有 Esc 监听），
-      // 模态关完之后再按一次才退出禅模式。否则禅模式下按一次 Esc 会同时
-      // 「关面板 + 退禅模式」，用户失去层级感（#228 TomGoh 复审建议）。
+      // 再关打开中的查找面板（焦点可能在面板外，面板根部 keydown 收不到），
+      // 都关完之后再按一次才退出禅模式。否则禅模式下按一次 Esc 会同时
+      // 「关面板 + 退禅模式」或面板残留（#228 / #500 复审）。
       if (e.key === "Escape" && useUI.getState().zenMode) {
         if (handlersRef.current.isModalOpen()) return; // 交给模态自己的 Esc 监听
+        const closeFindPanel = handlersRef.current.closeFindPanel;
+        if (handlersRef.current.isFindPanelOpen?.() && closeFindPanel) {
+          e.preventDefault();
+          closeFindPanel();
+          return;
+        }
         setZenMode(false);
         return;
       }

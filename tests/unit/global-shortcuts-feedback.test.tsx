@@ -155,3 +155,46 @@ describe("#500 复审 遮挡式模态打开期间查找快捷键让位", () => {
     expect(handlers.openFindPanel).not.toHaveBeenCalled();
   });
 });
+
+describe("#500 复审 禅模式 Esc 层级：查找面板先于退出禅模式", () => {
+  it("查找面板打开（焦点在面板外/内容区/body）：第一次 Esc 只关面板不退禅，关闭后第二次 Esc 才退禅", () => {
+    useUI.setState({ zenMode: true });
+    let findOpen = true;
+    const closeFindPanel = vi.fn(() => {
+      findOpen = false;
+    });
+    const handlers = makeHandlers({
+      isModalOpen: () => false,
+      isFindPanelOpen: () => findOpen,
+      closeFindPanel,
+    });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const first = press("Escape");
+    expect(first.defaultPrevented).toBe(true);
+    expect(closeFindPanel).toHaveBeenCalledTimes(1);
+    expect(useUI.getState().zenMode).toBe(true);
+
+    const second = press("Escape");
+    expect(second.defaultPrevented).toBe(false);
+    expect(closeFindPanel).toHaveBeenCalledTimes(1);
+    expect(useUI.getState().zenMode).toBe(false);
+  });
+
+  it("遮挡式模态打开时 Esc 仍优先交给模态：不关后台查找面板、不退出禅模式", () => {
+    useUI.setState({ zenMode: true });
+    const closeFindPanel = vi.fn();
+    const handlers = makeHandlers({
+      isModalOpen: () => true,
+      isFindPanelOpen: () => true,
+      closeFindPanel,
+      isExportFeedbackOpen: () => false,
+    });
+    renderHook(() => useGlobalShortcuts(handlers));
+
+    const esc = press("Escape");
+    expect(esc.defaultPrevented).toBe(false);
+    expect(closeFindPanel).not.toHaveBeenCalled();
+    expect(useUI.getState().zenMode).toBe(true);
+  });
+});
